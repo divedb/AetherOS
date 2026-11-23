@@ -1,5 +1,7 @@
 #include "proc/process.h"
 
+#include "core/console.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -249,6 +251,12 @@ struct process *process_create_from_result(const elf_load_result_t *r)
         proc->cwd[0] = '/'; proc->cwd[1] = '\0';
     }
     fd_table_init(&proc->fds);
+    /* stdio: every process starts on the shared console.  A spawning parent
+       replaces fd 0/1 with pipe ends after this (fd_install_at).  The console
+       description is immortal, so installing and closing it is free. */
+    fd_install_at(&proc->fds, 0, console_file());
+    fd_install_at(&proc->fds, 1, console_file());
+    fd_install_at(&proc->fds, 2, console_file());
     cred_init(&proc->cred, 0, 0);
     proc->thread = thread_create_user(r->entry, r->user_sp, r->cr3);
     if (proc->thread == NULL) {
@@ -291,24 +299,15 @@ struct process *process_create_from_result(const elf_load_result_t *r)
 }
 
 /* Release every descriptor the process holds.  Pipe ends propagate EOF to the
-   other side; file and socket slots return to their global tables.  Those
-   tables are small fixed arrays (16 open files, 8 sockets), so a process that
-   exited without closing used to burn a slot permanently — sixteen such exits
-   and nothing on the system could open a file again. */
+   other side; sockets and inode references are returned through their close
+   ops.  Refcounted descriptions mean shared pipe ends survive a close while
+   any other holder (a spawned child) still uses them. */
 void process_close_all_fds(struct process *proc)
 {
     if (!proc) return;
     for (int i = 0; i < MAX_FDS; i++) {
-        if (!proc->fds.fds[i].open) continue;
-        int id = proc->fds.fds[i].id;
-        switch (proc->fds.fds[i].type) {
-        case FD_PIPE_READ:  pipe_close_read(id);  break;
-        case FD_PIPE_WRITE: pipe_close_write(id); break;
-        case FD_SOCKET:     sock_close(id);       break;
-        case FD_FILE:       vfs_close(id);        break;
-        default: break;
-        }
-        proc->fds.fds[i].open = false;
+        if (!proc->fds.fds[i]) continue;
+        fd_close(&proc->fds, i);
     }
 }
 

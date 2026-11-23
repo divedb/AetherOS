@@ -1,5 +1,9 @@
 #include "proc/pipe.h"
+
+#include <stddef.h>
+
 #include "lib/string.h"
+#include "sched/sched.h"
 #include "sync/spinlock.h"
 
 #define PIPE_BUF  4096
@@ -23,14 +27,15 @@ typedef struct {
 static pipe_t s_pipes[MAX_PIPES];
 static spinlock_t pipe_lock = SPINLOCK_INIT;
 
-int pipe_alloc(void)
+static int pipe_alloc(void)
 {
     spinlock_acquire(&pipe_lock);
     for (int i = 0; i < MAX_PIPES; i++) {
         if (!s_pipes[i].in_use) {
             memset(&s_pipes[i], 0, sizeof(s_pipes[i]));
             s_pipes[i].in_use = true;
-            /* The creator holds both ends; sys_pipe hands it two fds. */
+            /* The creator holds both ends; vfs_pipe_pair hands out the two
+               descriptions. */
             s_pipes[i].readers = 1;
             s_pipes[i].writers = 1;
             spinlock_release(&pipe_lock);
@@ -41,25 +46,7 @@ int pipe_alloc(void)
     return -1;
 }
 
-/* Claim an additional reference to an end, for a child inheriting it. Must be
-   called before the child can run, while the parent still holds its own ref. */
-void pipe_dup_read(int idx)
-{
-    if (idx < 0 || idx >= MAX_PIPES) return;
-    spinlock_acquire(&pipe_lock);
-    if (s_pipes[idx].in_use) s_pipes[idx].readers++;
-    spinlock_release(&pipe_lock);
-}
-
-void pipe_dup_write(int idx)
-{
-    if (idx < 0 || idx >= MAX_PIPES) return;
-    spinlock_acquire(&pipe_lock);
-    if (s_pipes[idx].in_use) s_pipes[idx].writers++;
-    spinlock_release(&pipe_lock);
-}
-
-void pipe_free(int idx)
+static void pipe_free(int idx)
 {
     if (idx < 0 || idx >= MAX_PIPES) return;
     spinlock_acquire(&pipe_lock);
@@ -68,7 +55,7 @@ void pipe_free(int idx)
 }
 
 /* Returns bytes written (may be less than len if buffer full). */
-int pipe_write(int idx, const void *buf, uint32_t len)
+static int pipe_write(int idx, const void *buf, uint32_t len)
 {
     if (idx < 0 || idx >= MAX_PIPES) return -1;
     spinlock_acquire(&pipe_lock);
@@ -88,7 +75,7 @@ int pipe_write(int idx, const void *buf, uint32_t len)
 
 /* Returns bytes read; 0 = EOF (write end closed and buffer empty);
    -2 = EAGAIN (no data yet, retry). */
-int pipe_read(int idx, void *buf, uint32_t len)
+static int pipe_read(int idx, void *buf, uint32_t len)
 {
     if (idx < 0 || idx >= MAX_PIPES) return -1;
     spinlock_acquire(&pipe_lock);
@@ -113,7 +100,7 @@ int pipe_read(int idx, void *buf, uint32_t len)
 
 /* Drop one reference to an end.  The slot is recycled only once both ends have
    no holders left, so a pipe outlives whichever process created it. */
-void pipe_close_write(int idx)
+static void pipe_close_write(int idx)
 {
     if (idx < 0 || idx >= MAX_PIPES) return;
     spinlock_acquire(&pipe_lock);
@@ -125,7 +112,7 @@ void pipe_close_write(int idx)
     spinlock_release(&pipe_lock);
 }
 
-void pipe_close_read(int idx)
+static void pipe_close_read(int idx)
 {
     if (idx < 0 || idx >= MAX_PIPES) return;
     spinlock_acquire(&pipe_lock);
@@ -135,4 +122,79 @@ void pipe_close_read(int idx)
         if (p->readers == 0 && p->writers == 0) p->in_use = false;
     }
     spinlock_release(&pipe_lock);
+}
+
+/* ---- as open file descriptions -------------------------------------------- */
+
+static int pipe_idx_of(vfs_file_t *f)
+{
+    return (int)(uintptr_t)f->priv;
+}
+
+static int64_t pipe_file_read(vfs_file_t *f, void *buf, uint32_t size)
+{
+    int n;
+    /* Block while empty.  0 = EOF (writers gone), -1 = stale end. */
+    while ((n = pipe_read(pipe_idx_of(f), buf, size)) == -2)
+        SCHED_YIELD();
+    return n;
+}
+
+static int64_t pipe_file_write(vfs_file_t *f, const void *buf, uint32_t size)
+{
+    int idx = pipe_idx_of(f);
+    uint32_t w = 0;
+    while (w < size) {
+        int n = pipe_write(idx, (const uint8_t *)buf + w, size - w);
+        if (n < 0) {
+            /* Reader gone.  Nothing transferred at all is EPIPE; a partial
+               transfer reports the short count like any other full buffer. */
+            return (w == 0) ? -VFS_EPIPE : (int64_t)w;
+        }
+        w += (uint32_t)n;
+        if (w < size) SCHED_YIELD();  /* full: let the reader drain it */
+    }
+    return (int64_t)w;
+}
+
+static void pipe_file_close_read(vfs_file_t *f) { pipe_close_read(pipe_idx_of(f)); }
+static void pipe_file_close_write(vfs_file_t *f) { pipe_close_write(pipe_idx_of(f)); }
+
+static const vfs_file_ops_t pipe_read_fops = {
+    .read  = pipe_file_read,
+    .close = pipe_file_close_read,
+};
+
+static const vfs_file_ops_t pipe_write_fops = {
+    .write = pipe_file_write,
+    .close = pipe_file_close_write,
+};
+
+int vfs_pipe_pair(vfs_file_t **read_end, vfs_file_t **write_end)
+{
+    if (!read_end || !write_end) return -1;
+    int idx = pipe_alloc();
+    if (idx < 0) return -1;
+
+    vfs_file_t *r = vfs_file_alloc(&pipe_read_fops, (void *)(uintptr_t)idx);
+    if (!r) { pipe_free(idx); return -1; }
+    vfs_file_t *w = vfs_file_alloc(&pipe_write_fops, (void *)(uintptr_t)idx);
+    if (!w) {
+        vfs_file_put(r);     /* drops the read side's reader reference */
+        pipe_free(idx);      /* the pair was never handed out; reclaim it */
+        return -1;
+    }
+    *read_end = r;
+    *write_end = w;
+    return 0;
+}
+
+bool pipe_file_is_read_end(vfs_file_t *f)
+{
+    return f && f->fops == &pipe_read_fops;
+}
+
+bool pipe_file_is_write_end(vfs_file_t *f)
+{
+    return f && f->fops == &pipe_write_fops;
 }

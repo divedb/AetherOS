@@ -1,8 +1,10 @@
 #include "net/socket.h"
 #include "net/tcp.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include "sched/sched.h"
 #include "sync/spinlock.h"
 
 static tcp_conn_t *s_socks[MAX_SOCKETS];
@@ -79,4 +81,74 @@ bool sock_is_connected(int idx)
 {
     if (idx < 0 || idx >= MAX_SOCKETS) return false;
     return s_socks[idx] != (tcp_conn_t *)0;
+}
+
+/* ---- as an open file description ------------------------------------------- */
+
+/* How long a socket read waits for the peer before giving up, and how long it
+   sleeps between polls.  There is no non-blocking mode and no SO_RCVTIMEO, so
+   this is the only thing standing between a silent peer and a stuck process. */
+#define SOCK_RECV_TIMEOUT_MS 30000U
+#define SOCK_POLL_MS             1U
+
+static int sock_idx_of(vfs_file_t *f)
+{
+    return (int)(uintptr_t)f->priv;
+}
+
+/* Send is one shot per call, like the raw sock_send the syscall layer used to
+   call directly: the TCP stack takes what fits and the caller retries. */
+static int64_t sock_file_write(vfs_file_t *f, const void *buf, uint32_t len)
+{
+    int n = sock_send(sock_idx_of(f), buf, len);
+    return (int64_t)n;
+}
+
+/* Bounded wait for data: 0-with-no-connection means EOF, a timeout reports
+   EAGAIN, and anything else is a chunk of bytes. */
+static int64_t sock_file_read(vfs_file_t *f, void *buf, uint32_t len)
+{
+    int idx = sock_idx_of(f);
+    int n;
+    uint64_t waited = 0;
+    while ((n = sock_recv(idx, buf, len)) == 0) {
+        if (waited >= SOCK_RECV_TIMEOUT_MS) return -VFS_EAGAIN;
+        sched_sleep_ms(SOCK_POLL_MS);
+        waited += SOCK_POLL_MS;
+    }
+    if (n < 0) return 0; /* EOF */
+    return (int64_t)n;
+}
+
+static void sock_file_close(vfs_file_t *f)
+{
+    sock_close(sock_idx_of(f));
+}
+
+static const vfs_file_ops_t sock_file_fops = {
+    .read  = sock_file_read,
+    .write = sock_file_write,
+    .close = sock_file_close,
+};
+
+vfs_file_t *sock_file_create(void)
+{
+    int idx = sock_alloc();
+    if (idx < 0) return NULL;
+    vfs_file_t *f = vfs_file_alloc(&sock_file_fops, (void *)(uintptr_t)idx);
+    if (!f) {
+        sock_free(idx);
+        return NULL;
+    }
+    return f;
+}
+
+bool sock_file_is(vfs_file_t *f)
+{
+    return f && f->fops == &sock_file_fops;
+}
+
+int sock_file_idx(vfs_file_t *f)
+{
+    return sock_file_is(f) ? sock_idx_of(f) : -1;
 }

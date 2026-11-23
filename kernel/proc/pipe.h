@@ -4,14 +4,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-int  pipe_alloc(void);
-void pipe_free(int idx);
-/* Claim an extra reference to an end for a process inheriting it. */
-void pipe_dup_read(int idx);
-void pipe_dup_write(int idx);
-int  pipe_write(int idx, const void *buf, uint32_t len);
-int  pipe_read(int idx, void *buf, uint32_t len);
-void pipe_close_write(int idx);
-void pipe_close_read(int idx);
+#include "fs/vfs.h"
+
+/* Create both ends of a pipe as open file descriptions.  Returns 0 on
+   success with one reference outstanding per end for the caller, or -1 if
+   the pipe table is full. */
+int vfs_pipe_pair(vfs_file_t **read_end, vfs_file_t **write_end);
+
+/* Which end of a pipe a description is — used by spawn to decide whether a
+   parent's descriptor may be inherited as the child's stdin/stdout. */
+bool pipe_file_is_read_end(vfs_file_t *f);
+bool pipe_file_is_write_end(vfs_file_t *f);
 
 #endif

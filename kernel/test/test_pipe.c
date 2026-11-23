@@ -1,8 +1,10 @@
 #include "test/ktest.h"
 #include "test/tests.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include "fs/vfs.h"
 #include "proc/pipe.h"
 
 /* Guards the reference counting that makes shell pipelines work.  The shell
@@ -16,37 +18,40 @@ void test_pipe_run(void)
 
     char buf[16];
 
-    int idx = pipe_alloc();
-    KTEST_ASSERT(idx >= 0);
-    if (idx < 0) return;
+    vfs_file_t *r = NULL, *w = NULL;
+    KTEST_ASSERT(vfs_pipe_pair(&r, &w) == 0);
+    if (!r || !w) return;
 
-    /* A fresh pipe has no data but a live writer: not EOF, just nothing yet. */
-    KTEST_ASSERT(pipe_read(idx, buf, sizeof(buf)) == -2);
+    /* A child inherits the write end (an extra reference on the shared
+       description), then the parent closes its own copy. */
+    vfs_file_t *w_child = vfs_file_get(w);
+    KTEST_ASSERT(w_child != NULL);
+    vfs_file_put(w);
 
-    /* A child inherits the write end, then the parent closes its own copy. */
-    pipe_dup_write(idx);
-    pipe_close_write(idx);
-
-    /* The child's write end is still open, so this must NOT report EOF. */
-    KTEST_ASSERT(pipe_read(idx, buf, sizeof(buf)) == -2);
-
-    /* ...and writing from the surviving end must still succeed. */
-    KTEST_ASSERT(pipe_write(idx, "hi", 2) == 2);
-    KTEST_ASSERT(pipe_read(idx, buf, 2) == 2);
+    /* The inherited write end still works, and its data arrives in order. */
+    KTEST_ASSERT(vfs_file_write(w_child, "hi", 2) == 2);
+    KTEST_ASSERT(vfs_file_read(r, buf, 2) == 2);
     KTEST_ASSERT(buf[0] == 'h' && buf[1] == 'i');
 
     /* Buffered data must drain before EOF is reported, even with no writers. */
-    KTEST_ASSERT(pipe_write(idx, "xy", 2) == 2);
-    pipe_close_write(idx);                 /* last writer gone */
-    KTEST_ASSERT(pipe_read(idx, buf, 2) == 2);
-    KTEST_ASSERT(pipe_read(idx, buf, sizeof(buf)) == 0);   /* now EOF */
+    KTEST_ASSERT(vfs_file_write(w_child, "xy", 2) == 2);
+    vfs_file_put(w_child);                  /* last writer gone */
+    KTEST_ASSERT(vfs_file_read(r, buf, 2) == 2);
+    KTEST_ASSERT(buf[0] == 'x' && buf[1] == 'y');
+    KTEST_ASSERT(vfs_file_read(r, buf, sizeof(buf)) == 0);   /* now EOF */
+
+    vfs_file_put(r);
 
     /* With every reader gone a write reports EPIPE rather than buffering. */
-    pipe_close_read(idx);
-    KTEST_ASSERT(pipe_write(idx, "z", 1) < 0);
+    vfs_file_t *r2 = NULL, *w2 = NULL;
+    KTEST_ASSERT(vfs_pipe_pair(&r2, &w2) == 0);
+    vfs_file_put(r2);
+    KTEST_ASSERT(vfs_file_write(w2, "z", 1) < 0);
+    vfs_file_put(w2);
 
-    /* Both ends released, so the slot must be reusable. */
-    int again = pipe_alloc();
-    KTEST_ASSERT(again >= 0);
-    if (again >= 0) { pipe_close_read(again); pipe_close_write(again); }
+    /* Both ends released, so the table must keep handing out pipes. */
+    vfs_file_t *ra = NULL, *wa = NULL;
+    KTEST_ASSERT(vfs_pipe_pair(&ra, &wa) == 0);
+    vfs_file_put(ra);
+    vfs_file_put(wa);
 }

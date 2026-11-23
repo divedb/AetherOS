@@ -210,22 +210,23 @@ void kernel_main(const struct os_boot_info *boot_info)
 	{
 		extern const uint8_t shell_elf_start[], shell_elf_end[];
 		bool launched = false;
-		int lfd = vfs_open("/bin/login");
-		if (lfd >= 0) {
-			uint64_t lsz = vfs_file_size("/bin/login");
-			if (lsz > 0 && lsz < 4U * 1024U * 1024U) {
-				void *lbuf = kmalloc((uint32_t)lsz);
+		vfs_file_t *lfd = NULL;
+		if (vfs_open_file("/bin/login", VFS_O_RDONLY, NULL, &lfd) == 0) {
+			vfs_stat_t lst;
+			if (vfs_file_stat(lfd, &lst) == 0 &&
+			    lst.size > 0 && lst.size < 4U * 1024U * 1024U) {
+				void *lbuf = kmalloc(lst.size);
 				if (lbuf) {
-					int64_t nread = vfs_read(lfd, lbuf, (uint32_t)lsz);
-					vfs_close(lfd);
-					if (nread == (int64_t)lsz)
-						launched = (process_create_from_elf(lbuf, lsz) != NULL);
+					int64_t nread = vfs_file_read(lfd, lbuf, lst.size);
+					vfs_file_put(lfd);
+					if (nread == (int64_t)lst.size)
+						launched = (process_create_from_elf(lbuf, lst.size) != NULL);
 					kfree(lbuf);
 				} else {
-					vfs_close(lfd);
+					vfs_file_put(lfd);
 				}
 			} else {
-				vfs_close(lfd);
+				vfs_file_put(lfd);
 			}
 		}
 		if (!launched) {

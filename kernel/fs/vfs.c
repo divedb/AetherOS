@@ -14,37 +14,10 @@
 #include "mem/heap.h"
 #include "proc/process.h"
 #include "sched/sched.h"
-#include "security/cred.h"
 #include "sync/mutex.h"
+#include "sync/spinlock.h"
 
-/* One global FS lock. ext2 shares a single `scratch` buffer and s_files[] is a
-   global table, so all VFS entry points must serialize — user threads can run
-   concurrently on multiple CPUs. The cleanup-attribute guard releases on every
-   return path. No VFS function calls another, so the non-recursive lock is safe.
-
-   A mutex, not a spinlock: every operation here polls a block device for
-   milliseconds (ext2_read/ext2_write reach AHCI, NVMe or USB), and a spinlock
-   made every other CPU burn that entire time in a pause loop. Worse, the holder
-   is preemptible, so a spinner could be waiting on a thread that is not even
-   running. Blocking hands the CPU to something useful instead.
-
-   Safe to block here: no VFS entry point is reached from an interrupt handler,
-   and no caller holds a spinlock or has interrupts disabled across a VFS call
-   (process_close_all_fds runs before sys_exit disables them). */
-static mutex_t vfs_lock = MUTEX_INIT;
-
-static inline void vfs_unlock_cleanup(int *held)
-{
-    (void)held;
-    mutex_unlock(&vfs_lock);
-}
-
-#define VFS_LOCK()                                                      \
-    mutex_lock(&vfs_lock);                                              \
-    int __vfs_guard __attribute__((cleanup(vfs_unlock_cleanup))) = 1;   \
-    (void)__vfs_guard
-
-/* ---- AHCI-backed block device -------------------------------------------- */
+/* ---- block-device plumbing (unchanged by the vnode refactor) -------------- */
 
 typedef struct {
     uint8_t port;
@@ -78,20 +51,6 @@ static bool ahci_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, cons
     return true;
 }
 
-/* ---- Kernel-level open file table ---------------------------------------- */
-
-#define VFS_MAX_OPEN 16
-
-typedef struct {
-    bool     in_use;
-    uint32_t inode;
-    uint64_t offset;
-} vfs_file_t;
-
-static vfs_file_t s_files[VFS_MAX_OPEN];
-
-/* ---- NVMe-backed block device -------------------------------------------- */
-
 static bool nvme_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *buf)
 {
     (void)self;
@@ -119,8 +78,6 @@ static bool nvme_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, cons
     }
     return true;
 }
-
-/* ---- USB mass-storage-backed block device -------------------------------- */
 
 static bool usb_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *buf)
 {
@@ -150,15 +107,48 @@ static bool usb_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const
     return true;
 }
 
-/* ---- State ---------------------------------------------------------------- */
+/* ---- mount state ------------------------------------------------------------ */
 
-static ext2_fs_t      *s_root_fs;
+static vfs_node_t *s_root;       /* root node of the mounted filesystem */
+
 /* Persistent block-device objects (ext2 keeps a pointer into the chosen one, so
    these must outlive vfs_init). Index: 0=AHCI, 1=NVMe, 2=USB. */
 static blkdev_t        s_blkdevs[3];
 static ahci_blkdev_priv_t s_blkpriv;
 
-/* ---- Public API ----------------------------------------------------------- */
+/* One global FS lock. ext2 shares a single `scratch` buffer, so all inode
+   operations must serialize — user threads can run concurrently on multiple
+   CPUs. The cleanup-attribute guard releases on every return path.
+
+   A mutex, not a spinlock: every operation here polls a block device for
+   milliseconds (reads reach AHCI, NVMe or USB), and a spinlock made every
+   other CPU burn that entire time in a pause loop. Worse, the holder is
+   preemptible, so a spinner could be waiting on a thread that is not even
+   running. Blocking hands the CPU to something useful instead.
+
+   Safe to block here: no VFS entry point is reached from an interrupt handler,
+   and no caller holds a spinlock or has interrupts disabled across a VFS call
+   (process_close_all_fds runs before sys_exit disables them).
+
+   Stream file descriptions (pipes, sockets, console) never take this lock —
+   only inode-backed paths and the walk do. */
+static mutex_t vfs_lock = MUTEX_INIT;
+
+static inline void vfs_unlock_cleanup(int *held)
+{
+    (void)held;
+    mutex_unlock(&vfs_lock);
+}
+
+#define VFS_LOCK()                                                       \
+    mutex_lock(&vfs_lock);                                               \
+    int __vfs_guard __attribute__((cleanup(vfs_unlock_cleanup))) = 1;    \
+    (void)__vfs_guard
+
+/* Guards file/node refcounts so descriptors can be shared across CPUs
+   (spawn inheritance, fd_get in syscalls) without holding vfs_lock.  Order:
+   vfs_lock -> refs_lock is the only nesting; nothing takes them in reverse. */
+static spinlock_t refs_lock = SPINLOCK_INIT;
 
 /* A mounted ext2 is "our" root only if it carries the OS layout — otherwise we
    could latch onto an unrelated ext2/ext4 disk (ext4 shares the 0xEF53 magic)
@@ -173,7 +163,7 @@ static bool fs_is_our_root(ext2_fs_t *fs)
 
 /* Try every non-ESP GPT partition on `dev`; mount the first that is our root.
    Rejected trial mounts are unmounted so they don't leak. Returns true if
-   s_root_fs was set. `label` is only for the log line. */
+   s_root was set. `label` is only for the log line. */
 static bool try_mount_root(blkdev_t *dev, const char *label)
 {
     static const uint8_t esp_type_guid[16] = {
@@ -187,13 +177,15 @@ static bool try_mount_root(blkdev_t *dev, const char *label)
         ext2_fs_t *fs = ext2_mount(dev, parts[i].first_lba);
         if (!fs) continue;
         if (fs_is_our_root(fs)) {
-            s_root_fs = fs;
-            serial_write("vfs: mounted ext2 root on ");
-            serial_write(label);
-            serial_write(" partition ");
-            serial_write_dec((uint64_t)i);
-            serial_write("\n");
-            return true;
+            s_root = ext2_vfs_root(fs);
+            if (s_root) {
+                serial_write("vfs: mounted ext2 root on ");
+                serial_write(label);
+                serial_write(" partition ");
+                serial_write_dec((uint64_t)i);
+                serial_write("\n");
+                return true;
+            }
         }
         ext2_unmount(fs);   /* not our root — discard */
     }
@@ -239,17 +231,25 @@ bool vfs_init(void)
     return false;
 }
 
-/* ---- Path resolution ------------------------------------------------------ */
+/* ---- credentials ------------------------------------------------------------ */
 
-/* The kernel's own cwd, used when no process context is available. */
+const cred_t *vfs_cred_current(void)
+{
+    struct process *p = sched_current_process();
+    return p ? &p->cred : NULL;
+}
+
+/* ---- path normalization ------------------------------------------------------
+   The kernel's own cwd, used when no process context is available. */
 static char s_kernel_cwd[256] = "/";
 
 /* Resolve a possibly-relative path to a normalized absolute path in `out`.
    Relative paths are taken against the current process cwd (or the kernel cwd).
-   Collapses ".", "..", and redundant slashes. ext2 requires absolute paths. */
-static const char *vfs_resolve(const char *path, char *out, uint32_t outsz)
+   Collapses ".", "..", and redundant slashes; ".." at the root stays at the
+   root.  Returns false only when `path` is NULL. */
+static bool vfs_resolve(const char *path, char *out, uint32_t outsz)
 {
-    char tmp[512];
+    char tmp[VFS_PATH_MAX];
 
     if (path && path[0] == '/') {
         strncpy(tmp, path, sizeof(tmp) - 1);
@@ -293,255 +293,534 @@ static const char *vfs_resolve(const char *path, char *out, uint32_t outsz)
         }
     }
     if (out[0] == '\0') { out[0] = '/'; out[1] = '\0'; }
-    return out;
-}
-
-/* ---- Permission checks ---------------------------------------------------- */
-
-/* Access bits, matching cred_check()'s `access` argument. */
-#define ACC_R 4u
-#define ACC_W 2u
-#define ACC_X 1u   /* execute on a file; search on a directory */
-
-/* All of these run with vfs_lock already held and talk to ext2 directly: the
-   public vfs_* entry points would re-acquire the non-recursive lock. */
-
-static bool inode_permits(uint32_t ino, uint8_t access)
-{
-    struct process *p = sched_current_process();
-    if (!p) return true;   /* kernel context (boot, tests) is unrestricted */
-    uint16_t mode = 0; uint32_t uid = 0, gid = 0;
-    if (!ext2_inode_stat(s_root_fs, ino, &mode, &uid, &gid)) return false;
-    return cred_check(&p->cred, uid, gid, mode, access);
-}
-
-/* Require search (x) on every directory component of `abs` except the last.
-   POSIX path resolution: a name inside a directory you may not search is
-   unreachable regardless of its own mode.  `abs` must already be normalized
-   by vfs_resolve (absolute, no "." / ".." / redundant slashes). */
-static bool may_traverse(const char *abs)
-{
-    if (!sched_current_process()) return true;
-
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, "/", &ino) || !inode_permits(ino, ACC_X))
-        return false;
-
-    char buf[512];
-    strncpy(buf, abs, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-
-    /* For "/a/b/c" this checks "/a" and "/a/b" — each proper prefix, never the
-       final component itself. */
-    for (char *q = buf + 1; *q; ++q) {
-        if (*q != '/') continue;
-        *q = '\0';
-        bool ok = ext2_lookup(s_root_fs, buf, &ino) && inode_permits(ino, ACC_X);
-        *q = '/';
-        if (!ok) return false;
-    }
     return true;
 }
 
-/* Inode of the directory holding the final component of `abs`. */
-static bool parent_dir_ino(const char *abs, uint32_t *out)
-{
-    char buf[512];
-    strncpy(buf, abs, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
+/* ---- refcounting ------------------------------------------------------------ */
 
-    char *slash = buf;
-    for (char *q = buf; *q; ++q)
-        if (*q == '/') slash = q;
-    if (slash == buf) buf[1] = '\0';   /* "/x" → parent is "/" */
-    else              *slash = '\0';
-    return ext2_lookup(s_root_fs, buf, out);
+vfs_node_t *vfs_node_get(vfs_node_t *n)
+{
+    if (!n) return NULL;
+    spinlock_acquire(&refs_lock);
+    n->ref++;
+    spinlock_release(&refs_lock);
+    return n;
 }
 
-/* A name may be created, removed, or replaced only if the caller can search
-   every parent and write the directory that holds it.  This is the check that
-   was missing: sys_open's mode test only fires for files that already exist,
-   so without it any user could unlink /etc/passwd and recreate it with their
-   own contents — or displace a setuid binary — and become root. */
-static bool may_mutate_at(const char *abs)
+void vfs_node_put(vfs_node_t *n)
 {
-    if (!sched_current_process()) return true;
-    if (!may_traverse(abs)) return false;
-    uint32_t dino;
-    if (!parent_dir_ino(abs, &dino)) return false;
-    return inode_permits(dino, ACC_W | ACC_X);
+    if (!n) return;
+    spinlock_acquire(&refs_lock);
+    int last = (--n->ref == 0);
+    spinlock_release(&refs_lock);
+    if (last && n->ops->release) n->ops->release(n);
 }
 
-int vfs_open(const char *path)
+vfs_file_t *vfs_file_get(vfs_file_t *f)
 {
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_traverse(path)) return -1;
+    if (!f) return NULL;
+    if (f->fflags & VFS_F_IMMORTAL) return f;
+    spinlock_acquire(&refs_lock);
+    f->ref++;
+    spinlock_release(&refs_lock);
+    return f;
+}
 
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return -1;
+void vfs_file_put(vfs_file_t *f)
+{
+    if (!f) return;
+    if (f->fflags & VFS_F_IMMORTAL) return;
+    spinlock_acquire(&refs_lock);
+    int last = (--f->ref == 0);
+    spinlock_release(&refs_lock);
+    if (last) {
+        if (f->fops->close) f->fops->close(f);
+        kfree(f);
+    }
+}
 
-    for (int i = 0; i < VFS_MAX_OPEN; ++i) {
-        if (!s_files[i].in_use) {
-            s_files[i].in_use = true;
-            s_files[i].inode  = ino;
-            s_files[i].offset = 0;
-            return i;
+vfs_file_t *vfs_file_alloc(const vfs_file_ops_t *fops, void *priv)
+{
+    vfs_file_t *f = kmalloc(sizeof(*f));
+    if (!f) return NULL;
+    f->fops   = fops;
+    f->node   = NULL;
+    f->priv   = priv;
+    f->offset = 0;
+    f->flags  = 0;
+    f->fflags = 0;
+    f->ref    = 1;
+    return f;
+}
+
+/* ---- the walk -----------------------------------------------------------------
+   Single-pass resolution of a normalized absolute path.  Each directory whose
+   contents are searched must grant the caller search (x) permission, which
+   folds the old may_traverse() re-walk into the same pass.  With want_parent,
+   the walk stops one component short and hands back the containing directory
+   plus the final name, so create/unlink/rename never resolve a path twice.
+
+   Must be called with vfs_lock held. */
+static int vfs_walk(const char *abs, const cred_t *cred, bool want_parent,
+                    vfs_node_t **out, vfs_node_t **parent_out,
+                    char *lastname, size_t lastsz)
+{
+    if (!s_root) return -VFS_ENOENT;
+
+    vfs_node_t *cur = vfs_node_get(s_root);
+    const char *p = abs;
+    while (*p == '/') p++;
+
+    /* The root itself. */
+    if (!*p) {
+        if (want_parent) {
+            vfs_node_put(cur);
+            if (parent_out) *parent_out = NULL;    /* "/" has no parent */
+            if (lastname) lastname[0] = '\0';
+            return -VFS_EINVAL;                    /* nothing to create/unlink */
+        }
+        *out = cur;
+        return 0;
+    }
+
+    while (*p) {
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        uint8_t len = (uint8_t)(p - start);
+        while (*p == '/') p++;                     /* collapse trailing runs */
+        bool is_final = (*p == '\0');
+
+        if (is_final && want_parent) {
+            if ((cur->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
+                vfs_node_put(cur);
+                return -VFS_ENOTDIR;
+            }
+            if (lastname) {
+                if (len >= lastsz) {
+                    vfs_node_put(cur);
+                    return -VFS_ENAMETOOLONG;
+                }
+                for (uint8_t i = 0; i < len; i++) lastname[i] = start[i];
+                lastname[len] = '\0';
+            }
+            if (parent_out) *parent_out = cur;     /* reference transfers */
+            return 0;
+        }
+
+        if ((cur->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
+            vfs_node_put(cur);
+            return -VFS_ENOTDIR;
+        }
+        /* POSIX path resolution: searching a name inside a directory requires
+           search (x) permission on that directory, whatever the target's own
+           mode says. */
+        if (cred && !cred_check(cred, cur->uid, cur->gid, cur->mode, 1u /* X */)) {
+            vfs_node_put(cur);
+            return -VFS_EACCES;
+        }
+
+        vfs_node_t *next = NULL;
+        int r = cur->ops->lookup(cur, start, len, &next);
+        vfs_node_put(cur);
+        if (r) return r;
+        cur = next;
+
+        if (is_final) {
+            *out = cur;
+            return 0;
         }
     }
-    return -1; /* no free slot */
+    return -VFS_ENOENT;   /* unreachable for normalized input */
 }
 
-int64_t vfs_read(int fd, void *buf, uint32_t size)
+/* Does `n` permit `access` to `cred`?  NULL cred (kernel) is unrestricted. */
+static bool node_permits(vfs_node_t *n, const cred_t *cred, uint8_t access)
+{
+    if (!cred) return true;
+    return cred_check(cred, n->uid, n->gid, n->mode, access);
+}
+
+/* ---- inode-backed file ops -------------------------------------------------- */
+
+static int64_t node_file_read(vfs_file_t *f, void *buf, uint32_t size)
 {
     VFS_LOCK();
-    if (fd < 0 || fd >= VFS_MAX_OPEN || !s_files[fd].in_use) return -1;
-    vfs_file_t *f = &s_files[fd];
-    int64_t n = ext2_read(s_root_fs, f->inode, f->offset, buf, size);
+    int64_t n = f->node->ops->read(f->node, f->offset, buf, size);
     if (n > 0) f->offset += (uint64_t)n;
     return n;
 }
 
-void vfs_close(int fd)
+static int64_t node_file_write(vfs_file_t *f, const void *buf, uint32_t size)
 {
     VFS_LOCK();
-    if (fd < 0 || fd >= VFS_MAX_OPEN) return;
-    s_files[fd].in_use = false;
-}
-
-uint64_t vfs_file_size(const char *path)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return UINT64_MAX;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return UINT64_MAX;
-    return ext2_file_size(s_root_fs, ino);
-}
-
-uint32_t vfs_listdir(const char *path, char *buf, uint32_t bufsz, uint32_t flags)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return 0;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_traverse(path)) return 0;
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return 0;
-    if (!inode_permits(ino, ACC_R)) return 0;
-    return ext2_list_dir(s_root_fs, ino, buf, bufsz, flags);
-}
-
-int64_t vfs_write(int fd, const void *buf, uint32_t size)
-{
-    VFS_LOCK();
-    if (fd < 0 || fd >= VFS_MAX_OPEN || !s_files[fd].in_use) return -1;
-    vfs_file_t *f = &s_files[fd];
-    int64_t n = ext2_write(s_root_fs, f->inode, f->offset, buf, size);
+    /* APPEND is honored on every write, not frozen at open time, so two
+       descriptors appending to one file interleave as POSIX intends. */
+    if (f->flags & VFS_O_APPEND) {
+        vfs_stat_t st;
+        if (f->node->ops->stat(f->node, &st) == 0) f->offset = st.size;
+    }
+    int64_t n = f->node->ops->write(f->node, f->offset, buf, size);
     if (n > 0) f->offset += (uint64_t)n;
     return n;
 }
 
-int vfs_open_ex(const char *path, int flags)
+static int64_t node_file_seek(vfs_file_t *f, int64_t off, int whence)
 {
     VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-
-    if (!may_traverse(path)) return -1;
-
-    uint32_t ino = 0;
-    bool found = ext2_lookup(s_root_fs, path, &ino);
-
-    if (!found) {
-        if (!(flags & 0x40)) return -1; /* O_CREAT not set */
-        if (!may_mutate_at(path)) return -1;
-        struct process *cp = sched_current_process();
-        uint32_t cuid = cp ? cp->cred.euid : 0;
-        uint32_t cgid = cp ? cp->cred.egid : 0;
-        ino = ext2_create(s_root_fs, path, cuid, cgid);
-        if (!ino) return -1;
-    } else if (flags & 0x200) { /* O_TRUNC */
-        ext2_truncate(s_root_fs, ino);
+    uint64_t base;
+    if (whence == VFS_SEEK_SET)      base = 0;
+    else if (whence == VFS_SEEK_CUR) base = f->offset;
+    else if (whence == VFS_SEEK_END) {
+        vfs_stat_t st;
+        if (f->node->ops->stat(f->node, &st) != 0) return -VFS_EIO;
+        base = st.size;
+    } else {
+        return -VFS_EINVAL;
     }
-
-    for (int i = 0; i < VFS_MAX_OPEN; ++i) {
-        if (!s_files[i].in_use) {
-            s_files[i].in_use = true;
-            s_files[i].inode  = ino;
-            s_files[i].offset = (flags & 0x400) ? ext2_file_size(s_root_fs, ino) : 0;
-            return i;
-        }
-    }
-    return -1;
+    if (off < 0 && (uint64_t)(-off) > base) return -VFS_EINVAL;
+    f->offset = base + (uint64_t)off;
+    return (int64_t)f->offset;
 }
 
-int vfs_creat(const char *path)
+static void node_file_close(vfs_file_t *f)
 {
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_mutate_at(path)) return -1;
-    struct process *p = sched_current_process();
-    uint32_t uid = p ? p->cred.euid : 0;
-    uint32_t gid = p ? p->cred.egid : 0;
-    return ext2_create(s_root_fs, path, uid, gid) ? 0 : -1;
+    vfs_node_put(f->node);
 }
 
-int vfs_mkdir(const char *path)
+static const vfs_file_ops_t node_file_ops = {
+    .read  = node_file_read,
+    .write = node_file_write,
+    .seek  = node_file_seek,
+    .close = node_file_close,
+};
+
+/* ---- open -------------------------------------------------------------------- */
+
+int vfs_open_file(const char *path, int flags, const cred_t *cred,
+                  vfs_file_t **out)
 {
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_mutate_at(path)) return -1;
-    struct process *p = sched_current_process();
-    uint32_t uid = p ? p->cred.euid : 0;
-    uint32_t gid = p ? p->cred.egid : 0;
-    return ext2_mkdir(s_root_fs, path, uid, gid) ? 0 : -1;
-}
-
-int vfs_unlink(const char *path)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_mutate_at(path)) return -1;
-    return ext2_unlink(s_root_fs, path) ? 0 : -1;
-}
-
-int vfs_rmdir(const char *path)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_mutate_at(path)) return -1;
-    return ext2_rmdir(s_root_fs, path) ? 0 : -1;
-}
-
-/* ---- Working directory ---------------------------------------------------- */
-
-int vfs_chdir(const char *path)
-{
-    VFS_LOCK();
-    if (!s_root_fs || !path) return -1;
-
-    /* Resolve to a normalized absolute path, then verify it exists. */
-    char abuf[512];
+    if (!path || !out) return -VFS_EINVAL;
+    char abuf[VFS_PATH_MAX];
     vfs_resolve(path, abuf, sizeof(abuf));
-    uint32_t ino = 0;
-    if (!ext2_lookup(s_root_fs, abuf, &ino)) return -1;
-    /* Entering a directory requires search permission on it and on every
-       directory above it, otherwise cwd-relative paths would sidestep the
-       traversal checks the other entry points perform. */
-    if (!may_traverse(abuf) || !inode_permits(ino, ACC_X)) return -1;
+
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+
+    if (r == -VFS_ENOENT && (flags & VFS_O_CREAT)) {
+        /* Create through the same single walk: resolve the parent directory,
+           require write+search on it, then let the filesystem make the name. */
+        vfs_node_t *parent = NULL;
+        char name[256];
+        r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+        if (r == 0) {
+            if (!parent) {
+                r = -VFS_EINVAL;            /* creating "/" is meaningless */
+            } else if (!node_permits(parent, cred, 2u /* W */ | 1u /* X */)) {
+                vfs_node_put(parent);
+                r = -VFS_EACCES;
+            } else {
+                uint32_t uid = cred ? cred->euid : 0;
+                uint32_t gid = cred ? cred->egid : 0;
+                r = parent->ops->create(parent, name, (uint8_t)strlen(name),
+                                        uid, gid, &node);
+                vfs_node_put(parent);
+            }
+        }
+        if (r) return r;
+    } else if (r) {
+        return r;
+    }
+
+    /* Access check on the final node per the requested mode. */
+    uint32_t rw = (uint32_t)flags & 3u;
+    uint8_t access = (rw == 1u) ? 2u : (rw == 2u) ? 6u : 4u;
+    if (!node_permits(node, cred, access)) {
+        vfs_node_put(node);
+        return -VFS_EACCES;
+    }
+
+    if ((flags & VFS_O_TRUNC) &&
+        (node->mode & VFS_S_IFMT) == VFS_S_IFREG) {
+        node->ops->truncate(node);
+    }
+
+    vfs_file_t *f = kmalloc(sizeof(*f));
+    if (!f) {
+        vfs_node_put(node);
+        return -VFS_ENOMEM;
+    }
+    f->fops   = &node_file_ops;
+    f->node   = node;
+    f->priv   = NULL;
+    f->offset = 0;
+    f->flags  = flags;
+    f->fflags = 0;
+    f->ref    = 1;
+
+    if (flags & VFS_O_APPEND) {
+        vfs_stat_t st;
+        if (node->ops->stat(node, &st) == 0) f->offset = st.size;
+    }
+
+    *out = f;
+    return 0;
+}
+
+int64_t vfs_file_read(vfs_file_t *f, void *buf, uint32_t size)
+{
+    if (!f || !f->fops->read) return -VFS_EBADF;
+    return f->fops->read(f, buf, size);
+}
+
+int64_t vfs_file_write(vfs_file_t *f, const void *buf, uint32_t size)
+{
+    if (!f || !f->fops->write) return -VFS_EBADF;
+    return f->fops->write(f, buf, size);
+}
+
+int64_t vfs_file_seek(vfs_file_t *f, int64_t off, int whence)
+{
+    if (!f) return -VFS_EBADF;
+    if (!f->fops->seek) return -VFS_EINVAL;   /* pipes/sockets don't seek */
+    return f->fops->seek(f, off, whence);
+}
+
+int vfs_file_stat(vfs_file_t *f, vfs_stat_t *out)
+{
+    if (!f || !f->node || !out) return -VFS_EBADF;
+    VFS_LOCK();
+    return f->node->ops->stat(f->node, out);
+}
+
+int vfs_file_chmod(vfs_file_t *f, uint16_t mode)
+{
+    if (!f || !f->node) return -VFS_EBADF;
+    VFS_LOCK();
+    return f->node->ops->chmod(f->node, mode);
+}
+
+/* ---- path operations ---------------------------------------------------------- */
+
+int vfs_lookup(const char *path, const cred_t *cred, vfs_node_t **out)
+{
+    if (!path || !out) return -VFS_EINVAL;
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    return vfs_walk(abuf, cred, false, out, NULL, NULL, 0);
+}
+
+int vfs_create(const char *path, const cred_t *cred)
+{
+    uint32_t uid = cred ? cred->euid : 0;
+    uint32_t gid = cred ? cred->egid : 0;
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *parent = NULL;
+    char name[256];
+    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    if (r) return r;
+    if (!parent) return -VFS_EINVAL;
+    if (!node_permits(parent, cred, 2u | 1u)) {
+        vfs_node_put(parent);
+        return -VFS_EACCES;
+    }
+    vfs_node_t *node = NULL;
+    r = parent->ops->create(parent, name, (uint8_t)strlen(name), uid, gid, &node);
+    if (r == 0) vfs_node_put(node);
+    vfs_node_put(parent);
+    return r;
+}
+
+int vfs_mkdir(const char *path, const cred_t *cred)
+{
+    uint32_t uid = cred ? cred->euid : 0;
+    uint32_t gid = cred ? cred->egid : 0;
+
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *parent = NULL;
+    char name[256];
+    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    if (r) return r;
+    if (!parent) return -VFS_EINVAL;
+    if (!node_permits(parent, cred, 2u | 1u)) {
+        vfs_node_put(parent);
+        return -VFS_EACCES;
+    }
+    r = parent->ops->mkdir(parent, name, (uint8_t)strlen(name), uid, gid);
+    vfs_node_put(parent);
+    return r;
+}
+
+int vfs_unlink(const char *path, const cred_t *cred)
+{
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *parent = NULL;
+    char name[256];
+    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    if (r) return r;
+    if (!parent) return -VFS_EINVAL;
+    if (!node_permits(parent, cred, 2u | 1u)) {
+        vfs_node_put(parent);
+        return -VFS_EACCES;
+    }
+    r = parent->ops->unlink(parent, name, (uint8_t)strlen(name));
+    vfs_node_put(parent);
+    return r;
+}
+
+int vfs_rmdir(const char *path, const cred_t *cred)
+{
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *parent = NULL;
+    char name[256];
+    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    if (r) return r;
+    if (!parent) return -VFS_EINVAL;
+    if (!node_permits(parent, cred, 2u | 1u)) {
+        vfs_node_put(parent);
+        return -VFS_EACCES;
+    }
+    r = parent->ops->rmdir(parent, name, (uint8_t)strlen(name));
+    vfs_node_put(parent);
+    return r;
+}
+
+int vfs_rename(const char *oldpath, const char *newpath, const cred_t *cred)
+{
+    char oabuf[VFS_PATH_MAX], nabuf[VFS_PATH_MAX];
+    vfs_resolve(oldpath, oabuf, sizeof(oabuf));
+    vfs_resolve(newpath, nabuf, sizeof(nabuf));
+    VFS_LOCK();
+
+    /* A rename removes a name from one directory and adds one to another, so
+       both containing directories must be writable by the caller. */
+    vfs_node_t *oparent = NULL, *nparent = NULL;
+    char oname[256], nname[256];
+    int r = vfs_walk(oabuf, cred, true, NULL, &oparent, oname, sizeof(oname));
+    if (r) return r;
+    if (!oparent) { vfs_node_put(oparent); return -VFS_EINVAL; }
+    r = vfs_walk(nabuf, cred, true, NULL, &nparent, nname, sizeof(nname));
+    if (r) { vfs_node_put(oparent); return r; }
+    if (!nparent) { vfs_node_put(oparent); vfs_node_put(nparent); return -VFS_EINVAL; }
+
+    if (!node_permits(oparent, cred, 2u | 1u) ||
+        !node_permits(nparent, cred, 2u | 1u)) {
+        vfs_node_put(oparent);
+        vfs_node_put(nparent);
+        return -VFS_EACCES;
+    }
+
+    r = oparent->ops->rename(oparent, oname, (uint8_t)strlen(oname),
+                             nparent, nname, (uint8_t)strlen(nname));
+    vfs_node_put(oparent);
+    vfs_node_put(nparent);
+    return r;
+}
+
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid, const cred_t *cred)
+{
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    if (r) return r;
+    r = node->ops->chown(node, uid, gid);
+    vfs_node_put(node);
+    return r;
+}
+
+int vfs_chmod(const char *path, uint16_t mode, const cred_t *cred)
+{
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    if (r) return r;
+    r = node->ops->chmod(node, mode);
+    vfs_node_put(node);
+    return r;
+}
+
+int vfs_stat(const char *path, vfs_stat_t *out, const cred_t *cred)
+{
+    if (!out) return -VFS_EINVAL;
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    if (r) return r;
+    r = node->ops->stat(node, out);
+    vfs_node_put(node);
+    return r;
+}
+
+uint64_t vfs_file_size(const char *path, const cred_t *cred)
+{
+    vfs_stat_t st;
+    if (vfs_stat(path, &st, cred) != 0) return UINT64_MAX;
+    return st.size;
+}
+
+uint32_t vfs_listdir(const char *path, const cred_t *cred,
+                     char *buf, uint32_t bufsz, uint32_t flags)
+{
+    if (!buf || bufsz == 0) return 0;
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    if (r) return 0;
+    if ((node->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
+        vfs_node_put(node);
+        return 0;
+    }
+    /* Reading a directory listing requires read permission on it. */
+    if (!node_permits(node, cred, 4u /* R */)) {
+        vfs_node_put(node);
+        return 0;
+    }
+    uint32_t n = node->ops->listdir(node, buf, bufsz, flags);
+    vfs_node_put(node);
+    return n;
+}
+
+/* ---- working directory -------------------------------------------------------- */
+
+int vfs_chdir(const char *path, const cred_t *cred)
+{
+    if (!path) return -VFS_EINVAL;
+    char abuf[VFS_PATH_MAX];
+    vfs_resolve(path, abuf, sizeof(abuf));
+
+    VFS_LOCK();
+    vfs_node_t *node = NULL;
+    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    if (r) return r;
+    /* Entering a directory requires it to be one, and to grant search —
+       otherwise cwd-relative paths would sidestep the traversal checks the
+       other entry points perform. */
+    if ((node->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
+        vfs_node_put(node);
+        return -VFS_ENOTDIR;
+    }
+    if (!node_permits(node, cred, 1u /* X */)) {
+        vfs_node_put(node);
+        return -VFS_EACCES;
+    }
+    vfs_node_put(node);
 
     struct process *proc = sched_current_process();
     char *cwd = proc ? proc->cwd : s_kernel_cwd;
@@ -552,8 +831,7 @@ int vfs_chdir(const char *path)
 
 int vfs_getcwd(char *buf, uint32_t size)
 {
-    VFS_LOCK();
-    if (!buf || size == 0) return -1;
+    if (!buf || size == 0) return -VFS_EINVAL;
     struct process *proc = sched_current_process();
     const char *cwd = proc ? proc->cwd : s_kernel_cwd;
     strncpy(buf, cwd, size - 1);
@@ -561,85 +839,13 @@ int vfs_getcwd(char *buf, uint32_t size)
     return 0;
 }
 
-/* Stat the inode an *open descriptor* refers to, rather than re-resolving a
-   path.  spawn_process needs this: it used to stat the path once to check
-   execute permission, open and read the image, then stat the path *again* to
-   decide whether to grant euid = fuid.  Each lookup took and dropped vfs_lock
-   independently, so anyone able to write the containing directory could swap
-   the binary between the read and the final stat -- and the kernel would run
-   their image while granting root from the original file's inode.  Deciding
-   from the descriptor ties the credentials to the bytes actually loaded. */
-int vfs_fstat(int fd, uint16_t *out_mode, uint32_t *out_uid, uint32_t *out_gid,
-              uint64_t *out_size)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    if (fd < 0 || fd >= VFS_MAX_OPEN || !s_files[fd].in_use) return -1;
-
-    uint32_t ino = s_files[fd].inode;
-    if (!ext2_inode_stat(s_root_fs, ino, out_mode, out_uid, out_gid)) return -1;
-    if (out_size) *out_size = ext2_file_size(s_root_fs, ino);
-    return 0;
-}
-
-int vfs_file_stat(const char *path, uint16_t *out_mode, uint32_t *out_uid, uint32_t *out_gid)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return -1;
-    return ext2_inode_stat(s_root_fs, ino, out_mode, out_uid, out_gid) ? 0 : -1;
-}
-
-int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return -1;
-    return ext2_inode_chown(s_root_fs, ino, uid, gid) ? 0 : -1;
-}
-
-int vfs_chmod(const char *path, uint16_t mode)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    return ext2_chmod(s_root_fs, path, mode);
-}
-
-int vfs_stat(const char *path, ext2_stat_t *out)
-{
-    VFS_LOCK();
-    if (!s_root_fs || !out) return -1;
-    char abuf[512];
-    path = vfs_resolve(path, abuf, sizeof(abuf));
-    if (!may_traverse(path)) return -1;
-    uint32_t ino;
-    if (!ext2_lookup(s_root_fs, path, &ino)) return -1;
-    return ext2_stat_full(s_root_fs, ino, out) ? 0 : -1;
-}
-
-int vfs_rename(const char *old_path, const char *new_path)
-{
-    VFS_LOCK();
-    if (!s_root_fs) return -1;
-    char oldbuf[512], newbuf[512];
-    vfs_resolve(old_path, oldbuf, sizeof(oldbuf));
-    vfs_resolve(new_path, newbuf, sizeof(newbuf));
-    /* A rename removes a name from one directory and adds one to another, so
-       both containing directories must be writable by the caller. */
-    if (!may_mutate_at(oldbuf) || !may_mutate_at(newbuf)) return -1;
-    return ext2_rename(s_root_fs, oldbuf, newbuf) ? 0 : -1;
-}
-
 void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes)
 {
-    VFS_LOCK();
-    ext2_disk_stats(s_root_fs, total_bytes, free_bytes);
+    if (!total_bytes || !free_bytes) return;
+    if (s_root && s_root->sb) {
+        ext2_vfs_disk_stats(s_root->sb, total_bytes, free_bytes);
+    } else {
+        *total_bytes = 0;
+        *free_bytes = 0;
+    }
 }

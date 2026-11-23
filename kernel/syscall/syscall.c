@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "acpi/acpi.h"
+#include "core/console.h"
 #include "core/input.h"
 #include "core/serial.h"
 #include "exec/elf.h"
@@ -121,13 +122,13 @@ void syscall_init(void)
    caller that asks for more simply gets this much. */
 #define SYS_BUF_MAX (64U * 1024U)
 
-/* How long a socket read waits for the peer before giving up, and how long it
-   sleeps between polls.  There is no non-blocking mode and no SO_RCVTIMEO, so
-   this is the only thing standing between a silent peer and a stuck process. */
-#define SOCK_RECV_TIMEOUT_MS 30000U
-#define SOCK_POLL_MS             1U
-
-static fd_table_t *current_fds(void);
+static fd_table_t *current_fds(void)
+{
+    struct thread *t = sched_current();
+    if (!t || !t->process) return NULL;
+    struct process *p = (struct process *)t->process;
+    return &p->fds;
+}
 
 /* A descriptor arrives as a 64-bit register and every fd helper takes an int, so
    narrowing it without a range check silently aliased: read(0x100000003, ...)
@@ -138,8 +139,22 @@ static bool fd_in_range(uint64_t fd)
     return fd < (uint64_t)MAX_FDS;
 }
 
-/* Write sink resolution. */
-enum write_sink { SINK_BAD, SINK_SERIAL, SINK_PIPE, SINK_SOCKET, SINK_FILE };
+/* Map a VFS errno to the syscall ABI's negative errno. */
+static int64_t sys_err(int r)
+{
+    if (r >= 0) return r;
+    switch (r) {
+    case -VFS_ENOENT:   return -2;
+    case -VFS_EACCES:   return -13;
+    case -VFS_EEXIST:   return -17;
+    case -VFS_ENOTDIR:  return -20;
+    case -VFS_EISDIR:   return -21;
+    case -VFS_ENOMEM:   return -12;
+    case -VFS_EMFILE:   return -24;
+    case -VFS_ENAMETOOLONG: return -36;
+    default:            return -1;
+    }
+}
 
 static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
 {
@@ -147,35 +162,29 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
     if (!user_range_ok(buf_virt, count)) return -14; /* -EFAULT */
 
     fd_table_t *fds = current_fds();
+    vfs_file_t *f = fds ? fd_get(fds, (int)fd) : NULL;
 
-    /* Resolve the destination once, then stream user data through a kernel
-       bounce buffer so no sink ever dereferences user memory directly (which
-       would fault the kernel — and the pipe sink holds a lock while writing). */
     /* Resolve by what the descriptor refers to, not by its number: the serial
-       console is the fallback for an fd 1/2 with nothing installed on it, so a
-       pipe or file redirected onto either one is honoured. */
-    enum write_sink sink = SINK_BAD;
-    int idx = -1, vfd = -1;
-    switch (fds ? fd_type(fds, (int)fd) : FD_NONE) {
-    case FD_PIPE_WRITE:
-        sink = SINK_PIPE;   idx = fd_id(fds, (int)fd);
-        break;
-    case FD_SOCKET:
-        sink = SINK_SOCKET; idx = fd_id(fds, (int)fd);
-        break;
-    case FD_FILE:
-        vfd = fd_to_vfs(fds, (int)fd);
-        if (vfd < 0) return -9;
-        sink = SINK_FILE;
-        break;
-    case FD_PIPE_READ:
-        return -9; /* EBADF: the read end is not writable */
-    default:
+       console is the fallback for an fd 1/2 with nothing installed on it, so
+       a pipe or file redirected onto either one is honoured. */
+    if (!f) {
         if (fd != 1U && fd != 2U) return -9;
-        sink = SINK_SERIAL;
-        break;
+        char kbuf[512];
+        uint64_t done = 0;
+        while (done < count) {
+            uint64_t chunk = count - done;
+            if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+            if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk))
+                return done ? (int64_t)done : -14;
+            for (uint64_t i = 0; i < chunk; ++i) serial_write_char(kbuf[i]);
+            done += chunk;
+        }
+        return (int64_t)done;
     }
 
+    /* Stream user data through a kernel bounce buffer so no file op ever
+       dereferences user memory directly (which would fault the kernel -- and
+       the pipe op yields while holding its lock). */
     char kbuf[512];
     uint64_t done = 0;
     while (done < count) {
@@ -183,56 +192,17 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
         if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
         if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk))
             return done ? (int64_t)done : -14;
-
-        uint64_t wrote = 0;
-        switch (sink) {
-        case SINK_SERIAL:
-            for (uint64_t i = 0; i < chunk; ++i) serial_write_char(kbuf[i]);
-            wrote = chunk;
-            break;
-        case SINK_PIPE: {
-            uint32_t w = 0;
-            while (w < chunk) {
-                int n = pipe_write(idx, kbuf + w, (uint32_t)(chunk - w));
-                if (n < 0) break;          /* reader gone */
-                w += (uint32_t)n;
-                if (w < chunk)
-                    SCHED_YIELD(); /* yield if full */
-            }
-            wrote = w;
-            break;
-        }
-        case SINK_SOCKET: {
-            int n = sock_send(idx, kbuf, (uint32_t)chunk);
-            if (n < 0) return done ? (int64_t)done : -1;
-            wrote = (uint64_t)n;
-            break;
-        }
-        case SINK_FILE: {
-            int64_t n = vfs_write(vfd, kbuf, (uint32_t)chunk);
-            if (n < 0) return done ? (int64_t)done : n;
-            wrote = (uint64_t)n;
-            break;
-        }
-        default:
-            return -9;
-        }
-        done += wrote;
-        /* A sink that took less than it was offered is full — a disk with no free
-           blocks, or a socket buffer that would not take the rest.  Report the
-           short count.  Returning `count` regardless, as this used to, told the
-           caller its data was safely written when some of it had been dropped. */
-        if (wrote < chunk) break;
+        int64_t n = vfs_file_write(f, kbuf, (uint32_t)chunk);
+        if (n < 0) return done ? (int64_t)done : n;
+        done += (uint64_t)n;
+        /* A file that took less than it was offered is full -- a disk with no
+           free blocks, a socket buffer that would not take the rest, or a pipe
+           whose reader is gone.  Report the short count: returning `count`
+           regardless would tell the caller dropped data was safely written. */
+        if ((uint64_t)n < chunk) break;
     }
+    vfs_file_put(f);
     return (int64_t)done;
-}
-
-static fd_table_t *current_fds(void)
-{
-    struct thread *t = sched_current();
-    if (!t || !t->process) return NULL;
-    struct process *p = (struct process *)t->process;
-    return &p->fds;
 }
 
 static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
@@ -242,98 +212,36 @@ static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14; /* EFAULT */
 
-    /* Check read/write permission on existing files. */
-    {
-        struct process *cp = sched_current_process();
-        if (cp) {
-            uint16_t fmode = 0; uint32_t fuid = 0, fgid = 0;
-            if (vfs_file_stat(path, &fmode, &fuid, &fgid) == 0) {
-                uint8_t access;
-                uint32_t rw = flags & 3u;
-                if      (rw == 1u) access = 2u;  /* O_WRONLY → write */
-                else if (rw == 2u) access = 6u;  /* O_RDWR  → read+write */
-                else               access = 4u;  /* O_RDONLY → read */
-                if (!cred_check(&cp->cred, fuid, fgid, fmode, access))
-                    return -13; /* EACCES */
+    /* The VFS core checks traversal and read/write access against the
+       caller's credentials during the walk and open. */
+    const cred_t *cred = vfs_cred_current();
+    vfs_file_t *f = NULL;
+    int64_t r = vfs_open_file(path, (int)flags, cred, &f);
+    if (r) return sys_err(r);
 
-                /* Strip setuid/setgid before handing out a writable descriptor.
-                   A root-owned setuid binary that is group- or world-writable
-                   could otherwise be rewritten by an unprivileged user and would
-                   keep its bits — turning "can write this file" into "can run
-                   code as its owner".  Doing it at open time rather than on the
-                   write itself means a descriptor obtained earlier cannot be used
-                   to sneak past the check. */
-                if ((rw == 1u || rw == 2u) && (fmode & 06000u) != 0 &&
-                    cp->cred.euid != 0) {
-                    vfs_chmod(path, (uint16_t)(fmode & (uint16_t)~06000u));
-                }
-            }
-            /* If stat fails the file doesn't exist; O_CREAT will handle it. */
+    /* Strip setuid/setgid before handing out a writable descriptor.
+       A root-owned setuid binary that is group- or world-writable
+       could otherwise be rewritten by an unprivileged user and would
+       keep its bits — turning "can write this file" into "can run
+       code as its owner".  Doing it at open time rather than on the
+       write itself means a descriptor obtained earlier cannot be used
+       to sneak past the check.  Act on the opened description, not a
+       fresh path lookup, so the bits stripped are the file's own. */
+    if (cred) {
+        vfs_stat_t st;
+        uint32_t rw = (uint32_t)flags & 3u;
+        if ((rw == 1u || rw == 2u) &&
+            vfs_file_stat(f, &st) == 0 &&
+            (st.mode & 06000u) != 0 && cred->euid != 0) {
+            vfs_file_chmod(f, (uint16_t)(st.mode & (uint16_t)~06000u));
         }
     }
 
-    int vfd = vfs_open_ex(path, (int)flags);
-    if (vfd < 0) return -2; /* ENOENT */
     fd_table_t *fds = current_fds();
-    if (!fds) { vfs_close(vfd); return -9; }
-    int fd = fd_alloc(fds, vfd);
-    if (fd < 0) { vfs_close(vfd); return -24; } /* EMFILE */
+    if (!fds) { vfs_file_put(f); return -9; }
+    int fd = fd_install(fds, f);
+    if (fd < 0) { vfs_file_put(f); return -24; } /* EMFILE */
     return fd;
-}
-
-/* Move anything waiting in the UART into the shared input ring.
-   Console input merges serial (COM1) and any keyboard (PS/2 or USB HID), so the
-   shell works whether the machine has a serial port, only a USB keyboard, or
-   both.  Draining serial *into the ring* rather than reading the two sources
-   side by side leaves exactly one ordered queue with one consumer: a watcher
-   that only wants to spot Ctrl+C can then peek it without dequeuing a keystroke
-   that belongs to whoever is really reading the console. */
-/* Draining COM1 has to be atomic across CPUs.  Two call sites pull from it --
-   sys_read's console path and sys_waitpid's Ctrl+C watcher -- and each did
-   read-a-char-then-push-a-char with nothing held.  On one CPU that is harmless;
-   once a second CPU actually began running threads, the two interleaved between
-   the read and the push and delivered characters to the input ring out of
-   order, so a typed "/bin/rm ..." reached the shell as "/in/rm ..." with the
-   'b' arriving after the newline, on the *next* line.  input_push has its own
-   lock, but that only protects the ring, not the read/push pair.
-   Order: console_lock -> the input ring's lock. */
-static spinlock_t console_lock = SPINLOCK_INIT;
-
-static void console_fill(void)
-{
-    uint64_t f = spinlock_acquire_irqsave(&console_lock);
-    for (char c = serial_read_char(); c; c = serial_read_char())
-        input_push(c);
-    spinlock_release_irqrestore(&console_lock, f);
-}
-
-static int64_t sys_read_stdin(void *buf, uint32_t count)
-{
-    uint8_t *p = (uint8_t *)buf;
-    uint32_t n = 0;
-    /* Announce that this process owns the console, so an ancestor polling for
-       Ctrl+C does not mistake it for a job to kill (see struct process). */
-    struct process *self = sched_current_process();
-    if (self) self->in_console_read = true;
-    while (n < count) {
-        __asm__ volatile("sti" ::: "memory");   /* allow timer IRQ so int $SCHED_YIELD_VECTOR yields */
-        console_fill();
-        char c = input_getchar();
-        if (!c) {
-            SCHED_YIELD();  /* yield, stay READY */
-            continue;
-        }
-        if (c == '\r') c = '\n';
-        if (c == 4) {            /* Ctrl+D = EOF */
-            if (n > 0) break;
-            if (self) self->in_console_read = false;
-            return 0;
-        }
-        p[n++] = (uint8_t)c;
-        if (c == '\n') break;
-    }
-    if (self) self->in_console_read = false;
-    return (int64_t)n;
 }
 
 static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
@@ -351,61 +259,38 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
        the fallback for an fd 0 with nothing installed on it.  Checking fd 0
        first instead would serve keyboard input to any socket or file that
        happened to land there. */
-    fd_type_t type = fds ? fd_type(fds, (int)fd) : FD_NONE;
-
-    /* Console (tty): one chunk per call. */
-    if (type == FD_NONE) {
+    vfs_file_t *f = fds ? fd_get(fds, (int)fd) : NULL;
+    if (!f) {
         if (fd != 0) return -9;
-        int n = (int)sys_read_stdin(kbuf, chunk);
+        int64_t n = vfs_file_read(console_file(), kbuf, chunk);
         if (n <= 0) return n;
         if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
         return n;
     }
 
-    /* Pipe (including one redirected onto stdin): block while empty, one chunk. */
-    if (type == FD_PIPE_READ) {
-        int pidx = fd_id(fds, (int)fd);
-        int n;
-        while ((n = pipe_read(pidx, kbuf, chunk)) == -2)
-            SCHED_YIELD();
-        if (n < 0) return -1;
-        if (n == 0) return 0;
+    /* Stream descriptors (pipes, sockets, console) serve one chunk per call:
+       blocking only until *some* data exists, then returning what is there.
+       Inode-backed files are seekable, so fill the whole request. */
+    if (!f->node) {
+        int64_t n = vfs_file_read(f, kbuf, chunk);
+        vfs_file_put(f);
+        if (n <= 0) return n;   /* 0 = EOF; -11 = socket timeout; -1 = error */
         if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
         return n;
     }
 
-    /* Socket: block until data, EOF, or the timeout; return one chunk. */
-    if (type == FD_SOCKET) {
-        int idx = fd_id(fds, (int)fd);
-        int n;
-        /* Bounded wait.  This used to spin on int $SCHED_YIELD_VECTOR forever, so a peer that
-           connected and then said nothing hung the reader for good with no way
-           out.  Sleeping rather than yielding also stops it burning a core. */
-        uint64_t waited = 0;
-        while ((n = sock_recv(idx, kbuf, chunk)) == 0) {
-            if (waited >= SOCK_RECV_TIMEOUT_MS) return -11; /* EAGAIN */
-            sched_sleep_ms(SOCK_POLL_MS);
-            waited += SOCK_POLL_MS;
-        }
-        if (n < 0) return 0; /* EOF */
-        if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
-        return n;
-    }
-
-    /* Regular file: fill up to count, streaming through the bounce buffer. */
-    int vfd = fd_to_vfs(fds, (int)fd);
-    if (vfd < 0) return -9;
     uint64_t done = 0;
     while (done < count) {
         uint32_t part = (count - done) > sizeof(kbuf) ? (uint32_t)sizeof(kbuf)
                                                       : (uint32_t)(count - done);
-        int64_t n = vfs_read(vfd, kbuf, part);
+        int64_t n = vfs_file_read(f, kbuf, part);
         if (n <= 0) break;
         if (!copy_to_user((void *)(uintptr_t)buf_virt + done, kbuf, (uint64_t)n))
             return done ? (int64_t)done : -14;
         done += (uint64_t)n;
         if ((uint32_t)n < part) break; /* EOF / short read */
     }
+    vfs_file_put(f);
     return (int64_t)done;
 }
 
@@ -414,29 +299,10 @@ static int64_t sys_close(uint64_t fd)
     if (!fd_in_range(fd)) return -9;   /* -EBADF */
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-
-    fd_type_t type = fd_type(fds, (int)fd);
-    if (type == FD_SOCKET) {
-        sock_close(fd_id(fds, (int)fd));
-        fd_free(fds, (int)fd);
-        return 0;
-    }
-    if (type == FD_PIPE_READ) {
-        pipe_close_read(fd_id(fds, (int)fd));
-        fd_free(fds, (int)fd);
-        return 0;
-    }
-    if (type == FD_PIPE_WRITE) {
-        pipe_close_write(fd_id(fds, (int)fd));
-        fd_free(fds, (int)fd);
-        return 0;
-    }
-
-    int vfd = fd_to_vfs(fds, (int)fd);
-    if (vfd < 0) return -9;
-    vfs_close(vfd);
-    fd_free(fds, (int)fd);
-    return 0;
+    /* One path for every kind of descriptor: drop the table slot and its
+       reference; the description's close op does the type-specific work
+       (pipe EOF, TCP close, inode release). */
+    return fd_close(fds, (int)fd) ? -9 : 0;
 }
 
 static int64_t sys_exit(uint64_t status)
@@ -559,7 +425,7 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         return -14;
     const char *path = kern_path;
 
-    /* Open FIRST, then take every decision from that one descriptor.
+    /* Open FIRST, then take every decision from that one description.
      *
      * This used to resolve `path` four separate times -- stat for execute
      * permission, stat for size, open to read, and stat *again* to decide
@@ -567,31 +433,35 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
      * own.  Anyone able to write the containing directory could therefore swap
      * the binary between the read and that final stat, and the kernel would
      * execute their image while granting root from the original file's inode.
-     * One open plus vfs_fstat binds the permission check, the size, the bytes
+     * One held description binds the permission check, the size, the bytes
      * loaded and the credentials to the same inode. */
-    int vfd = vfs_open(path);
-    if (vfd < 0) return -2;
+    vfs_file_t *img = NULL;
+    int64_t or = vfs_open_file(path, VFS_O_RDONLY, vfs_cred_current(), &img);
+    if (or) return (or == -VFS_EACCES) ? -13 : -2;
 
-    uint16_t fmode = 0; uint32_t fuid = 0, fgid = 0; uint64_t fsize = 0;
-    if (vfs_fstat(vfd, &fmode, &fuid, &fgid, &fsize) != 0) {
-        vfs_close(vfd);
+    vfs_stat_t st;
+    if (vfs_file_stat(img, &st) != 0) {
+        vfs_file_put(img);
         return -2;
     }
+    uint16_t fmode = st.mode;
+    uint32_t fuid = st.uid, fgid = st.gid;
+    uint64_t fsize = st.size;
 
     /* Check execute permission before loading. */
     {
         struct process *cp = sched_current_process();
         if (cp && !cred_check(&cp->cred, fuid, fgid, fmode, 1u)) {
-            vfs_close(vfd);
+            vfs_file_put(img);
             return -13; /* EACCES */
         }
     }
 
-    if (fsize == 0 || fsize > 4U * 1024U * 1024U) { vfs_close(vfd); return -2; }
+    if (fsize == 0 || fsize > 4U * 1024U * 1024U) { vfs_file_put(img); return -2; }
     void *buf = kmalloc((uint32_t)fsize);
-    if (!buf) { vfs_close(vfd); return -12; }
-    int64_t nread = vfs_read(vfd, buf, (uint32_t)fsize);
-    vfs_close(vfd);
+    if (!buf) { vfs_file_put(img); return -12; }
+    int64_t nread = vfs_file_read(img, buf, (uint32_t)fsize);
+    vfs_file_put(img);
     /* A short read (I/O error, or the file shrank between the size query and the
        read) used to leave the tail of this buffer as uninitialized kernel heap,
        which elf_load then parsed and copied into the new process's pages -- a
@@ -700,9 +570,9 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
 
     /* Setuid: if the executable's inode has the setuid bit (04000), elevate euid. */
     {
-        /* fmode/fuid/fgid come from vfs_fstat on the descriptor the image was
-           actually read from -- not from a fresh lookup of `path`, which is
-           what made this swappable. */
+        /* fmode/fuid/fgid come from the description the image was actually
+           read from -- not from a fresh lookup of `path`, which is what made
+           this swappable. */
         if (fmode & 04000U) {
             proc->cred.euid = fuid;
             if (fuid == 0) proc->cred.egid = 0;
@@ -714,26 +584,24 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     proc->cred.suid = proc->cred.euid;
     proc->cred.sgid = proc->cred.egid;
 
-    /* Inherit pipe ends from parent into child at fd 0 (stdin) / fd 1 (stdout). */
+    /* Inherit pipe ends from parent into child at fd 0 (stdin) / fd 1 (stdout).
+       The child shares the parent's description (extra reference taken by
+       fd_get), so the parent closing its copy after the spawn leaves the end
+       alive under the child. */
     fd_table_t *parent_fds = current_fds();
     if (parent_fds) {
-        /* Take a reference for the child's copy of each end.  The parent still
-           holds its own and typically closes it right after spawning; without
-           the extra ref that close would tear the end down under the child. */
         if (stdin_fd_parent >= 0) {
-            fd_type_t t = fd_type(parent_fds, (int)stdin_fd_parent);
-            if (t == FD_PIPE_READ) {
-                int pidx = fd_id(parent_fds, (int)stdin_fd_parent);
-                pipe_dup_read(pidx);
-                fd_set(&proc->fds, 0, FD_PIPE_READ, pidx);
+            vfs_file_t *pf = fd_get(parent_fds, (int)stdin_fd_parent);
+            if (pf) {
+                if (pipe_file_is_read_end(pf)) fd_install_at(&proc->fds, 0, pf);
+                else vfs_file_put(pf);
             }
         }
         if (stdout_fd_parent >= 0) {
-            fd_type_t t = fd_type(parent_fds, (int)stdout_fd_parent);
-            if (t == FD_PIPE_WRITE) {
-                int pidx = fd_id(parent_fds, (int)stdout_fd_parent);
-                pipe_dup_write(pidx);
-                fd_set(&proc->fds, 1, FD_PIPE_WRITE, pidx);
+            vfs_file_t *pf = fd_get(parent_fds, (int)stdout_fd_parent);
+            if (pf) {
+                if (pipe_file_is_write_end(pf)) fd_install_at(&proc->fds, 1, pf);
+                else vfs_file_put(pf);
             }
         }
     }
@@ -761,7 +629,7 @@ static int64_t sys_chown(uint64_t path_virt, uint64_t uid, uint64_t gid)
     struct thread *t = sched_current();
     struct process *p = t ? (struct process *)t->process : NULL;
     if (!p || p->cred.euid != 0) return -1; /* EPERM */
-    return vfs_chown(path, (uint32_t)uid, (uint32_t)gid);
+    return sys_err(vfs_chown(path, (uint32_t)uid, (uint32_t)gid, NULL));
 }
 
 static int64_t sys_setuid(uint64_t uid)
@@ -819,15 +687,15 @@ static int64_t sys_pipe(uint64_t pipefd_virt)
     if (!user_range_ok(pipefd_virt, 2 * sizeof(int32_t))) return -14;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    int pidx = pipe_alloc();
-    if (pidx < 0) return -24;
-    int rfd = fd_alloc_pipe(fds, pidx, FD_PIPE_READ);
-    if (rfd < 0) { pipe_free(pidx); return -24; }
-    int wfd = fd_alloc_pipe(fds, pidx, FD_PIPE_WRITE);
-    if (wfd < 0) { fd_free(fds, rfd); pipe_free(pidx); return -24; }
+    vfs_file_t *r = NULL, *w = NULL;
+    if (vfs_pipe_pair(&r, &w)) return -24;
+    int rfd = fd_install(fds, r);
+    if (rfd < 0) { vfs_file_put(r); vfs_file_put(w); return -24; }
+    int wfd = fd_install(fds, w);
+    if (wfd < 0) { vfs_file_put(w); fd_close(fds, rfd); return -24; }
     int32_t pipefd[2] = { rfd, wfd };
     if (!copy_to_user((void *)(uintptr_t)pipefd_virt, pipefd, sizeof(pipefd))) {
-        fd_free(fds, rfd); fd_free(fds, wfd); pipe_free(pidx);
+        fd_close(fds, rfd); fd_close(fds, wfd);
         return -14;
     }
     return 0;
@@ -844,7 +712,7 @@ static int64_t sys_listdir(uint64_t path_virt, uint64_t buf_virt,
     if (bufsz > SYS_BUF_MAX) bufsz = SYS_BUF_MAX;
     char *kbuf = (char *)kmalloc((uint32_t)bufsz);
     if (!kbuf) return -12;
-    uint32_t n = vfs_listdir(path, kbuf, (uint32_t)bufsz, (uint32_t)flags);
+    uint32_t n = vfs_listdir(path, vfs_cred_current(), kbuf, (uint32_t)bufsz, (uint32_t)flags);
     bool ok = copy_to_user((void *)(uintptr_t)buf_virt, kbuf, n);
     kfree(kbuf);
     return ok ? (int64_t)n : -14;
@@ -864,8 +732,8 @@ static int64_t sys_stat(uint64_t path_virt, uint64_t buf_virt)
         uint32_t size;
         uint32_t mtime;
     } __attribute__((packed)) kbuf;
-    ext2_stat_t st;
-    if (vfs_stat(path, &st) < 0) return -2; /* ENOENT */
+    vfs_stat_t st;
+    if (vfs_stat(path, &st, vfs_cred_current()) < 0) return -2; /* ENOENT */
     kbuf.mode  = st.mode;
     kbuf.nlink = st.nlink;
     kbuf.uid   = st.uid;
@@ -881,7 +749,7 @@ static int64_t sys_creat(uint64_t path_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    return vfs_creat(path);
+    return sys_err(vfs_create(path, vfs_cred_current()));
 }
 
 static int64_t sys_mkdir(uint64_t path_virt)
@@ -889,7 +757,7 @@ static int64_t sys_mkdir(uint64_t path_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    return vfs_mkdir(path);
+    return sys_err(vfs_mkdir(path, vfs_cred_current()));
 }
 
 static int64_t sys_unlink(uint64_t path_virt)
@@ -897,7 +765,7 @@ static int64_t sys_unlink(uint64_t path_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    return vfs_unlink(path);
+    return sys_err(vfs_unlink(path, vfs_cred_current()));
 }
 
 static int64_t sys_rmdir(uint64_t path_virt)
@@ -905,7 +773,7 @@ static int64_t sys_rmdir(uint64_t path_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    return vfs_rmdir(path);
+    return sys_err(vfs_rmdir(path, vfs_cred_current()));
 }
 
 static int64_t sys_chdir(uint64_t path_virt)
@@ -913,7 +781,7 @@ static int64_t sys_chdir(uint64_t path_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    return vfs_chdir(path);
+    return sys_err(vfs_chdir(path, vfs_cred_current()));
 }
 
 static int64_t sys_getcwd(uint64_t buf_virt, uint64_t size)
@@ -935,10 +803,10 @@ static int64_t sys_socket(uint64_t domain, uint64_t type, uint64_t proto)
     (void)domain; (void)type; (void)proto; /* TCP only */
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    int idx = sock_alloc();
-    if (idx < 0) return -24; /* EMFILE */
-    int fd = fd_alloc_socket(fds, idx);
-    if (fd < 0) { sock_free(idx); return -24; }
+    vfs_file_t *f = sock_file_create();
+    if (!f) return -24; /* EMFILE */
+    int fd = fd_install(fds, f);
+    if (fd < 0) { vfs_file_put(f); return -24; }
     return fd;
 }
 
@@ -949,8 +817,10 @@ static int64_t sys_connect(uint64_t fd, uint64_t addr_virt, uint64_t addrlen)
     if (addr_virt >= 0x800000000000ULL) return -14;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    if (fd_type(fds, (int)fd) != FD_SOCKET) return -9;
-    int idx = fd_id(fds, (int)fd);
+    vfs_file_t *f = fd_get(fds, (int)fd);
+    if (!f || !sock_file_is(f)) { if (f) vfs_file_put(f); return -9; }
+    int idx = sock_file_idx(f);
+    vfs_file_put(f);
 
     struct sockaddr_in sa;
     if (!copy_from_user(&sa, (const void *)(uintptr_t)addr_virt, sizeof(sa))) return -14;
@@ -965,21 +835,27 @@ static int64_t sys_send(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
     if (!user_range_ok(buf_virt, len)) return -14;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    if (fd_type(fds, (int)fd) != FD_SOCKET) return -9;
-    int idx = fd_id(fds, (int)fd);
+    vfs_file_t *f = fd_get(fds, (int)fd);
+    if (!f || !sock_file_is(f)) { if (f) vfs_file_put(f); return -9; }
 
     char kbuf[512];
     uint64_t done = 0;
     while (done < len) {
         uint32_t chunk = (len - done) > sizeof(kbuf) ? (uint32_t)sizeof(kbuf)
                                                      : (uint32_t)(len - done);
-        if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk))
+        if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk)) {
+            vfs_file_put(f);
             return done ? (int64_t)done : -14;
-        int n = sock_send(idx, kbuf, chunk);
-        if (n < 0) return done ? (int64_t)done : -1;
-        done += (uint32_t)n;
-        if ((uint32_t)n < chunk) break;
+        }
+        int64_t n = vfs_file_write(f, kbuf, chunk);
+        if (n < 0) {
+            vfs_file_put(f);
+            return done ? (int64_t)done : -1;
+        }
+        done += (uint64_t)n;
+        if ((uint64_t)n < chunk) break;
     }
+    vfs_file_put(f);
     return (int64_t)done;
 }
 
@@ -991,23 +867,19 @@ static int64_t sys_recv(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
     if (len == 0) return 0;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    if (fd_type(fds, (int)fd) != FD_SOCKET) return -9;
-    int idx = fd_id(fds, (int)fd);
+    vfs_file_t *f = fd_get(fds, (int)fd);
+    if (!f || !sock_file_is(f)) { if (f) vfs_file_put(f); return -9; }
 
     char kbuf[512];
     uint32_t chunk = len > sizeof(kbuf) ? (uint32_t)sizeof(kbuf) : (uint32_t)len;
-    int n;
-    /* Same bounded wait as sys_read on a socket: a silent peer must not pin the
-       caller forever. */
-    uint64_t waited = 0;
-    while ((n = sock_recv(idx, kbuf, chunk)) == 0) {
-        if (waited >= SOCK_RECV_TIMEOUT_MS) return -11; /* EAGAIN */
-        sched_sleep_ms(SOCK_POLL_MS);
-        waited += SOCK_POLL_MS;
-    }
-    if (n < 0) return 0; /* EOF */
+    /* Bounded wait lives in the socket file op: a silent peer must not pin
+       the caller forever. */
+    int64_t n = vfs_file_read(f, kbuf, chunk);
+    vfs_file_put(f);
+    if (n < 0) return n;          /* -11 EAGAIN on timeout */
+    if (n == 0) return 0;         /* EOF */
     if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
-    return (int64_t)n;
+    return n;
 }
 
 static int64_t sys_dns(uint64_t host_virt, uint64_t ip_out_virt)
@@ -1057,7 +929,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (strncpy_from_user(oldp, (const void *)(uintptr_t)a0, sizeof(oldp)) < 0 ||
             strncpy_from_user(newp, (const void *)(uintptr_t)a1, sizeof(newp)) < 0)
             return -14;
-        return vfs_rename(oldp, newp);
+        return sys_err(vfs_rename(oldp, newp, vfs_cred_current()));
     }
     case SYS_CHDIR:   return sys_chdir(a0);
     case SYS_GETCWD:  return sys_getcwd(a0, a1);
@@ -1072,17 +944,17 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
             return -14;
         struct process *p = sched_current_process();
         if (!p) return -1;
-        uint16_t fmode = 0; uint32_t fuid = 0, fgid = 0;
-        if (vfs_file_stat(path, &fmode, &fuid, &fgid) < 0) return -2;
-        if (p->cred.euid != 0 && p->cred.euid != fuid) return -1; /* EPERM */
+        vfs_stat_t st;
+        if (vfs_stat(path, &st, vfs_cred_current()) < 0) return -2;
+        if (p->cred.euid != 0 && p->cred.euid != st.uid) return -1; /* EPERM */
         uint16_t newmode = (uint16_t)(a1 & 0xfffU);
         /* An unprivileged chmod may not leave setgid on a file whose group the
            caller is not a member of, or it would grant that group's identity to
            whoever runs it.  (Setuid by the owner is allowed: it can only confer
            the owner's own identity, which they already have.) */
-        if (p->cred.euid != 0 && p->cred.egid != fgid)
+        if (p->cred.euid != 0 && p->cred.egid != st.gid)
             newmode &= (uint16_t)~02000u;
-        return vfs_chmod(path, newmode);
+        return sys_err(vfs_chmod(path, newmode, NULL));
     }
     case SYS_SLEEP:   sched_sleep_ms(a0); return 0;
     case SYS_KILL: {

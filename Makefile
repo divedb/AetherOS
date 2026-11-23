@@ -31,6 +31,7 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
 	kernel/block/gpt.c \
+	kernel/core/console.c \
 	kernel/core/fb.c \
 	kernel/core/panic.c \
 	kernel/core/serial.c \

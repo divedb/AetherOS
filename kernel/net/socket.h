@@ -4,25 +4,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "fs/vfs.h"
+
 #define MAX_SOCKETS 8
 
-/* Allocate a socket slot. Returns index [0, MAX_SOCKETS) or -1. */
-int  sock_alloc(void);
+/* Allocate a socket as an open file description (one reference for the
+   caller), or NULL when the socket table is full. */
+vfs_file_t *sock_file_create(void);
 
-/* Release a socket slot (does NOT close TCP conn — call sock_close). */
-void sock_free(int idx);
+/* Which socket slot a socket description wraps, and whether a description is
+   a socket at all (connect() only accepts these). */
+bool sock_file_is(vfs_file_t *f);
+int  sock_file_idx(vfs_file_t *f);
 
 /* Initiate a TCP connection. Returns 0 on success, -1 on failure. */
 int  sock_connect(int idx, uint32_t ip, uint16_t port);
-
-/* Send `len` bytes. Returns bytes sent or -1. */
-int  sock_send(int idx, const void *buf, uint32_t len);
-
-/* Receive up to `len` bytes. Returns bytes read, 0 = EOF, -1 = error. */
-int  sock_recv(int idx, void *buf, uint32_t len);
-
-/* Close TCP connection and free slot. */
-void sock_close(int idx);
 
 /* True if the socket has a live TCP connection. */
 bool sock_is_connected(int idx);

@@ -7,6 +7,8 @@
 
 #include "exec/elf.h"
 #include "fs/vfs.h"
+#include "net/socket.h"
+#include "proc/pipe.h"
 #include "mem/heap.h"
 #include "mem/pmm.h"
 #include "mem/vmm.h"
@@ -101,18 +103,26 @@ void test_proc_run(void)
     kfree(t->kstack);
     kfree(t);
 
-    /* Exiting must return file descriptors to the VFS open-file table, which is
-       a global 16-entry array.  Loop well past that: if process teardown leaks
-       FD_FILE slots (it used to close only pipe ends), vfs_open starts failing
-       once the table fills and never recovers. */
-    if (vfs_file_size("/hello.txt") != UINT64_MAX) {
+    /* Exiting must release descriptors, not leak them.  Descriptions are
+       heap-allocated and refcounted now, so a teardown that skipped the close
+       would leak both the description and its inode reference until the heap
+       ran dry.  Loop well past the old global-table size: if process teardown
+       leaks, the heap steadily drains and this starts failing. */
+    if (vfs_file_size("/hello.txt", NULL) != UINT64_MAX) {
         bool all_opened = true;
         for (int i = 0; i < 64; i++) {
             struct process holder;
             fd_table_init(&holder.fds);
-            int vfd = vfs_open("/hello.txt");
-            if (vfd < 0) { all_opened = false; break; }
-            if (fd_alloc(&holder.fds, vfd) < 0) { all_opened = false; break; }
+            vfs_file_t *f = NULL;
+            if (vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &f) != 0) {
+                all_opened = false;
+                break;
+            }
+            if (fd_install(&holder.fds, f) < 0) {
+                vfs_file_put(f);
+                all_opened = false;
+                break;
+            }
             process_close_all_fds(&holder);   /* what exit and kill both call */
         }
         KTEST_ASSERT(all_opened);
@@ -125,16 +135,24 @@ void test_proc_run(void)
     {
         struct process holder;
         fd_table_init(&holder.fds);
-        int sfd = fd_alloc_socket(&holder.fds, 0);
-        int ffd = fd_alloc(&holder.fds, 0);
-        int pfd = fd_alloc_pipe(&holder.fds, 0, FD_PIPE_READ);
+        vfs_file_t *sfd_f = sock_file_create();
+        KTEST_ASSERT(sfd_f != NULL);
+        int sfd = fd_install(&holder.fds, sfd_f);
+        vfs_file_t *ffd_f = NULL;
+        KTEST_ASSERT(vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &ffd_f) == 0);
+        int ffd = fd_install(&holder.fds, ffd_f);
+        vfs_file_t *pfd_r = NULL, *pfd_w = NULL;
+        KTEST_ASSERT(vfs_pipe_pair(&pfd_r, &pfd_w) == 0);
+        int pfd = fd_install(&holder.fds, pfd_r);
         KTEST_ASSERT(sfd >= 3 && ffd >= 3 && pfd >= 3);
-        /* Distinct slots, and stdio still untouched. */
+        /* Distinct slots, and stdio still untouched in this bare table. */
         KTEST_ASSERT(sfd != ffd && ffd != pfd && sfd != pfd);
-        KTEST_ASSERT(fd_type(&holder.fds, 0) == FD_NONE);
-        KTEST_ASSERT(fd_type(&holder.fds, 1) == FD_NONE);
-        KTEST_ASSERT(fd_type(&holder.fds, 2) == FD_NONE);
-        KTEST_ASSERT(fd_type(&holder.fds, sfd) == FD_SOCKET);
+        KTEST_ASSERT(fd_get(&holder.fds, 0) == NULL);
+        KTEST_ASSERT(fd_get(&holder.fds, 1) == NULL);
+        KTEST_ASSERT(fd_get(&holder.fds, 2) == NULL);
+        KTEST_ASSERT(sock_file_is(fd_get(&holder.fds, sfd)));
+        vfs_file_put(fd_get(&holder.fds, sfd));
+        process_close_all_fds(&holder);   /* drops the rest, incl. pipe write end */
     }
 
     /* A process must never exist unpublished.  With the table full,

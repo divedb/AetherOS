@@ -1,6 +1,7 @@
 #include "test/ktest.h"
 #include "test/tests.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "arch/x86_64/apic.h"
@@ -29,12 +30,15 @@ static void vfs_stress_thread(void *arg)
 {
     int idx = (int)(uintptr_t)arg;
     for (int i = 0; i < VFS_STRESS_ROUNDS; ++i) {
-        int fd = vfs_open("/hello.txt");
-        if (fd < 0) { s_stress_errs[idx]++; break; }
+        vfs_file_t *f = NULL;
+        if (vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &f) != 0) {
+            s_stress_errs[idx]++;
+            break;
+        }
         char buf[32];
-        int64_t n = vfs_read(fd, buf, sizeof(buf));
+        int64_t n = vfs_file_read(f, buf, sizeof(buf));
         if (n <= 0) s_stress_errs[idx]++;
-        vfs_close(fd);
+        vfs_file_put(f);
     }
     s_stress_done[idx] = 1;
 }
@@ -84,7 +88,7 @@ void test_vfs_run(void)
 
     /* vfs_init must have been called before the test suite runs.
        If no disk is present the suite is skipped gracefully. */
-    uint64_t sz = vfs_file_size("/hello.txt");
+    uint64_t sz = vfs_file_size("/hello.txt", NULL);
     if (sz == UINT64_MAX) {
         /* No filesystem mounted or file absent — skip. */
         serial_write("vfs: /hello.txt not found, skipping tests\n");
@@ -94,17 +98,18 @@ void test_vfs_run(void)
     KTEST_ASSERT(sz > 0);
 
     /* Open the file. */
-    int fd = vfs_open("/hello.txt");
-    KTEST_ASSERT(fd >= 0);
+    vfs_file_t *fd = NULL;
+    KTEST_ASSERT(vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &fd) == 0);
+    KTEST_ASSERT(fd != NULL);
 
-    if (fd >= 0) {
+    if (fd != NULL) {
         /* Allocate a PMM page for the read buffer (must be in the direct map). */
         uint64_t buf_phys = pmm_alloc_page();
         KTEST_ASSERT(buf_phys != PMM_ALLOC_FAILED);
 
         if (buf_phys != PMM_ALLOC_FAILED) {
             uint8_t *buf = (uint8_t *)(uintptr_t)(vmm_direct_map_base() + buf_phys);
-            int64_t n = vfs_read(fd, buf, 4096);
+            int64_t n = vfs_file_read(fd, buf, 4096);
             KTEST_ASSERT(n > 0);
             KTEST_ASSERT((uint64_t)n == sz);
 
@@ -121,42 +126,42 @@ void test_vfs_run(void)
             pmm_free_page(buf_phys);
         }
 
-        vfs_close(fd);
+        vfs_file_put(fd);
     }
 
-    /* Open a non-existent file must return negative. */
-    int bad = vfs_open("/no_such_file.txt");
-    KTEST_ASSERT(bad < 0);
+    /* Open a non-existent file must fail cleanly. */
+    vfs_file_t *bad = (vfs_file_t *)1;
+    KTEST_ASSERT(vfs_open_file("/no_such_file.txt", VFS_O_RDONLY, NULL, &bad) < 0);
 
     /* vfs_creat creates a file; vfs_unlink removes it. */
-    int cr = vfs_creat("/ktest_tmp.txt");
+    int cr = vfs_create("/ktest_tmp.txt", NULL);
     KTEST_ASSERT(cr == 0);
-    KTEST_ASSERT(vfs_file_size("/ktest_tmp.txt") != UINT64_MAX);
-    vfs_unlink("/ktest_tmp.txt");
-    KTEST_ASSERT(vfs_file_size("/ktest_tmp.txt") == UINT64_MAX);
+    KTEST_ASSERT(vfs_file_size("/ktest_tmp.txt", NULL) != UINT64_MAX);
+    vfs_unlink("/ktest_tmp.txt", NULL);
+    KTEST_ASSERT(vfs_file_size("/ktest_tmp.txt", NULL) == UINT64_MAX);
 
     /* vfs_rename moves a file; old path disappears, new path appears. */
-    vfs_creat("/ktest_rename_src.txt");
-    KTEST_ASSERT(vfs_file_size("/ktest_rename_src.txt") != UINT64_MAX);
-    int rv = vfs_rename("/ktest_rename_src.txt", "/ktest_rename_dst.txt");
+    vfs_create("/ktest_rename_src.txt", NULL);
+    KTEST_ASSERT(vfs_file_size("/ktest_rename_src.txt", NULL) != UINT64_MAX);
+    int rv = vfs_rename("/ktest_rename_src.txt", "/ktest_rename_dst.txt", NULL);
     KTEST_ASSERT(rv == 0);
-    KTEST_ASSERT(vfs_file_size("/ktest_rename_src.txt") == UINT64_MAX);
-    KTEST_ASSERT(vfs_file_size("/ktest_rename_dst.txt") != UINT64_MAX);
+    KTEST_ASSERT(vfs_file_size("/ktest_rename_src.txt", NULL) == UINT64_MAX);
+    KTEST_ASSERT(vfs_file_size("/ktest_rename_dst.txt", NULL) != UINT64_MAX);
 
     /* Self-rename must be a no-op — file must survive. */
-    rv = vfs_rename("/ktest_rename_dst.txt", "/ktest_rename_dst.txt");
+    rv = vfs_rename("/ktest_rename_dst.txt", "/ktest_rename_dst.txt", NULL);
     KTEST_ASSERT(rv == 0);
-    KTEST_ASSERT(vfs_file_size("/ktest_rename_dst.txt") != UINT64_MAX);
+    KTEST_ASSERT(vfs_file_size("/ktest_rename_dst.txt", NULL) != UINT64_MAX);
 
-    vfs_unlink("/ktest_rename_dst.txt");
+    vfs_unlink("/ktest_rename_dst.txt", NULL);
 
     /* ---- Relative / normalized path resolution (Phase 1c) ------------------
        The kernel cwd is "/", so each of these must resolve to /hello.txt. */
-    KTEST_ASSERT(vfs_file_size("hello.txt")        == sz);  /* relative      */
-    KTEST_ASSERT(vfs_file_size("/./hello.txt")     == sz);  /* "." collapse  */
-    KTEST_ASSERT(vfs_file_size("/a/../hello.txt")  == sz);  /* ".." collapse */
-    KTEST_ASSERT(vfs_file_size("//hello.txt")      == sz);  /* double slash  */
-    KTEST_ASSERT(vfs_file_size("/../hello.txt")    == sz);  /* ".." at root  */
+    KTEST_ASSERT(vfs_file_size("hello.txt", NULL)        == sz);  /* relative      */
+    KTEST_ASSERT(vfs_file_size("/./hello.txt", NULL)     == sz);  /* "." collapse  */
+    KTEST_ASSERT(vfs_file_size("/a/../hello.txt", NULL)  == sz);  /* ".." collapse */
+    KTEST_ASSERT(vfs_file_size("//hello.txt", NULL)      == sz);  /* double slash  */
+    KTEST_ASSERT(vfs_file_size("/../hello.txt", NULL)    == sz);  /* ".." at root  */
 
     /* ---- Overlong paths must be refused, not overflow a kernel stack buffer --
        path_split() copies the parent prefix into a 256-byte stack buffer, but
@@ -172,40 +177,40 @@ void test_vfs_run(void)
     longpath[sizeof(longpath) - 2] = 'x';
     longpath[sizeof(longpath) - 1] = '\0';
 
-    KTEST_ASSERT(vfs_mkdir(longpath)  != 0);
-    KTEST_ASSERT(vfs_creat(longpath)  != 0);
-    KTEST_ASSERT(vfs_unlink(longpath) != 0);
-    KTEST_ASSERT(vfs_rename(longpath, "/ktest_nope.txt") != 0);
-    KTEST_ASSERT(vfs_rename("/hello.txt", longpath)      != 0);
+    KTEST_ASSERT(vfs_mkdir(longpath, NULL)  != 0);
+    KTEST_ASSERT(vfs_create(longpath, NULL)  != 0);
+    KTEST_ASSERT(vfs_unlink(longpath, NULL) != 0);
+    KTEST_ASSERT(vfs_rename(longpath, "/ktest_nope.txt", NULL) != 0);
+    KTEST_ASSERT(vfs_rename("/hello.txt", longpath, NULL)      != 0);
     /* The real file must be untouched by all of that. */
-    KTEST_ASSERT(vfs_file_size("/hello.txt") == sz);
+    KTEST_ASSERT(vfs_file_size("/hello.txt", NULL) == sz);
 
     /* ---- rmdir, and unlink's refusal to eat a directory --------------------
        ext2_unlink had no directory check: it took the link count 2 -> 1, left
        "." and ".." in place, never decremented the parent, and leaked every
        block the directory owned. */
-    KTEST_ASSERT(vfs_mkdir("/ktest_dir") == 0);
+    KTEST_ASSERT(vfs_mkdir("/ktest_dir", NULL) == 0);
 
     /* A directory is not unlinkable. */
-    KTEST_ASSERT(vfs_unlink("/ktest_dir") != 0);
+    KTEST_ASSERT(vfs_unlink("/ktest_dir", NULL) != 0);
     /* ...and it is still there afterwards. */
-    KTEST_ASSERT(vfs_mkdir("/ktest_dir") != 0);   /* already exists */
+    KTEST_ASSERT(vfs_mkdir("/ktest_dir", NULL) != 0);   /* already exists */
 
     /* A non-empty directory cannot be rmdir'd. */
-    KTEST_ASSERT(vfs_creat("/ktest_dir/f.txt") == 0);
-    KTEST_ASSERT(vfs_rmdir("/ktest_dir") != 0);
+    KTEST_ASSERT(vfs_create("/ktest_dir/f.txt", NULL) == 0);
+    KTEST_ASSERT(vfs_rmdir("/ktest_dir", NULL) != 0);
 
     /* Empty it, and rmdir succeeds. */
-    KTEST_ASSERT(vfs_unlink("/ktest_dir/f.txt") == 0);
-    KTEST_ASSERT(vfs_rmdir("/ktest_dir") == 0);
+    KTEST_ASSERT(vfs_unlink("/ktest_dir/f.txt", NULL) == 0);
+    KTEST_ASSERT(vfs_rmdir("/ktest_dir", NULL) == 0);
     /* Gone: it can be created again. */
-    KTEST_ASSERT(vfs_mkdir("/ktest_dir") == 0);
-    KTEST_ASSERT(vfs_rmdir("/ktest_dir") == 0);
+    KTEST_ASSERT(vfs_mkdir("/ktest_dir", NULL) == 0);
+    KTEST_ASSERT(vfs_rmdir("/ktest_dir", NULL) == 0);
 
     /* rmdir must refuse a regular file and the root directory. */
-    KTEST_ASSERT(vfs_rmdir("/hello.txt") != 0);
-    KTEST_ASSERT(vfs_rmdir("/") != 0);
-    KTEST_ASSERT(vfs_file_size("/hello.txt") == sz);
+    KTEST_ASSERT(vfs_rmdir("/hello.txt", NULL) != 0);
+    KTEST_ASSERT(vfs_rmdir("/", NULL) != 0);
+    KTEST_ASSERT(vfs_file_size("/hello.txt", NULL) == sz);
 
     /* ---- A directory must work past its twelfth block ----------------------
        Directory walks used to stop at the 12 direct blocks, so once a directory
@@ -222,7 +227,7 @@ void test_vfs_run(void)
         const uint32_t N = 200;
         uint32_t created = 0;
 
-        KTEST_ASSERT(vfs_mkdir("/ktest_big") == 0);
+        KTEST_ASSERT(vfs_mkdir("/ktest_big", NULL) == 0);
 
         for (uint32_t i = 0; i < N; ++i) {
             /* "/ktest_big/f<NNN>_<pad>" */
@@ -234,17 +239,17 @@ void test_vfs_run(void)
             path[n++] = (char)('0' + i % 10);
             for (const char *c = pad; *c; ++c) path[n++] = *c;
             path[n] = '\0';
-            if (vfs_creat(path) == 0) created++;
+            if (vfs_create(path, NULL) == 0) created++;
         }
         /* Every create must succeed -- the old code began failing partway. */
         KTEST_ASSERT(created == N);
 
         /* The last one must be findable: this is the lookup path past block 12. */
-        KTEST_ASSERT(vfs_file_size(path) != UINT64_MAX);
+        KTEST_ASSERT(vfs_file_size(path, NULL) != UINT64_MAX);
 
         /* And listing must report all of them, not just the first ~180. */
         static char big[64 * 1024];
-        uint32_t got = vfs_listdir("/ktest_big", big, sizeof(big), 0);
+        uint32_t got = vfs_listdir("/ktest_big", NULL, big, sizeof(big), 0);
         KTEST_ASSERT(got > 0);
         uint32_t lines = 0;
         for (uint32_t k = 0; k < got; ++k) if (big[k] == '\n') lines++;
@@ -261,9 +266,9 @@ void test_vfs_run(void)
             path[n++] = (char)('0' + i % 10);
             for (const char *c = pad; *c; ++c) path[n++] = *c;
             path[n] = '\0';
-            vfs_unlink(path);
+            vfs_unlink(path, NULL);
         }
-        KTEST_ASSERT(vfs_rmdir("/ktest_big") == 0);
+        KTEST_ASSERT(vfs_rmdir("/ktest_big", NULL) == 0);
     }
 
     test_vfs_concurrency();
