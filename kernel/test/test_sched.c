@@ -13,6 +13,7 @@
 #include "sched/thread.h"
 #include "sync/mutex.h"
 #include "sync/spinlock.h"
+#include "test/ktrace.h"
 
 /* ---- Basic thread completion test ------------------------------------- */
 
@@ -234,6 +235,20 @@ static void test_smp_threads_run_on_all_cpus(void)
 	serial_write(" cpus\n");
 
 	/* With a single CPU online, one is the correct answer. */
+	if (cpus > 1U && distinct <= 1U) {
+		/* Diagnose which CPUs the scheduler was actually serving during
+		   the probe window: the ktrace tail's cpu fields answer whether
+		   the AP ever entered schedule() at all, and the per-CPU quiet
+		   time says whether its timer is even firing. */
+		for (uint32_t c = 0; c < cpus && c < 64u; c++) {
+			serial_write("ktest:   cpu");
+			serial_write_dec(c);
+			serial_write(" quiet_ms=");
+			serial_write_dec(sched_cpu_quiet_ms(c));
+			serial_write("\n");
+		}
+		ktrace_dump_tail(96);
+	}
 	if (cpus > 1U) {
 		KTEST_ASSERT(distinct > 1U);
 	} else {
@@ -246,6 +261,10 @@ static void test_smp_threads_run_on_all_cpus(void)
 void test_sched_run(void)
 {
 	ktest_suite("sched");
+	/* Scheduler-event tracing only for this suite's window: the events flood
+	   the ring in microseconds, and their failure dump (smp distribution)
+	   needs them.  The low-volume mutex/lifecycle events run always. */
+	ktrace_set_sched(1);
 
 	/* --- Thread completion --- */
 	completion_count = 0;
@@ -296,7 +315,7 @@ void test_sched_run(void)
 			serial_write("\n");
 		}
 		serial_write("ktest:   mutex locked=");
-		serial_write_dec((uint64_t)test_mutex.locked);
+		serial_write_dec(test_mutex.locked);
 		serial_write(" owner_tid=");
 		serial_write_dec(test_mutex.owner ? (uint64_t)test_mutex.owner->tid : 9999);
 		serial_write(" waiters=");
@@ -306,6 +325,9 @@ void test_sched_run(void)
 		}
 		if (nw == 0) serial_write("(none)");
 		serial_write("\n");
+		/* The audit's prescribed next step: what the scheduler and mutex
+		   actually did, not a post-mortem sample. */
+		ktrace_dump_tail(96);
 	}
 	KTEST_ASSERT(mutex_counter == 20U);
 
@@ -334,6 +356,15 @@ void test_sched_run(void)
 	}
 	KTEST_WAIT_MS(heap_stress_done >= HEAP_STRESS_THREADS, KTEST_WAIT_WW);
 	__asm__ volatile("cli" ::: "memory");
+	if (heap_stress_done != HEAP_STRESS_THREADS) {
+		for (uint32_t c = 0; c < smp_cpus_online() && c < 64u; c++) {
+			serial_write("ktest:   cpu");
+			serial_write_dec(c);
+			serial_write(" quiet_ms=");
+			serial_write_dec(sched_cpu_quiet_ms(c));
+			serial_write("\n");
+		}
+	}
 	KTEST_ASSERT(heap_stress_done == HEAP_STRESS_THREADS);
 	KTEST_ASSERT(heap_stress_bad == 0U);
 
@@ -397,4 +428,5 @@ void test_sched_run(void)
 	mutex_unlock(&defer_mutex);
 
 	test_smp_threads_run_on_all_cpus();
+	ktrace_set_sched(0);
 }

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "block/blkdev.h"
 #include "security/cred.h"
 
 /// \file kernel/fs/vfs.h
@@ -36,6 +37,9 @@
 /// \brief Maximum path length accepted by any VFS entry point.
 #define VFS_PATH_MAX 512
 
+/// \brief Buckets in each superblock's inode-number hash.
+#define VFS_NODE_BUCKETS 32
+
 /// \brief Negative errno values, mirroring the ABI the syscall layer reports.
 ///
 /// Every function in this header that can fail returns one of these negated.
@@ -52,6 +56,7 @@ enum {
     VFS_EISDIR       = 21,  ///< Target is a directory where a file is required.
     VFS_EINVAL       = 22,  ///< Malformed arguments or path.
     VFS_EMFILE       = 24,  ///< Descriptor/entry table is full.
+    VFS_ENOSPC       = 28,  ///< No free blocks left on the device.
     VFS_EPIPE        = 32,  ///< Writing to a pipe whose readers are all gone.
     VFS_ENAMETOOLONG = 36,  ///< A path component exceeds the buffer bound.
     VFS_ENOTEMPTY    = 39,  ///< Directory still has entries.
@@ -97,17 +102,62 @@ typedef struct vfs_node vfs_node_t;
 /// \brief An open file description; the one type behind every fd.
 typedef struct vfs_file vfs_file_t;
 
+/// \brief A filesystem driver, registered so the core can mount by probing.
+///
+/// Mirrors Linux's `struct file_system_type`: the driver hands out
+/// superblocks and knows how to discard them.  The registry list is what
+/// lets a new filesystem (ramfs for /tmp, say) plug in without the core
+/// naming it.
+typedef struct vfs_fs_type {
+    const char *name;                     ///< Driver name for log lines.
+    /// \brief Mount from a partition.
+    /// \param dev        block device holding the partition.
+    /// \param part_lba   first sector of the partition on `dev`.
+    /// \return the mounted superblock (root node inside), or NULL when the
+    ///         partition is not this filesystem.
+    vfs_sb_t *(*mount)(blkdev_t *dev, uint64_t part_lba);
+    /// \brief Release a mount the core rejected or is unmounting.
+    /// \param sb  the superblock returned by mount().
+    void (*kill_sb)(vfs_sb_t *sb);
+    struct vfs_fs_type *next;             ///< Registration list linkage.
+} vfs_fs_type_t;
+
+/// \brief Superblock operations: inode lifecycle and filesystem-wide queries.
+///
+/// Mirrors the inode-lifecycle half of Linux's `struct super_operations`;
+/// the writeback half (dirty_inode/write_inode/sync_fs) is deferred until
+/// writeback exists — writes are currently synchronous.
+typedef struct vfs_sb_ops {
+    /// \brief Create the node for `ino` on an inode-cache miss.
+    /// \param sb   the owning mount.
+    /// \param ino  filesystem-specific inode number.
+    /// \return the node with cached attributes (mode/uid/gid/size) filled
+    ///         in and one reference held, or NULL if the inode is unreadable.
+    vfs_node_t *(*alloc_node)(vfs_sb_t *sb, uint32_t ino);
+
+    /// \brief Free the filesystem-private part of a node at eviction.
+    ///
+    /// Called by the core after the node has left the inode cache and its
+    /// page-cache pages were dropped.
+    /// \param node  the node to free.
+    void (*destroy_node)(vfs_node_t *node);
+
+    /// \brief Report filesystem capacity.
+    /// \param sb            the mount to query.
+    /// \param[out] total    receives total capacity in bytes.
+    /// \param[out] free     receives free space in bytes.
+    void (*statfs)(vfs_sb_t *sb, uint64_t *total, uint64_t *free);
+} vfs_sb_ops_t;
+
+
 /// \brief Per-filesystem inode operations.
 ///
 /// Names are bounded, not NUL-terminated: the walk hands out `(start, len)`
 /// slices of the path. All ops run under the VFS mutex and may do block I/O.
 /// Every op returns 0 on success or a negative `VFS_E*` on failure unless
-/// noted otherwise.
+/// noted otherwise.  Node lifetime itself is the superblock's business
+/// (vfs_sb_ops_t), not an inode op.
 typedef struct vfs_node_ops {
-    /// \brief Drop the last reference; frees the node.
-    /// \param node  the node whose reference count reached zero.
-    void (*release)(vfs_node_t *node);
-
     /// \brief Resolve `name` (length `len`) inside directory `dir`.
     /// \param dir   the directory to search.
     /// \param name  the entry name, not NUL-terminated.
@@ -168,6 +218,9 @@ typedef struct vfs_node_ops {
                   vfs_node_t *newdir, const char *nname, uint8_t nlen);
 
     /// \brief Read up to `size` bytes from byte offset `off` of `node`.
+    ///
+    /// For inode-backed data this is normally the generic page-cache path
+    /// (filecache_read); filesystems without cached data implement it raw.
     /// \param node  the inode to read.
     /// \param off   absolute byte offset; a short result means EOF.
     /// \param buf   kernel buffer of at least `size` bytes.
@@ -226,15 +279,28 @@ typedef struct vfs_node_ops {
 } vfs_node_ops_t;
 
 /// \brief Superblock-level state of a mounted filesystem.
+///
+/// The mount owns the root node's reference and the inode cache: nodes
+/// hashed by inode number that stay resident after their last external
+/// reference drops, so repeated lookups of the same file share one node and
+/// its cached attributes.  Filesystems embed this as their first member
+/// (ext2 does) and reach their private state by casting back.
 struct vfs_sb {
-    const char *name;  ///< Filesystem name for log lines.
+    const vfs_fs_type_t *type;             ///< Driver that mounted this.
+    const vfs_sb_ops_t *ops;               ///< Superblock operations.
+    blkdev_t *dev;                         ///< Underlying block device.
+    uint64_t part_lba;                     ///< Partition start (sectors).
+    vfs_node_t *root;                      ///< Root node; mount holds the ref.
+    vfs_node_t *node_cache[VFS_NODE_BUCKETS]; ///< Inode-number hash chains.
+    uint32_t node_count;                   ///< Cached nodes, for stats.
 };
 
 /// \brief A refcounted inode.
 ///
-/// Filesystems allocate these from their mount, fill in `ops`, and free them
-/// from `release`. Cached owner/mode feed the walk's permission checks; the
-/// filesystem updates them in its chown/chmod ops.
+/// Filesystems allocate these through the inode cache (`vfs_node_iget`),
+/// fill in `ops`, and update the cached attributes in their chmod/chown
+/// ops and `size` on write/truncate.  Cached owner/mode feed the walk's
+/// permission checks; `size` bounds page-cache reads.
 struct vfs_node {
     const vfs_node_ops_t *ops;  ///< Operations of the filesystem that owns this node.
     vfs_sb_t *sb;               ///< Owning mount.
@@ -243,6 +309,10 @@ struct vfs_node {
     uint16_t mode;              ///< Cached type + permission bits.
     uint32_t uid;               ///< Cached owner user id.
     uint32_t gid;               ///< Cached owner group id.
+    uint64_t size;              ///< Cached file size in bytes.
+    bool dead;                  ///< Inode deleted while references remained.
+    struct vfs_mapping *mapping;///< Page cache for this inode (lazy; NULL = none).
+    struct vfs_node *hnext_cache; ///< Inode-cache hash chain (sb->node_cache).
 };
 
 /// \brief Operations of an open file description.
@@ -300,8 +370,9 @@ struct vfs_file {
 
 /// \brief Scan block devices (USB, AHCI, NVMe) and mount the root filesystem.
 ///
-/// Devices are probed in that order; the first GPT partition whose ext2
-/// carries the OS layout (checked by content) becomes the root.
+/// Devices are probed in that order; every GPT partition is offered to each
+/// registered filesystem type, and the first mount that carries the OS
+/// layout (checked by content: /bin/login or /etc/passwd) becomes the root.
 /// \return true if a root filesystem was mounted, false if none was found.
 bool vfs_init(void);
 
@@ -317,9 +388,39 @@ const cred_t *vfs_cred_current(void);
 /// \return `n`.
 vfs_node_t *vfs_node_get(vfs_node_t *n);
 
-/// \brief Release a reference, freeing the node when it was the last.
+/// \brief Release a reference to a node obtained from the inode cache.
+///
+/// A node whose references reach zero stays resident in its superblock's
+/// cache (that is the point of the cache); it is only evicted when its
+/// inode is deleted.  Safe without the VFS mutex (the final put of an open
+/// file runs at fd close), so eviction re-verifies under the cache lock.
 /// \param n  the node to unpin; NULL is tolerated.
 void vfs_node_put(vfs_node_t *n);
+
+/// \brief Fetch the node for an inode number, through the inode cache.
+///
+/// Repeated calls for one inode return the same node, so cached
+/// attributes, size, and page-cache state stay coherent.  On a miss the
+/// superblock's alloc_node op builds it.  Chain updates are guarded by the
+/// cache lock, so this is safe from any thread context.
+/// \param sb   the owning mount.
+/// \param ino  filesystem-specific inode number.
+/// \return the node with one reference for the caller, or NULL.
+vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino);
+
+/// \brief Retire a deleted inode's node from the cache.
+///
+/// Called by filesystems when an inode's last link is removed (unlink,
+/// rmdir, rename-overwrite): evicts it immediately when unreferenced, or
+/// marks it dead so the final vfs_node_put evicts it.  Chain updates are
+/// guarded by the cache lock, so this is safe from any thread context.
+/// \param sb   the owning mount.
+/// \param ino  inode number of the deleted inode.
+void vfs_node_forget(vfs_sb_t *sb, uint32_t ino);
+
+/// \brief Register a filesystem driver for mount probing.
+/// \param type  driver description; must have static storage duration.
+void vfs_register_fs(vfs_fs_type_t *type);
 
 /* ---- open file descriptions ------------------------------------------------ */
 

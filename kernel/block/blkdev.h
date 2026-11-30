@@ -15,6 +15,7 @@ typedef struct blkdev {
        `buf` must point into the direct-map region (PMM-allocated). */
     bool (*write)(struct blkdev *self, uint64_t lba, uint32_t count, const void *buf);
     void *priv;
+    uint64_t stat_reads;    ///< Sectors read; cache tests and telemetry.
 } blkdev_t;
 
 static inline bool blkdev_read(blkdev_t *d, uint64_t lba, uint32_t count, void *buf)

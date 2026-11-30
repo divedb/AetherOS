@@ -11,6 +11,7 @@
 #include "mem/pmm.h"
 #include "mem/vmm.h"
 #include "sched/thread.h"
+#include "test/ktrace.h"
 
 /* ---- Concurrent VFS access ------------------------------------------------ */
 
@@ -25,6 +26,7 @@
    loses updates, and the test would then fail for its own reasons. */
 static volatile int s_stress_done[VFS_STRESS_THREADS];
 static volatile int s_stress_errs[VFS_STRESS_THREADS];
+static struct thread *s_stress_thr[VFS_STRESS_THREADS];
 
 static void vfs_stress_thread(void *arg)
 {
@@ -52,9 +54,10 @@ static void test_vfs_concurrency(void)
     for (int i = 0; i < VFS_STRESS_THREADS; ++i) {
         s_stress_done[i] = 0;
         s_stress_errs[i] = 0;
+        s_stress_thr[i]  = NULL;
     }
     for (int i = 0; i < VFS_STRESS_THREADS; ++i) {
-        thread_create(vfs_stress_thread, (void *)(uintptr_t)i);
+        s_stress_thr[i] = thread_create(vfs_stress_thread, (void *)(uintptr_t)i);
     }
 
     /* Yield rather than spin: the workers only run once this thread gives the
@@ -76,6 +79,49 @@ static void test_vfs_concurrency(void)
         for (int i = 0; i < VFS_STRESS_THREADS; ++i) finished += s_stress_done[i];
     }
 
+    if (finished != VFS_STRESS_THREADS) {
+        /* Same evidence discipline as the mutex test: participant state plus
+           the scheduler/mutex event tail, not just a count.  Per-CPU quiet
+           time distinguishes a dead CPU from a lost wakeup. */
+        for (uint32_t c = 0; c < 2u; c++) {
+            serial_write("ktest:   cpu");
+            serial_write_dec(c);
+            serial_write(" quiet_ms=");
+            serial_write_dec(sched_cpu_quiet_ms(c));
+            serial_write("\n");
+        }
+        for (int i = 0; i < VFS_STRESS_THREADS; ++i) {
+            struct thread *t = s_stress_thr[i];
+            serial_write("ktest:   stress thr");
+            serial_write_dec((uint64_t)i);
+            if (t) {
+                serial_write(" tid=");    serial_write_dec(t->tid);
+                serial_write(" state=");  serial_write_dec((uint64_t)t->state);
+                serial_write(" on_cpu="); serial_write_dec((uint64_t)t->on_cpu);
+                serial_write(" locks=");  serial_write_dec((uint64_t)t->locks_held);
+                serial_write(" done=");   serial_write_dec((uint64_t)s_stress_done[i]);
+                serial_write(" errs=");   serial_write_dec((uint64_t)s_stress_errs[i]);
+                /* Where the stuck thread was last interrupted: the saved
+                   scheduler frame has RIP at rsp+120 (15 pushed GP regs). */
+                serial_write(" rsp=");    serial_write_hex(t->rsp);
+                if (t->rsp != 0) {
+                    uint64_t rip = *(uint64_t *)(t->rsp + 120);
+                    serial_write(" rip="); serial_write_hex(rip);
+                    /* And a scan up the stack for return addresses in the
+                       kernel text, to approximate a backtrace. */
+                    uint64_t *sp = (uint64_t *)t->rsp;
+                    for (int f = 0; f < 96 && (uint64_t)sp < t->kstack_top; f++, sp++) {
+                        uint64_t v = *sp;
+                        if (v >= 0xffffffff80000000ULL && v < 0xffffffff80400000ULL) {
+                            serial_write(" ret="); serial_write_hex(v);
+                        }
+                    }
+                }
+            }
+            serial_write("\n");
+        }
+        ktrace_dump_tail(96);
+    }
     KTEST_ASSERT(finished == VFS_STRESS_THREADS);
     int errs = 0;
     for (int i = 0; i < VFS_STRESS_THREADS; ++i) errs += s_stress_errs[i];

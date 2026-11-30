@@ -17,6 +17,7 @@
 #include "drivers/usb_msc.h"
 #include "drivers/usb_hid.h"
 #include "drivers/ps2kbd.h"
+#include "fs/ext2.h"
 #include "fs/vfs.h"
 #include "gui/desktop.h"
 #include "gui/fb_draw.h"
@@ -196,6 +197,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 	ahci_init();
 	nvme_init();
 	usb_init();
+	ext2_init();
 	vfs_init();
 	ps2kbd_init();
 	usb_hid_init();

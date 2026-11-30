@@ -6,6 +6,7 @@
 #include "core/panic.h"
 #include "mem/heap.h"
 #include "sched/sched.h"
+#include "test/ktrace.h"
 
 #define THREAD_KSTACK_SIZE 65536ULL
 
@@ -231,8 +232,10 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_
 
 void thread_exit(void)
 {
+	struct thread *t = sched_current();
 	__asm__ volatile("cli" ::: "memory");
-	sched_current()->state = THREAD_DEAD;
+	if (t) ktrace(KTRACE_TEXIT, t->tid, 0);
+	t->state = THREAD_DEAD;
 	SCHED_YIELD();
 	/* Never reached. */
 	for (;;) {

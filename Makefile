@@ -31,6 +31,7 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
 	kernel/block/gpt.c \
+	kernel/block/ramblk.c \
 	kernel/core/console.c \
 	kernel/core/fb.c \
 	kernel/core/panic.c \
@@ -46,6 +47,7 @@ KERNEL_C_SRCS := \
 	kernel/drivers/ps2kbd.c \
 	kernel/exec/elf.c \
 	kernel/fs/ext2.c \
+	kernel/fs/pagecache.c \
 	kernel/fs/vfs.c \
 	kernel/gui/desktop.c \
 	kernel/gui/fb_draw.c \
@@ -78,6 +80,7 @@ KERNEL_C_SRCS := \
 	kernel/sync/spinlock.c \
 	kernel/syscall/syscall.c \
 	kernel/test/ktest.c \
+	kernel/test/ktrace.c \
 	kernel/test/test_pmm.c \
 	kernel/test/test_vmm.c \
 	kernel/test/test_string.c \
@@ -85,9 +88,12 @@ KERNEL_C_SRCS := \
 	kernel/test/test_sched.c \
 	kernel/test/test_userspace.c \
 	kernel/test/test_proc.c \
+	kernel/test/test_cache.c \
 	kernel/test/test_vfs.c \
 	kernel/test/test_vfsperm.c \
 	kernel/test/test_pipe.c \
+	kernel/test/test_ramblk.c \
+	kernel/test/test_ext2oracle.c \
 	kernel/test/test_cred.c \
 	kernel/test/tests.c
 

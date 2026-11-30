@@ -14,6 +14,7 @@
 #include "mem/vmm.h"
 #include "sched/thread.h"
 #include "sync/spinlock.h"
+#include "test/ktrace.h"
 
 #define MAX_CPUS 64
 
@@ -67,6 +68,7 @@ static void rq_add(struct thread *t)
 		rq_head = t;
 	}
 	rq_tail = t;
+	ktrace(KTRACE_RQADD, t->tid, 0);
 }
 
 /* Take the first runnable thread that is not still switching off some *other*
@@ -95,6 +97,7 @@ static struct thread *rq_take(struct thread *self)
 		rq_len--;
 
 		if (!t->on_cpu || t == self) {
+			ktrace(KTRACE_RQTAKE, t->tid, 0);
 			return t;
 		}
 		/* Still on another CPU's stack: put it back and try the next. */
@@ -113,6 +116,11 @@ static struct thread *prev_off_cpu[MAX_CPUS];
 
 static struct thread *cpu_current[MAX_CPUS];
 static struct thread *cpu_idle[MAX_CPUS];
+
+/* TSC of the last real timer interrupt each CPU took, for failure
+   diagnostics: a CPU whose delta keeps growing is not scheduling at all
+   (timer dead, or spinning with IF clear) rather than merely busy. */
+static uint64_t cpu_last_tick_tsc[MAX_CPUS];
 
 /* Dead thread waiting to be freed on the next tick (we can't free a thread's
    kstack while still running on it; deferring one tick ensures we've switched). */
@@ -212,6 +220,7 @@ bool sched_wake(struct thread *t)
 		woke = true;
 	}
 	spinlock_release_irqrestore(&rq_lock, f);
+	ktrace(KTRACE_WAKE, t->tid, woke ? 1u : 0u);
 	/* Reported so a caller that must not lose the wakeup -- mutex_unlock, which
 	   has already released the lock -- can try the next waiter rather than
 	   assume this one took it. */
@@ -231,6 +240,7 @@ bool sched_kill(struct thread *t)
 		spinlock_release_irqrestore(&rq_lock, f);
 		return true;
 	}
+	ktrace(KTRACE_KILL, t->tid, 0);
 	/* Never kill a thread that holds a kernel lock.  Stopping it dead left the
 	   lock held forever — a victim killed inside the VFS wedged the filesystem for
 	   every other process — and releasing the lock on its behalf would be worse,
@@ -332,6 +342,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	   passed on the real clock (a voluntary yield is as good a moment as any). */
 	if (from_timer) {
 		g_ticks++;
+		cpu_last_tick_tsc[cpu] = apic_now_tsc();
 	}
 	uint64_t now_tsc = apic_now_tsc();
 	struct thread **sp = &sleep_head;
@@ -368,6 +379,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 			if (st->state == THREAD_BLOCKED) {
 				st->state = THREAD_READY;
 				rq_add(st);
+				ktrace(KTRACE_SLEEPWAKE, st->tid, 0);
 			} else if (st->state == THREAD_DEAD && !st->on_cpu) {
 				st->sleep_next = zombie_head;
 				zombie_head    = st;
@@ -381,9 +393,11 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	if (cur->state == THREAD_RUNNING && !cur->is_idle) {
 		cur->state = THREAD_READY;
 		rq_add(cur);
+		ktrace(KTRACE_REQUEUE, cur->tid, 0);
 	} else if (cur->state == THREAD_DEAD) {
 		/* Don't re-queue; schedule for deferred free next tick. */
 		reap_pending[cpu] = cur;
+		ktrace(KTRACE_REAPSET, cur->tid, 0);
 	}
 
 	/* Never dispatch a corpse.  A thread killed while sitting READY in the run
@@ -413,6 +427,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	}
 	next->on_cpu     = true;
 	cpu_current[cpu] = next;
+	ktrace(KTRACE_DISPATCH, cur->tid, next->tid);
 
 	spinlock_release(&rq_lock);
 
@@ -442,6 +457,16 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 uint64_t sched_ticks(void)
 {
 	return g_ticks;
+}
+
+/* Milliseconds since CPU `cpu` last took a timer interrupt (saturating). */
+uint64_t sched_cpu_quiet_ms(uint32_t cpu)
+{
+	if (cpu >= MAX_CPUS || cpu_last_tick_tsc[cpu] == 0) return UINT64_MAX;
+	uint64_t per_ms = apic_tsc_per_ms();
+	if (per_ms == 0) return UINT64_MAX;
+	uint64_t delta = apic_now_tsc() - cpu_last_tick_tsc[cpu];
+	return delta / per_ms;
 }
 
 uint64_t sched_tick(uint64_t old_rsp)
@@ -478,6 +503,7 @@ void sched_sleep_ms(uint64_t ms)
 	t->state          = THREAD_BLOCKED;
 	t->sleep_next     = sleep_head;
 	sleep_head        = t;
+	ktrace(KTRACE_SLEEP, t->tid, (uint32_t)ms);
 	/* Drop the lock but stay in the irqsave window: the timer must not preempt
 	   between marking BLOCKED and yielding, and int $SCHED_YIELD_VECTOR fires with IF clear.
 	   The ISR's iretq restores IF=0, so restore the caller's flags after. */
@@ -507,6 +533,7 @@ void sched_finish_switch(void)
 	if (prev != NULL) {
 		prev_off_cpu[cpu] = NULL;
 		__atomic_store_n(&prev->on_cpu, false, __ATOMIC_SEQ_CST);
+		ktrace(KTRACE_OFFCPU, prev->tid, 0);
 	}
 }
 

@@ -9,7 +9,7 @@
 #include "drivers/ahci.h"
 #include "drivers/nvme.h"
 #include "drivers/usb_msc.h"
-#include "fs/ext2.h"
+#include "fs/pagecache.h"
 #include "lib/string.h"
 #include "mem/heap.h"
 #include "proc/process.h"
@@ -25,6 +25,7 @@ typedef struct {
 
 static bool ahci_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *buf)
 {
+    self->stat_reads += count;
     ahci_blkdev_priv_t *priv = (ahci_blkdev_priv_t *)self->priv;
     uint8_t *p = (uint8_t *)buf;
     while (count > 0) {
@@ -53,6 +54,7 @@ static bool ahci_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, cons
 
 static bool nvme_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *buf)
 {
+    self->stat_reads += count;
     (void)self;
     uint8_t *p = (uint8_t *)buf;
     while (count > 0) {
@@ -81,6 +83,7 @@ static bool nvme_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, cons
 
 static bool usb_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *buf)
 {
+    self->stat_reads += count;
     (void)self;
     uint8_t *p = (uint8_t *)buf;
     while (count > 0) {
@@ -110,6 +113,10 @@ static bool usb_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const
 /* ---- mount state ------------------------------------------------------------ */
 
 static vfs_node_t *s_root;       /* root node of the mounted filesystem */
+
+/* Registered filesystem drivers, probed in registration order.  ext2
+   registers from its own translation unit; the core never names it. */
+static vfs_fs_type_t *s_fs_types;
 
 /* Persistent block-device objects (ext2 keeps a pointer into the chosen one, so
    these must outlive vfs_init). Index: 0=AHCI, 1=NVMe, 2=USB. */
@@ -150,20 +157,60 @@ static inline void vfs_unlock_cleanup(int *held)
    vfs_lock -> refs_lock is the only nesting; nothing takes them in reverse. */
 static spinlock_t refs_lock = SPINLOCK_INIT;
 
-/* A mounted ext2 is "our" root only if it carries the OS layout — otherwise we
-   could latch onto an unrelated ext2/ext4 disk (ext4 shares the 0xEF53 magic)
-   and, since this kernel writes ext2, corrupt it. Require /bin/login or the
-   password file. */
-static bool fs_is_our_root(ext2_fs_t *fs)
+/* Guards the per-superblock inode-cache chains.  iget nests this inside a
+   reference take (cache -> refs); the put side drops its reference first and
+   re-verifies under the cache lock before evicting, so the two orders never
+   nest against each other.  Needed because the final put of an open file
+   (fd close) runs without the VFS mutex, where it may evict a dead node. */
+static spinlock_t cache_lock = SPINLOCK_INIT;
+
+/* Does `dir` contain `a/b`?  Two-component lookup through the node ops, so
+   the root probe works for any filesystem. */
+static bool dir_has_child(vfs_node_t *dir, const char *a, const char *b)
 {
-    uint32_t ino;
-    return ext2_lookup(fs, "/bin/login", &ino) ||
-           ext2_lookup(fs, "/etc/passwd", &ino);
+    vfs_node_t *mid = NULL, *leaf = NULL;
+    size_t alen = strlen(a), blen = strlen(b);
+    if (dir->ops->lookup(dir, a, (uint8_t)alen, &mid) != 0) return false;
+    bool ok = (mid->ops->lookup(mid, b, (uint8_t)blen, &leaf) == 0);
+    if (ok) vfs_node_put(leaf);
+    vfs_node_put(mid);
+    return ok;
 }
 
-/* Try every non-ESP GPT partition on `dev`; mount the first that is our root.
-   Rejected trial mounts are unmounted so they don't leak. Returns true if
-   s_root was set. `label` is only for the log line. */
+/* A mount is "our" root only if it carries the OS layout — otherwise we
+   could latch onto an unrelated ext2/ext4 disk (ext4 shares the 0xEF53
+   magic) and, since this kernel writes, corrupt it.  Require /bin/login or
+   /etc/passwd, resolved through the candidate's own node ops.  The probe
+   populates the candidate's inode cache; teardown happens in kill. */
+static bool sb_is_our_root(vfs_sb_t *sb)
+{
+    return dir_has_child(sb->root, "bin", "login") ||
+           dir_has_child(sb->root, "etc", "passwd");
+}
+
+/* Tear a rejected trial mount down: evict every cached node (dropping its
+   pages) and hand the mount back to the driver. */
+static void kill_trial_mount(vfs_sb_t *sb)
+{
+    if (!sb || !sb->type || !sb->type->kill_sb) return;
+    for (uint32_t i = 0; i < VFS_NODE_BUCKETS; i++) {
+        while (sb->node_cache[i]) {
+            spinlock_acquire(&cache_lock);
+            vfs_node_t *n = sb->node_cache[i];
+            if (n) sb->node_cache[i] = n->hnext_cache;
+            spinlock_release(&cache_lock);
+            if (!n) break;
+            vfs_mapping_release(n->mapping);
+            n->mapping = NULL;
+            if (sb->ops && sb->ops->destroy_node) sb->ops->destroy_node(n);
+        }
+    }
+    sb->type->kill_sb(sb);
+}
+
+/* Try every non-ESP GPT partition on `dev` against every registered fs type;
+   adopt the first mount that carries our root layout.  Rejected trial mounts
+   are torn down so they leak nothing.  `label` is only for the log line. */
 static bool try_mount_root(blkdev_t *dev, const char *label)
 {
     static const uint8_t esp_type_guid[16] = {
@@ -174,22 +221,32 @@ static bool try_mount_root(blkdev_t *dev, const char *label)
     int np = gpt_read(dev, parts, 4);
     for (int i = 0; i < np; ++i) {
         if (memcmp(parts[i].type_guid, esp_type_guid, 16) == 0) continue;
-        ext2_fs_t *fs = ext2_mount(dev, parts[i].first_lba);
-        if (!fs) continue;
-        if (fs_is_our_root(fs)) {
-            s_root = ext2_vfs_root(fs);
-            if (s_root) {
-                serial_write("vfs: mounted ext2 root on ");
+        for (vfs_fs_type_t *t = s_fs_types; t; t = t->next) {
+            if (!t->mount) continue;
+            vfs_sb_t *sb = t->mount(dev, parts[i].first_lba);
+            if (!sb) continue;                     /* not this filesystem */
+            if (sb_is_our_root(sb)) {
+                s_root = sb->root;
+                serial_write("vfs: mounted ");
+                serial_write(t->name);
+                serial_write(" root on ");
                 serial_write(label);
                 serial_write(" partition ");
                 serial_write_dec((uint64_t)i);
                 serial_write("\n");
                 return true;
             }
+            kill_trial_mount(sb);                  /* not our root — discard */
         }
-        ext2_unmount(fs);   /* not our root — discard */
     }
     return false;
+}
+
+void vfs_register_fs(vfs_fs_type_t *type)
+{
+    if (!type) return;
+    type->next = s_fs_types;
+    s_fs_types = type;
 }
 
 bool vfs_init(void)
@@ -307,13 +364,94 @@ vfs_node_t *vfs_node_get(vfs_node_t *n)
     return n;
 }
 
+/* Evict a node from its superblock's cache and free it.  cache_lock held. */
+static void node_evict_locked(vfs_node_t *n)
+{
+    vfs_sb_t *sb = n->sb;
+    vfs_node_t **pp = &sb->node_cache[n->ino % VFS_NODE_BUCKETS];
+    while (*pp && *pp != n) pp = &(*pp)->hnext_cache;
+    if (*pp) *pp = n->hnext_cache;
+    if (sb->node_count > 0) sb->node_count--;
+    vfs_mapping_release(n->mapping);
+    n->mapping = NULL;
+    if (sb->ops && sb->ops->destroy_node) sb->ops->destroy_node(n);
+}
+
 void vfs_node_put(vfs_node_t *n)
 {
     if (!n) return;
     spinlock_acquire(&refs_lock);
-    int last = (--n->ref == 0);
+    bool last = (--n->ref == 0);
     spinlock_release(&refs_lock);
-    if (last && n->ops->release) n->ops->release(n);
+    if (!last) return;
+    /* A node whose references are gone stays cached — until its inode was
+       deleted, in which case this put performs the deferred eviction.  This
+       runs without the VFS mutex (fd close), so re-verify under the cache
+       lock: a concurrent iget may have re-acquired the node in between. */
+    spinlock_acquire(&cache_lock);
+    if (n->ref == 0 && n->dead) node_evict_locked(n);
+    spinlock_release(&cache_lock);
+}
+
+vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino)
+{
+    if (!sb || !sb->ops || !sb->ops->alloc_node) return NULL;
+    spinlock_acquire(&cache_lock);
+    for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
+         n = n->hnext_cache) {
+        if (n->ino == ino) {
+            /* Take the reference while holding the cache lock so the node
+               cannot be evicted between find and pin. */
+            spinlock_acquire(&refs_lock);
+            n->ref++;
+            spinlock_release(&refs_lock);
+            spinlock_release(&cache_lock);
+            return n;
+        }
+    }
+    spinlock_release(&cache_lock);
+
+    vfs_node_t *n = sb->ops->alloc_node(sb, ino);
+    if (!n) return NULL;
+    spinlock_acquire(&cache_lock);
+    /* Another CPU may have inserted the same inode meanwhile. */
+    for (vfs_node_t *c = sb->node_cache[ino % VFS_NODE_BUCKETS]; c;
+         c = c->hnext_cache) {
+        if (c->ino == ino) {
+            spinlock_acquire(&refs_lock);
+            c->ref++;
+            spinlock_release(&refs_lock);
+            spinlock_release(&cache_lock);
+            if (sb->ops->destroy_node) sb->ops->destroy_node(n);
+            return c;
+        }
+    }
+    n->hnext_cache = sb->node_cache[ino % VFS_NODE_BUCKETS];
+    sb->node_cache[ino % VFS_NODE_BUCKETS] = n;
+    sb->node_count++;
+    spinlock_release(&cache_lock);
+    return n;
+}
+
+void vfs_node_forget(vfs_sb_t *sb, uint32_t ino)
+{
+    if (!sb) return;
+    spinlock_acquire(&cache_lock);
+    for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
+         n = n->hnext_cache) {
+        if (n->ino == ino) {
+            if (n->ref > 0) {
+                /* Still held by an open descriptor: retire it at the final
+                   put so the holder's node never disappears underneath it. */
+                n->dead = true;
+            } else {
+                node_evict_locked(n);
+            }
+            spinlock_release(&cache_lock);
+            return;
+        }
+    }
+    spinlock_release(&cache_lock);
 }
 
 vfs_file_t *vfs_file_get(vfs_file_t *f)
@@ -842,8 +980,8 @@ int vfs_getcwd(char *buf, uint32_t size)
 void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes)
 {
     if (!total_bytes || !free_bytes) return;
-    if (s_root && s_root->sb) {
-        ext2_vfs_disk_stats(s_root->sb, total_bytes, free_bytes);
+    if (s_root && s_root->sb && s_root->sb->ops && s_root->sb->ops->statfs) {
+        s_root->sb->ops->statfs(s_root->sb, total_bytes, free_bytes);
     } else {
         *total_bytes = 0;
         *free_bytes = 0;

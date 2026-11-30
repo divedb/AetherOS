@@ -4,63 +4,133 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/// \file kernel/sched/sched.h
+///
+/// \brief The round-robin preemptive scheduler: run queue, sleep list, and
+/// the blocking/waking contract every other subsystem builds on.
+///
+/// Threads are preempted by the per-CPU APIC timer (~1 kHz) and yield
+/// voluntarily through SCHED_YIELD(); both paths enter the same C core
+/// (schedule) from the sched_asm.asm stubs, which save the GP registers
+/// and switch stacks.  A thread that blocks marks itself THREAD_BLOCKED
+/// and parks off the run queue; only an explicit wakeup (sched_wake, a
+/// sleep deadline, or the deferred reaper) makes it runnable again.
+
 struct thread;
 struct process;
 
+/// \brief Initialize the scheduler on the BSP and register it as thread 0.
 void sched_init(void);
+
+/// \brief Make a newly created thread runnable.
+///
+/// Boot-time and thread_create() path only: the thread must be fully
+/// initialized before it can be dispatched on any CPU.
+/// \param t  the thread to enqueue; must not be on any queue.
 void sched_add(struct thread *t);
-struct thread  *sched_current(void);
+
+/// \brief The thread currently executing on this CPU.
+/// \return the current thread (the BSP is thread 0); never NULL after
+///         sched_init().
+struct thread *sched_current(void);
+
+/// \brief The process owning the current thread.
+/// \return the owning process, or NULL for a kernel thread with no process.
 struct process *sched_current_process(void);
 
-/* Wake a blocked thread: mark READY and re-enqueue.  Ignores a thread that is
-   not BLOCKED, so a DEAD thread is never resurrected and one already runnable is
-   never enqueued twice. */
-/* Make a blocked thread runnable.  Returns true if it actually did: only a
-   THREAD_BLOCKED thread is promoted, so a wakeup aimed at a thread in any other
-   state (already runnable, or dead) is a no-op the caller may need to notice. */
+/// \brief Make a blocked thread runnable again.
+///
+/// Only a THREAD_BLOCKED thread is promoted (to READY and the run queue);
+/// a thread in any other state — already runnable, or dead — is left
+/// alone.  DEAD is terminal precisely so that a late wakeup from a mutex,
+/// a wait queue, or an exit notification cannot resurrect a corpse.
+/// \param t  the thread to wake.
+/// \return true if this call promoted the thread; false if it took no
+///         effect, which a caller that must not lose the wakeup
+///         (mutex_unlock) uses to try the next waiter.
 bool sched_wake(struct thread *t);
 
-/* Terminate a thread wherever it is: running, READY, sleeping, or blocked.
-   THREAD_DEAD is terminal — the thread never executes again.
-
-   Returns true if the thread is dead on return.  Returns false when the kill had
-   to be deferred because the thread holds a kernel lock: it keeps running until
-   the current syscall returns and then terminates itself, so the caller must not
-   tear down anything the thread is still using. */
+/// \brief Terminate a thread wherever it is: running, READY, sleeping,
+/// or blocked.
+///
+/// THREAD_DEAD is terminal — the thread never executes again.  A thread
+/// killed while holding a kernel lock is flagged instead of stopped
+/// (releasing the lock on its behalf would publish half-finished state),
+/// and dies at its next syscall return; the caller must not tear down
+/// anything the thread is still using until then.
+/// \param t  the victim.
+/// \return true if the thread is dead on return; false if the kill was
+///         deferred because it holds a kernel lock.
 bool sched_kill(struct thread *t);
 
-/* Vector for a voluntary reschedule, distinct from the APIC timer's 0x20 (and the
-   PS/2 keyboard's 0x21).  The handler behind it neither advances the tick count nor
-   signals end-of-interrupt, because nothing was actually delivered.  Yield through
-   SCHED_YIELD() rather than writing the vector out by hand; the literal in the asm
-   below must match this value. */
+/// \brief IDT vector of the voluntary reschedule entry point.
+///
+/// Distinct from the APIC timer's 0x20 (and the PS/2 keyboard's 0x21): the
+/// handler behind it neither advances the tick count nor signals EOI,
+/// because retiring a LAPIC interrupt that was never delivered would eat a
+/// real pending one.
 #define SCHED_YIELD_VECTOR 0x22
+
+/// \brief Voluntary reschedule: give the CPU to the next thread now.
+///
+/// Usable with interrupts disabled (mutex_lock and sched_sleep_ms rely on
+/// that to make their block-then-yield sequences atomic).  Yield through
+/// this macro rather than writing the vector out by hand; the literal in
+/// the asm below must match SCHED_YIELD_VECTOR.
 #define SCHED_YIELD() __asm__ volatile("int $0x22" ::: "memory")
 
-/* Timer interrupts taken since boot, summed across CPUs.  Not a clock — use
-   apic_now_tsc() for elapsed time.  Exposed so a test can check that voluntary
-   yields do not inflate it. */
+/// \brief Timer interrupts taken since boot, summed across CPUs.
+///
+/// Not a clock — every CPU contributes its own ticks — use apic_now_tsc()
+/// for elapsed time.  Exposed so a test can check that voluntary yields do
+/// not inflate it.
+/// \return the summed timer-interrupt count.
 uint64_t sched_ticks(void);
 
-/* Called from the timer ISR (assembly).
-   old_rsp: RSP after saving all GP registers onto the current stack.
-   Returns the RSP to restore (may be a different thread's stack). */
+/// \brief Milliseconds since a CPU last took a timer interrupt.
+///
+/// Failure diagnostics: distinguishes a CPU that stopped scheduling
+/// entirely (dead LAPIC timer, or stuck in a handler with IF clear) from
+/// one that is merely busy — a busy CPU's delta stays near zero at the
+/// ~1 kHz tick rate.
+/// \param cpu  the LAPIC-indexed CPU to inspect.
+/// \return the quiet time in ms, or UINT64_MAX if that CPU has never
+///         taken a timer interrupt.
+uint64_t sched_cpu_quiet_ms(uint32_t cpu);
+
+/// \brief Timer-interrupt entry point called from apic_timer_isr (assembly).
+/// \param old_rsp  RSP after the stub saved the GP registers on the
+///                 current stack.
+/// \return the RSP of the thread to resume (may belong to another thread).
 uint64_t sched_tick(uint64_t old_rsp);
 
-/* Called from the voluntary-yield stub (assembly), same contract as sched_tick. */
+/// \brief Voluntary-yield entry point from sched_yield_isr (assembly),
+/// with the same contract as sched_tick().
+/// \param old_rsp  RSP after the stub saved the GP registers.
+/// \return the RSP of the thread to resume.
 uint64_t sched_yield_tick(uint64_t old_rsp);
 
-/* Called by BSP (from smp_init) to allocate the idle thread for an AP
-   before the AP is started. Must be called with interrupts disabled. */
+/// \brief Pre-allocate the idle thread for an AP before the AP starts.
+///
+/// Must be called with interrupts disabled, from the BSP, so no
+/// allocation races with the tests the AP would join mid-flight.
+/// \param cpu_id  LAPIC-indexed slot of the AP being started.
 void sched_ap_prepare(uint32_t cpu_id);
 
-/* Called by each AP after its LAPIC is initialized. */
+/// \brief Register the running AP with the scheduler after its LAPIC is up.
+///
+/// The AP is identified by its own LAPIC ID; the idle thread pre-allocated
+/// by sched_ap_prepare() becomes its current thread.
 void sched_ap_enter(void);
 
-/* Assembly idle loop (defined in sched_asm.asm). */
+/// \brief Per-CPU idle loop (sched_asm.asm): interrupts on, halt, repeat.
 void sched_idle_loop(void);
 
-/* Block the current thread for approximately ms milliseconds (~1ms/tick). */
+/// \brief Block the current thread for approximately `ms` milliseconds.
+///
+/// TIMER_DEAD-hazard safe: a thread killed after entering is never put to
+/// sleep, and the deadline is on the monotonic TSC clock.
+/// \param ms  how long to sleep; a sleep of 0 ms yields once.
 void sched_sleep_ms(uint64_t ms);
 
 #endif
