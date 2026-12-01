@@ -1,7 +1,7 @@
 #include "core/panic.h"
 
 #include "arch/x86_64/io.h"
-#include "core/serial.h"
+#include "drivers/tty/serial.h"
 
 void panic(const char *message)
 {

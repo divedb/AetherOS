@@ -5,17 +5,17 @@
 
 #include "block/blkdev.h"
 #include "block/gpt.h"
-#include "core/serial.h"
-#include "drivers/ahci.h"
-#include "drivers/nvme.h"
-#include "drivers/usb_msc.h"
-#include "fs/pagecache.h"
+#include "drivers/tty/serial.h"
+#include "drivers/ata/ahci.h"
+#include "drivers/nvme/nvme.h"
+#include "drivers/usb/storage/usb_msc.h"
+#include "fs/pagecache/pagecache.h"
 #include "lib/string.h"
-#include "mem/heap.h"
-#include "proc/process.h"
-#include "sched/sched.h"
-#include "sync/mutex.h"
-#include "sync/spinlock.h"
+#include "mm/heap.h"
+#include "core/process.h"
+#include "core/sched/sched.h"
+#include "core/mutex.h"
+#include "core/spinlock.h"
 
 /* ---- block-device plumbing (unchanged by the vnode refactor) -------------- */
 

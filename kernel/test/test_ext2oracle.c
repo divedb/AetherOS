@@ -3,15 +3,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "block/ramblk.h"
-#include "core/serial.h"
-#include "fs/ext2.h"
-#include "fs/pagecache.h"
+#include "drivers/block/ramblk.h"
+#include "drivers/tty/serial.h"
+#include "fs/ext2/ext2.h"
+#include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "mem/heap.h"
-#include "mem/pmm.h"
-#include "mem/vmm.h"
+#include "mm/heap.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 #include "test/ktest.h"
 
 /* ---- Phase 0 oracle: an independent ext2 consistency checker ---------------
@@ -19,7 +19,7 @@
  * docs/fs.md §8.3.2 / §11 phase 0: exercise the ext2 driver hermetically on a
  * ramblk image and, after every mutation, re-verify the ON-DISK image with
  * this file's own structures and its own raw blkdev reads.  Deliberately not
- * shared code with kernel/fs/ext2.c — an oracle that reuses the driver's
+ * shared code with kernel/fs/ext2/ext2.c — an oracle that reuses the driver's
  * definitions inherits its mistakes.  Write-through (phase-0 semantics) is
  * what makes "what is on the device" equal "what the driver did" without a
  * flush step; when writeback arrives (phase 6) this suite must sync first.

@@ -570,12 +570,12 @@ In recommended order:
 | Area | Expected work |
 |---|---|
 | `kernel/fs/vfs.[ch]` | generic types, ops dispatch, mount routing, generic permission policy, open-private release |
-| `kernel/fs/ext2.[ch]` or `ext2_vfs.c` | adapter and any missing inode-based metadata operations |
+| `kernel/fs/ext2/ext2.[ch]` or `ext2_vfs.c` | adapter and any missing inode-based metadata operations |
 | `kernel/fs/procfs.[ch]` | procfs lookup, metadata, listing, snapshots, generators |
-| `kernel/proc/process.[ch]` | bounded safe process enumeration/snapshot API |
-| `kernel/mem/pmm.[ch]` | coherent locked total/free statistics snapshot |
+| `kernel/core/process.[ch]` | bounded safe process enumeration/snapshot API |
+| `kernel/mm/pmm.[ch]` | coherent locked total/free statistics snapshot |
 | `kernel/arch/x86_64/apic.[ch]` | monotonic time-since-boot helper or boot TSC epoch |
-| `kernel/kernel.c` | procfs mount ordering and failure logging |
+| `kernel/init/main.c` | procfs mount ordering and failure logging |
 | `kernel/syscall/syscall.c` | preserve VFS errno; later remove PS/MEMINFO handlers |
 | `include/os/errno.h` | shared symbolic errno values, if adopted by libc too |
 | `user/bin/ps.c`, `free.c` | procfs consumers tolerant of races/unknown fields |

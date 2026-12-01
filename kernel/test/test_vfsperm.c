@@ -5,10 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/serial.h"
+#include "drivers/tty/serial.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "security/cred.h"
+#include "core/cred.h"
 
 #define O_CREAT_FLAG VFS_O_CREAT
 

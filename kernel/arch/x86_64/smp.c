@@ -3,17 +3,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "acpi/acpi.h"
+#include "drivers/acpi/acpi.h"
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/tss.h"
 #include "core/panic.h"
-#include "core/serial.h"
-#include "mem/heap.h"
-#include "mem/vmm.h"
-#include "sched/sched.h"
+#include "drivers/tty/serial.h"
+#include "mm/heap.h"
+#include "mm/vmm.h"
+#include "core/sched/sched.h"
 #include "syscall/syscall.h"
 
 /* Physical address of the AP startup trampoline. */

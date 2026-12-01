@@ -4,12 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "exec/elf.h"
+#include "fs/exec.h"
 #include "lib/string.h"
-#include "mem/heap.h"
-#include "mem/pmm.h"
-#include "mem/uaccess.h"
-#include "mem/vmm.h"
+#include "mm/heap.h"
+#include "mm/pmm.h"
+#include "mm/uaccess.h"
+#include "mm/vmm.h"
 #include "os/elf64.h"
 
 extern const uint8_t hello_elf_start[];

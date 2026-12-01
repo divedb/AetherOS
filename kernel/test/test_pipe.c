@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "fs/vfs.h"
-#include "proc/pipe.h"
+#include "fs/pipe.h"
 
 /* Guards the reference counting that makes shell pipelines work.  The shell
    creates a pipe, hands an end to each stage, then closes its own copies while

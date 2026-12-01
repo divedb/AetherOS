@@ -5,10 +5,10 @@
 
 #include <stdint.h>
 
-#include "core/serial.h"
-#include "drivers/ps2kbd.h"
+#include "drivers/tty/serial.h"
+#include "drivers/input/ps2kbd.h"
 #include "lib/string.h"
-#include "net/ipv4.h"
+#include "net/ipv4/ipv4.h"
 
 /* ---- Color palette ------------------------------------------------------- */
 #define COL_DESKTOP_BG  0xFF1A1B2EU  /* dark purple-navy */

@@ -4,8 +4,8 @@
 
 #include "arch/x86_64/io.h"
 #include "core/panic.h"
-#include "core/serial.h"
-#include "mem/vmm.h"
+#include "drivers/tty/serial.h"
+#include "mm/vmm.h"
 
 /* ---- LAPIC register offsets (byte offsets from LAPIC base) ------------ */
 #define LAPIC_ID            0x020U

@@ -1,6 +1,6 @@
 #include "test/ktest.h"
 
-#include "core/serial.h"
+#include "drivers/tty/serial.h"
 
 static const char *current_suite = "";
 static uint64_t passes;

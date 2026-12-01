@@ -10,10 +10,10 @@ Every blocking operation in the kernel today is a polling loop:
 
 | Site | Current behavior |
 |---|---|
-| `pipe_file_read` (`kernel/proc/pipe.c`) | `SCHED_YIELD()` spin while the pipe is empty |
+| `pipe_file_read` (`kernel/fs/pipe.c`) | `SCHED_YIELD()` spin while the pipe is empty |
 | `pipe_file_write` | yield loop while the buffer is full |
-| `sock_file_read` (`kernel/net/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
-| `console_file_read` (`kernel/core/console.c`) | yield loop until a key arrives |
+| `sock_file_read` (`kernel/net/core/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
+| `console_file_read` (`kernel/drivers/tty/console.c`) | yield loop until a key arrives |
 | `sys_waitpid` Ctrl+C watch | wakes every 50 ms to peek the console |
 
 None of these can be fixed locally, because the kernel has no way for a
@@ -30,7 +30,7 @@ waitable object owns a wait queue; `poll()`/`select()` register one entry per
 watched object and sleep once; producers call `wake_up()`. This plan ports
 that architecture:
 
-1. a generic, IRQ-safe wait-queue primitive in `kernel/sync/`,
+1. a generic, IRQ-safe wait-queue primitive in `kernel/core/`,
 2. a `poll` file op so pipes, sockets, and the console report readiness and
    take waiters,
 3. a Linux-ABI `select(2)` for userland, then
@@ -38,7 +38,7 @@ that architecture:
 
 ## Design
 
-### 1. The wait-queue primitive — `kernel/sync/waitq.{c,h}`
+### 1. The wait-queue primitive — `kernel/core/waitq.{c,h}`
 
 Linux's `wait_queue_head_t` is a spinlock plus a list of entries, each holding
 a thread (and a callback, which we do not need). The entry — not the thread —
@@ -109,7 +109,7 @@ Per file kind:
 | pipe read end | `count > 0` (POLLIN) or `writers == 0` (POLLIN\|POLLHUP) | `pipe_t` | `pipe_write`, last `pipe_close_write` |
 | pipe write end | `count < PIPE_BUF` (POLLOUT) or `readers == 0` (POLLERR) | `pipe_t` | `pipe_read` draining, last `pipe_close_read` |
 | socket | buffered data (POLLIN), established (POLLOUT), closed (POLLHUP) | socket slot | TCP input path — runs in the `net_thread_fn` kernel thread (net.c), so thread context |
-| console | `input_ready()` (POLLIN); always POLLOUT | input ring (`core/input.c`) | `input_push()` — **called from the PS/2 ISR**, which is why waitq locking is irqsave |
+| console | `input_ready()` (POLLIN); always POLLOUT | input ring (`drivers/input/input.c`) | `input_push()` — **called from the PS/2 ISR**, which is why waitq locking is irqsave |
 | regular file | POLLIN\|POLLOUT always | none | never blocks |
 
 ### 3. `select(2)` — `SYS_SELECT` (23), Linux ABI
@@ -207,7 +207,7 @@ see the comment there). Remaining-time reporting subtracts from the deadline.
 
 Each lands buildable with tests green, in this order:
 
-1. **`kernel/sync/waitq.{c,h}` + `test_waitq.c`** — add/wake/remove; two
+1. **`kernel/core/waitq.{c,h}` + `test_waitq.c`** — add/wake/remove; two
    threads blocked, both woken; wake of a READY thread is a no-op; wake from
    a kernel thread context. Acceptance: ktests pass, boot test unchanged.
 2. **`poll` op + pipe/socket/console implementations** — readiness bits only,

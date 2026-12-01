@@ -20,8 +20,8 @@ KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
 BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T boot/uefi/linker.ld
 
 KERNEL_C_SRCS := \
-	kernel/kernel.c \
-	kernel/acpi/acpi.c \
+	kernel/init/main.c \
+	kernel/drivers/acpi/acpi.c \
 	kernel/arch/x86_64/apic.c \
 	kernel/arch/x86_64/cpu.c \
 	kernel/arch/x86_64/gdt.c \
@@ -31,53 +31,53 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
 	kernel/block/gpt.c \
-	kernel/block/ramblk.c \
-	kernel/core/console.c \
-	kernel/core/fb.c \
+	kernel/drivers/block/ramblk.c \
+	kernel/drivers/tty/console.c \
+	kernel/drivers/video/fb.c \
 	kernel/core/panic.c \
-	kernel/core/serial.c \
-	kernel/core/input.c \
-	kernel/drivers/ahci.c \
-	kernel/drivers/nvme.c \
-	kernel/drivers/xhci.c \
-	kernel/drivers/usb_msc.c \
-	kernel/drivers/usb_hid.c \
-	kernel/drivers/e1000.c \
-	kernel/drivers/pci.c \
-	kernel/drivers/ps2kbd.c \
-	kernel/exec/elf.c \
-	kernel/fs/ext2.c \
-	kernel/fs/pagecache.c \
+	kernel/drivers/tty/serial.c \
+	kernel/drivers/input/input.c \
+	kernel/drivers/ata/ahci.c \
+	kernel/drivers/nvme/nvme.c \
+	kernel/drivers/usb/xhci.c \
+	kernel/drivers/usb/storage/usb_msc.c \
+	kernel/drivers/usb/hid/usb_hid.c \
+	kernel/drivers/net/e1000.c \
+	kernel/drivers/pci/pci.c \
+	kernel/drivers/input/ps2kbd.c \
+	kernel/fs/exec.c \
+	kernel/fs/ext2/ext2.c \
+	kernel/fs/pagecache/pagecache.c \
 	kernel/fs/vfs.c \
 	kernel/gui/desktop.c \
 	kernel/gui/fb_draw.c \
 	kernel/gui/font8x16.c \
 	kernel/gui/window.c \
 	kernel/lib/string.c \
-	kernel/mem/heap.c \
-	kernel/mem/pmm.c \
-	kernel/mem/uaccess.c \
-	kernel/mem/vmm.c \
-	kernel/net/arp.c \
-	kernel/net/checksum.c \
-	kernel/net/dhcp.c \
-	kernel/net/dns.c \
-	kernel/net/eth.c \
-	kernel/net/icmp.c \
-	kernel/net/ipv4.c \
-	kernel/net/net.c \
-	kernel/net/nic.c \
-	kernel/net/socket.c \
-	kernel/net/tcp.c \
-	kernel/net/udp.c \
-	kernel/proc/fd.c \
-	kernel/proc/pipe.c \
-	kernel/proc/process.c \
-	kernel/sched/sched.c \
-	kernel/sched/thread.c \
-	kernel/security/cred.c \
-	kernel/sync/mutex.c \
-	kernel/sync/spinlock.c \
+	kernel/mm/heap.c \
+	kernel/mm/pmm.c \
+	kernel/mm/uaccess.c \
+	kernel/mm/vmm.c \
+	kernel/net/ipv4/arp.c \
+	kernel/lib/checksum.c \
+	kernel/net/ipv4/dhcp.c \
+	kernel/net/ipv4/dns.c \
+	kernel/net/core/eth.c \
+	kernel/net/ipv4/icmp.c \
+	kernel/net/ipv4/ipv4.c \
+	kernel/net/core/net.c \
+	kernel/net/core/nic.c \
+	kernel/net/core/socket.c \
+	kernel/net/ipv4/tcp.c \
+	kernel/net/ipv4/udp.c \
+	kernel/fs/fd.c \
+	kernel/fs/pipe.c \
+	kernel/core/process.c \
+	kernel/core/sched/sched.c \
+	kernel/core/sched/thread.c \
+	kernel/core/cred.c \
+	kernel/core/mutex.c \
+	kernel/core/spinlock.c \
 	kernel/syscall/syscall.c \
 	kernel/test/ktest.c \
 	kernel/test/ktrace.c \
@@ -105,7 +105,7 @@ KERNEL_ASM_SRCS := \
 	kernel/arch/x86_64/sched_asm.asm \
 	kernel/arch/x86_64/syscall_entry.asm \
 	kernel/arch/x86_64/smp_trampoline_blob.asm \
-	kernel/drivers/ps2kbd_isr.asm \
+	kernel/drivers/input/ps2kbd_isr.asm \
 	kernel/arch/x86_64/tlb_isr.asm \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm

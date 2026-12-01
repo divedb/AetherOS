@@ -122,19 +122,25 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 ```
 boot/uefi/       UEFI bootloader (C)
 kernel/
-  arch/x86_64/   GDT, IDT, APIC, SMP, syscall entry (C + NASM)
-  mem/           PMM, VMM, heap
-  sched/         scheduler, threads
-  proc/          processes, file descriptors
-  exec/          ELF loader
-  fs/            VFS, ext2 (read+write)
-  net/           e1000, ARP/DHCP/IPv4/ICMP/UDP/TCP/DNS
-  gui/           framebuffer, font, windows, desktop
+  init/          kernel main and the boot sequence
+  core/          scheduler, processes, credentials, locks, panic
+  fs/            VFS, fd table, pipes, ELF loading
+    pagecache/   the per-inode page cache
+    ext2/        ext2 (read+write)
+  mm/            PMM, VMM, heap, user-memory access
+  block/         block device interface, GPT partition parsing
+  net/
+    core/        NIC abstraction, Ethernet, sockets
+    ipv4/        ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
+  drivers/       by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
+                 nvme/ block/ (ramblk) usb/ (xHCI, mass storage, HID)
+                 input/ (PS/2 keyboard, key queue) tty/ (serial, console)
+                 video/ (framebuffer) net/ (e1000)
+  gui/           framebuffer drawing, font, windows, desktop
   syscall/       syscall dispatch
-  security/      process credentials (real/effective/saved UID & GID)
-  drivers/       AHCI, NVMe, xHCI + USB mass storage + USB HID keyboard,
-                 PCI, PS/2 keyboard
-  test/          in-kernel test suites (8 suites)
+  arch/x86_64/   GDT, IDT, APIC, SMP, entry (C + NASM)
+  lib/           string, checksum
+  test/          in-kernel test suites (15 suites)
 user/
   libc/          tinylibc (crt0, printf, free-list malloc, syscall wrappers)
   bin/           34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,
@@ -144,8 +150,10 @@ user/
                  uname), power (poweroff, reboot, kill, sleep, pwd)
   shell/         interactive shell (C, tinylibc)
   hello/         minimal hello-world program (C, tinylibc)
-include/os/      shared bootloader↔kernel headers (bootinfo, ELF64)
+include/os/      headers shared by bootloader, kernel and libc (bootinfo,
+                 ELF64, socket)
 scripts/         build helpers (QEMU, ISO, disk image, dep check)
+tools/           host-side build tools (password hashing, libc self-test)
 ```
 
 ## Architecture notes

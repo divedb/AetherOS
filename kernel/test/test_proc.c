@@ -5,18 +5,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "exec/elf.h"
+#include "fs/exec.h"
 #include "fs/vfs.h"
-#include "net/socket.h"
-#include "proc/pipe.h"
-#include "mem/heap.h"
-#include "mem/pmm.h"
-#include "mem/vmm.h"
-#include "proc/fd.h"
-#include "proc/process.h"
-#include "sched/thread.h"
+#include "net/core/socket.h"
+#include "fs/pipe.h"
+#include "mm/heap.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+#include "fs/fd.h"
+#include "core/process.h"
+#include "core/sched/thread.h"
 
-/* Must match MAX_PROCS in proc/process.c, which does not export it. */
+/* Must match MAX_PROCS in core/process.c, which does not export it. */
 #define MAX_PROCS_TEST 64
 
 extern const uint8_t hello_elf_start[];

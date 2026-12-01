@@ -5,11 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/serial.h"
-#include "fs/pagecache.h"
+#include "drivers/tty/serial.h"
+#include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "sched/sched.h"
+#include "core/sched/sched.h"
 
 /* Guards the two caches the VFS layering added: the per-superblock inode
  * cache (one node per inode, coherent attributes, retired on delete) and the

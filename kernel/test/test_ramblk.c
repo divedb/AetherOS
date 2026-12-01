@@ -3,11 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "block/ramblk.h"
-#include "core/serial.h"
+#include "drivers/block/ramblk.h"
+#include "drivers/tty/serial.h"
 #include "lib/string.h"
-#include "mem/pmm.h"
-#include "mem/vmm.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 #include "test/ktest.h"
 
 /* Phase 0 of the storage roadmap (docs/fs.md §11): device-level tests for

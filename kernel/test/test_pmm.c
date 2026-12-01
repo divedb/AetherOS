@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "mem/pmm.h"
+#include "mm/pmm.h"
 
 void test_pmm_run(void)
 {

@@ -3,8 +3,8 @@
 #include <stdint.h>
 
 #include "core/panic.h"
-#include "core/serial.h"
-#include "mem/vmm.h"
+#include "drivers/tty/serial.h"
+#include "mm/vmm.h"
 
 /* ---- IOAPIC MMIO layout ----------------------------------------------- */
 

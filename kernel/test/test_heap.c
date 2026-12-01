@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mem/heap.h"
+#include "mm/heap.h"
 
 void test_heap_run(void)
 {

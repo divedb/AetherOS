@@ -6,8 +6,8 @@
 
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/idt.h"
-#include "core/serial.h"
-#include "sync/spinlock.h"
+#include "drivers/tty/serial.h"
+#include "core/spinlock.h"
 
 /* Cross-CPU TLB invalidation.
  *

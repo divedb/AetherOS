@@ -2,8 +2,8 @@
 
 #include <stdint.h>
 
-#include "mem/pmm.h"
-#include "mem/vmm.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 
 void kernel_main(const void *);  /* forward decl for address-of */
 

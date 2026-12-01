@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "block/blkdev.h"
-#include "security/cred.h"
+#include "core/cred.h"
 
 /// \file kernel/fs/vfs.h
 ///

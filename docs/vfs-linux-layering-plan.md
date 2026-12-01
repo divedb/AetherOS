@@ -226,7 +226,7 @@ Each builds, keeps the 8577-assertion boot suite and userland test green,
 and is a reviewable unit:
 
 1. **fs-type registry + `super_operations` shell** — `vfs_register_fs`,
-   ext2 registers a type; `vfs.c` drops `fs/ext2.h`; root probe walks the
+   ext2 registers a type; `vfs.c` drops `fs/ext2/ext2.h`; root probe walks the
    candidate sb generically; `statfs` op replaces the disk-stats cast.
    Acceptance: identical boot log, `SYS_DISKINFO` unchanged.
 2. **Inode cache** — per-sb hash `(sb, ino) → node`, refcounted; `lookup`

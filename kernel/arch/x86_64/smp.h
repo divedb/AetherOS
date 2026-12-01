@@ -1,7 +1,7 @@
 #ifndef KERNEL_ARCH_X86_64_SMP_H
 #define KERNEL_ARCH_X86_64_SMP_H
 
-#include "acpi/acpi.h"
+#include "drivers/acpi/acpi.h"
 
 /* Start all APs found in the MADT. Returns the number of APs started. */
 uint32_t smp_init(const struct acpi_madt_info *madt);

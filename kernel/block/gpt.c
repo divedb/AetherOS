@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 #include "lib/string.h"
-#include "mem/pmm.h"
-#include "mem/vmm.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 
 /* GPT header magic: "EFI PART" */
 #define GPT_SIGNATURE  0x5452415020494645ULL

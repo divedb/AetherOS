@@ -8,7 +8,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "core/panic.h"
-#include "core/serial.h"
+#include "drivers/tty/serial.h"
 
 extern char kernel_stack_top[];
 

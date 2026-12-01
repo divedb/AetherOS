@@ -5,12 +5,12 @@
 #include <stdint.h>
 
 #include "arch/x86_64/apic.h"
-#include "core/serial.h"
+#include "drivers/tty/serial.h"
 #include "fs/vfs.h"
-#include "sched/sched.h"
-#include "mem/pmm.h"
-#include "mem/vmm.h"
-#include "sched/thread.h"
+#include "core/sched/sched.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+#include "core/sched/thread.h"
 #include "test/ktrace.h"
 
 /* ---- Concurrent VFS access ------------------------------------------------ */

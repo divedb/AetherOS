@@ -3,11 +3,11 @@
 #include <stdint.h>
 
 #include "core/panic.h"
-#include "core/serial.h"
-#include "mem/uaccess.h"
-#include "proc/process.h"
-#include "sched/sched.h"
-#include "sched/thread.h"
+#include "drivers/tty/serial.h"
+#include "mm/uaccess.h"
+#include "core/process.h"
+#include "core/sched/sched.h"
+#include "core/sched/thread.h"
 
 #define IDT_INTERRUPT_GATE 0x8eU
 #define KERNEL_CODE_SELECTOR 0x08U

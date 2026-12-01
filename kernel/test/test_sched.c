@@ -7,12 +7,12 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/io.h"
 #include "arch/x86_64/smp.h"
-#include "core/serial.h"
-#include "mem/heap.h"
-#include "sched/sched.h"
-#include "sched/thread.h"
-#include "sync/mutex.h"
-#include "sync/spinlock.h"
+#include "drivers/tty/serial.h"
+#include "mm/heap.h"
+#include "core/sched/sched.h"
+#include "core/sched/thread.h"
+#include "core/mutex.h"
+#include "core/spinlock.h"
 #include "test/ktrace.h"
 
 /* ---- Basic thread completion test ------------------------------------- */
