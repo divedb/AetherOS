@@ -1,18 +1,18 @@
 # Filesystem and Storage Subsystem: Linux Research and AetherOS Rewrite Blueprint
 
-Status: **research document** — no implementation has begun. This file is the
-architectural reference for a future rewrite of the AetherOS filesystem and
-storage stack, built by studying the Linux kernel source rather than by
-copying it.
+Status: **research document and roadmap.** Phases 0 and 1 of the roadmap in
+chapter 11 are implemented; each phase carries a dated status note there.
 
 - **Linux reference version:** `v6.12` (tagged release; ~85 relevant source
   files fetched per-file from the canonical tree via the GitHub mirror,
   `raw.githubusercontent.com/torvalds/linux/v6.12`, and studied locally).
   All `path:line` citations of Linux code refer to that tag.
-- **AetherOS baseline:** working tree on top of commit `5a04990` ("Rework the
-  VFS around refcounted nodes and open file descriptions"), including the
-  uncommitted page-cache work (`kernel/fs/pagecache.{c,h}`,
-  `kernel/test/test_cache.c`). All `kernel/...` citations refer to that tree.
+- **AetherOS baseline:** commit `5a04990` ("Rework the VFS around
+  refcounted nodes and open file descriptions") plus the page-cache work
+  (`kernel/fs/pagecache.{c,h}`, `kernel/test/test_cache.c`) that now ships
+  with it. All `kernel/...` citations that describe "AetherOS today"
+  refer to that tree, not to the current one; phase status notes cite the
+  code of their own day.
 
 ## How to read this document
 
@@ -24,8 +24,9 @@ copying it.
 | §10 "Proposed" sections | *Decisions proposed for AetherOS* — explicitly not Linux behavior. |
 
 Chapters 1–8 describe Linux as it is. Chapter 9 compares it with AetherOS
-today. Chapters 10–11 propose what AetherOS should become, and in what order.
-Nothing outside this file has been modified.
+at the baseline above. Chapters 10–11 propose what AetherOS should become,
+and in what order; what has actually been built so far is recorded only in
+the status notes of chapter 11.
 
 ## Table of contents
 
@@ -2163,20 +2164,27 @@ valid across refactors.
   deadline), `test_vfsperm` (uid-1000 denial matrix on `/etc/passwd` and
   `/bin/sudo`), `test_cache` (inode-cache identity, delete-eviction,
   zero-device-read second passes via `stat_reads`, write-through
-  coherence). Total ~8602 assertions per boot
-  (docs/vfs-linux-layering-plan.md:5-7).
+  coherence), `test_ramblk` (bounds, counters, write journal, fault
+  injection), `test_gpt` (label parsing and both GPT checksums),
+  `test_ext2oracle` (every ext2 mutation re-verified on disk by an
+  independent checker, through full-disk and full-inode-table exhaustion).
+  Total 15099 assertions per boot.
 - **Boot + userland tests in CI**: QEMU scripts drive a real login session
   and `/bin` programs over serial (Makefile `boot-test`,
   `userland-test`).
 - **Block-driver legs**: the boot test runs on both AHCI and USB/xHCI
   hardware paths, so driver regressions surface.
+- **Host tools as an outside oracle**: after a session on the real image,
+  `e2fsck -fn build/disk.img?offset=1048576` must be clean, and `debugfs`
+  is how on-disk fields AetherOS writes are read back independently.
 
-Gaps (from the §9 audit): no fault injection, no crash/power-loss
-harness, no corruption-detection oracle, no disk-full/ENOSPC coverage, no
-leak accounting, no negative-cache or concurrency torture beyond the one
-stress suite, and the ~1-in-15-boots mutex lost-progress bug
-(docs/audit-2026-08-14.md:698-765) is exactly the kind of failure a
-torture matrix would localize.
+Gaps that remain: no crash/power-loss harness (the crash-cut suite belongs
+to phase 6, where deferred writes make cuts meaningful), no negative-cache
+or concurrency torture beyond the one stress suite, no fault injection
+*inside* ext2 yet (ramblk can fail the Nth I/O, but no ext2 case exercises
+a mid-operation failure), and the residual ~2-in-100-boots lost-timer class
+(docs/audit-2026-08-14.md, resolution note) still wants an NMI-watchdog
+probe before phase 4 raises cross-CPU exposure.
 
 ### 8.3 Proposed strategy (design only — nothing implemented)
 
@@ -2369,6 +2377,12 @@ flowchart TB
 | `errseq` per-fd error cursors | none | **Introduce concept** with writeback |
 
 ### 9.3 Problem inventory (verified, categorized)
+
+*This inventory describes the baseline tree named at the top of the file,
+and its `file:line` cites refer to that tree. Phase 1 (§11) has since
+resolved items 14, 15, 16, 19 and 20, both defects phase 0's oracle had
+confirmed, and several more found while fixing them; what is still open is
+listed at the end of the phase-1 status note.*
 
 **Architecture / boundaries**
 
@@ -2670,7 +2684,7 @@ boot/userland CI green. Sizes are guesses for sequencing only.
 | Phase | Name | Depends on | One-line outcome |
 |---|---|---|---|
 | 0 | Prerequisites | — | **done:** mutex bug root-caused+fixed, ramblk + fault injection + write journal, ktrace failure diagnostics, ext2 oracle in ktest (crash-*cut* replay itself lands with phase-6 writeback, where cuts become meaningful) |
-| 1 | ext2 correctness hardening | 0 | feature-flag gate, rename link counts, 64-bit sizes, GPT CRCs, errno fidelity — oracle-verified |
+| 1 | ext2 correctness hardening | 0 | **done:** feature-flag gate, rename link counts, size-high word + 32-bit owner ids, GPT CRCs, errno fidelity — oracle-verified |
 | 2 | Path resolution + dentry cache | 0 | walk cursor (single-pass, single resolve for O_CREAT), positive+negative dent cache with LRU cap |
 | 3 | Metadata through the page cache | 2 | scratch buffer and raw metadata blocks gone; bitmap/BGD/inode blocks cached and batched-dirty |
 | 4 | Locking split | 3 | global VFS mutex → per-sb mutex + directory single-flight + documented order; torture test |
@@ -2744,6 +2758,85 @@ escalate rather than work around.
 refused at mount; rename link-count oracle case. Risks: low; image-format
 compatibility with the host tools must be re-verified after size/uid
 changes.
+
+*Status: **implemented** (2026-12-01).*
+
+- **Feature gate.** `ext2_mount` refuses a volume carrying any feature bit
+  outside three explicit allowlists — incompat: FILETYPE; ro_compat:
+  SPARSE_SUPER, LARGE_FILE; compat: EXT_ATTR, RESIZE_INODE, DIR_INDEX —
+  whatever the revision level says, before a block of it is written, and
+  prints the offending bits. Unlike Linux the compat set is screened too:
+  a clean journal (HAS_JOURNAL) is still a journal this driver would write
+  past. The superblock struct now parses the feature words at all (it was
+  1026 bytes long and stopped at `s_inode_size`).
+- **Geometry.** Mount also refuses a zero per-group count and an inode size
+  that is zero, larger than a block, or not a power of two. That was not a
+  nicety: against the old driver, a superblock with `s_inode_size = 0`
+  panics the kernel with a divide fault on the first inode it reads — at
+  boot, during root probing (verified by running the new suite on the old
+  driver).
+- **Rename.** Moving a directory between parents now moves its ".." link
+  with it: old parent −1, new parent +1 (the phase-0 finding). A directory
+  can no longer move into itself or its own subtree, which used to detach
+  it from the root and close a loop of ".." links. A file replaced by a
+  rename is released only once the move has succeeded. One thing the test
+  for that taught: the path cannot fail for lack of space, because the entry
+  being replaced is the entry being added, so it is defensive only.
+- **Inode hygiene.** A freed inode is an all-zero slot, and a new one starts
+  from an all-zero slot — the whole slot, 256-byte inodes included, so a
+  reused number cannot inherit in-inode attributes. AetherOS has no clock to
+  stamp `dtime` with, so it takes the other form Linux and e2fsck accept as
+  deleted: mode 0 (v6.12 fs/ext2/inode.c:1422). Host `e2fsck -fn` on
+  `disk.img` after the old kernel had run: 201 × "Deleted inode has zero
+  dtime". After the new one: clean.
+- **Allocator and counters.** `alloc_block`'s group bound subtracts
+  `first_data_block` (the phase-0 finding: the last bit of a full group
+  named one block past the image), and `bg_used_dirs_count` is kept by
+  mkdir/rmdir.
+- **Owners and sizes.** uid/gid are 32 bits in both directions, through the
+  osd2 high halves — which v6.12 uses unconditionally, so no feature is
+  involved (§12.4 is decided). A regular file's size is read from both
+  words. The stat ABI keeps its 32-bit size word; widening it is a phase-7
+  syscall change. Files this driver writes cannot reach 4 GiB (the mapping
+  stops at the doubly-indirect tree), so the high word is only ever read.
+- **Error fidelity.** `ENOSPC` where the disk or the inode table is empty
+  (create reported `ENOMEM`; a failed directory growth reported `EIO`),
+  `EFBIG` past the mapping, `EIO` only for device faults. A short write now
+  reports exactly what reached the device: `writepage` leaves the inode
+  describing the blocks it allocated and the size it really reached, and
+  lowers the page's `dirty_to` to the persisted span for the generic layer.
+  Fixing that path fixed three accounting bugs on it: blocks claimed inside
+  a hole never updated `i_blocks`; blocks allocated by a failed page write
+  were leaked; the in-memory size claimed bytes the disk never took.
+- **Syscall layer.** `sys_err` passes VFS errnos through (they are the
+  ABI's numbers); its switch is over the enum with no default, so a new code
+  that is not passed on fails the build. `stat` and `chmod` report the
+  walk's real error instead of `ENOENT` for everything. `read` and `write`
+  release the description reference on their error exits; they leaked it.
+- **GPT.** Both checksums are verified before any entry is believed — the
+  header over its `HeaderSize` bytes with the CRC field zeroed, and the
+  whole entry array — on a header that also satisfies the geometry rules
+  (`MyLBA`, header size, entry size and count).
+- **Tests.** Boot count 14576 → 15099 assertions. The oracle gained two
+  invariants (A10 directory count, A11 zeroed free inodes), a corrected A8
+  for sparse files, and cases for every item above; `test_gpt` covers the
+  label parser with a table-driven CRC as independent oracle. The extended
+  suite was run once against the old driver: every new case fails on the
+  assertion it was written for. The test `mkfs` itself was leaving copies of
+  the root inode in "free" slots, which A11 exposed.
+- **Host-tool compatibility**, the risk this phase named, re-verified in
+  both directions with `debugfs`: ids AetherOS writes read back correctly
+  on the host and ids the host writes read back correctly in AetherOS;
+  `e2fsck` is clean after a login session.
+- **Verified:** 15099 run, 0 failed on the AHCI and USB legs; userland
+  session test passes.
+- **Still open from this phase:** the external attribute block of a deleted
+  file is not released (nothing here creates one; a host image that did
+  would leak it); a directory another kernel hashed is grown linearly,
+  leaving its index stale for e2fsck to rebuild; a corrupt primary GPT
+  header is refused rather than recovered from the backup; the full-
+  indirect-block branch of directory growth (`EFBIG`) and the syscall-layer
+  changes have no unit test — the userland session is what covers them.
 
 **Phase 2 — path resolution + dcache.** Introduce the walk cursor
 (start node + remaining string, cred attached), single resolve for
@@ -2837,9 +2930,14 @@ set. Risks: large; the phase-6 sync-flag escape hatch stays available.
   BOT transactions, or USB stays polling behind the async contract
   permanently.
 4. **ext2 on-disk compat**: adopt RO_COMPAT 32-bit uids and
-  `i_dir_acl`-high sizes now (host-tool compatible), or fix AetherOS's
-  ABI to 16/32-bit fields and stay with mke2fs defaults? (Phase 1 must
-  pick.)
+   `i_dir_acl`-high sizes now (host-tool compatible), or fix AetherOS's
+   ABI to 16/32-bit fields and stay with mke2fs defaults? (Phase 1 must
+   pick.) — *Decided in phase 1, and the premise was wrong:* 32-bit
+   uid/gid is not a feature at all. v6.12 reads and writes the osd2 high
+   halves unconditionally (fs/ext2/inode.c, short of a `nouid32` mount
+   option), so truncating to 16 bits was simply a bug. The driver now uses
+   both halves and reads `i_dir_acl` as the size-high word of a regular
+   file; the stat ABI keeps a 32-bit size until phase 7.
 5. **Writeback or write-through-by-default**: whether the sync mount flag
   should be the default during a long soak period after phase 6.
 6. **Negative-dentry LRU cost**: cap policy (count vs bytes) and whether
