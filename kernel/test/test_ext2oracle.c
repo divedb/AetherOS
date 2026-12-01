@@ -179,6 +179,22 @@ static int o_fail(const char *fmt, uint32_t a, uint32_t b)
     return 1;
 }
 
+
+/* Assert what an operation made the device do, printing the real numbers
+   when it did more than it may. */
+static void cost_is(const char *what, uint64_t reads, uint64_t writes,
+                    uint64_t max_reads, uint64_t max_writes)
+{
+    if (reads > max_reads || writes > max_writes) {
+        serial_write("ktest:   "); serial_write(what);
+        serial_write(": reads="); serial_write_dec(reads);
+        serial_write(" writes="); serial_write_dec(writes);
+        serial_write(" (allowed "); serial_write_dec(max_reads);
+        serial_write("/"); serial_write_dec(max_writes); serial_write(")\n");
+    }
+    ktest_check("device reads within bound", reads <= max_reads);
+    ktest_check("device writes within bound", writes <= max_writes);
+}
 static bool o_read_block(const o_geom_t *g, uint32_t block, void *buf)
 {
     uint32_t secs = g->bs / 512u;
@@ -354,14 +370,16 @@ static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode
     uint32_t data = 0, indr = 0, last_blk = 0;
     uint32_t ptrs = g->bs / 4u;
     uint8_t blk[4096];
-    uint32_t claim[276];
+    uint32_t claim[600];
     uint32_t nclaim = 0;
-    /* 276 = 12 direct + 1 indirect + 256 data, the 1 KiB-block single-level
-       maximum the driver's files can reach in these tests; the double-
-       indirect tree stops early well below that. */
+    /* 600 covers every file these suites build: 12 direct, a single-indirect
+       tree (1 + 256), and the doubly-indirect files, which put one data
+       block in each of up to 140 second-level pointer blocks (1 + 140 +
+       140). */
+    const uint32_t claim_max = 600;
 
 #define OCLAIM(bno_) do { \
-        if (nclaim >= 276) return o_fail("ino %u absurd block count", ino, 0); \
+        if (nclaim >= claim_max) return o_fail("ino %u absurd block count", ino, 0); \
         claim[nclaim++] = (bno_); \
     } while (0)
 
@@ -915,6 +933,164 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(sb != NULL && sb->root != NULL);
     vfs_node_t *root = sb->root;
 
+    /* ---- what an operation costs the device --------------------------------
+       Counted on the ramblk device, so this is what actually reached it.
+       Since the metadata cache, an operation on a warm filesystem reads
+       nothing: its metadata is already in memory.  Before it, a create read
+       the device 14 times and wrote it 6, and writing 20 KiB to a new file
+       read 79 times and wrote 101.  The write bounds are one write per run
+       of dirty blocks on this layout: superblock, descriptor and block
+       bitmap share a page, and so do the inode bitmap and the inode table. */
+    {
+        vfs_node_t *p = NULL;
+        vfs_stat_t st;
+        static uint8_t buf4096[4096];
+        uint64_t cost_r, cost_w;
+#define COST(stmt) do { \
+            uint64_t r0 = ramblk_read_count(rk), w0 = ramblk_write_count(rk); \
+            stmt; \
+            cost_r = ramblk_read_count(rk) - r0; \
+            cost_w = ramblk_write_count(rk) - w0; \
+        } while (0)
+
+        /* Brings in the pages everything below touches. */
+        KTEST_ASSERT(root->ops->create(root, "probe1", 6, 0, 0, &p) == 0);
+        vfs_node_put(p);
+
+        COST((KTEST_ASSERT(root->ops->lookup(root, "probe1", 6, &p) == 0),
+              vfs_node_put(p)));
+        cost_is("lookup", cost_r, cost_w, 0, 0);
+        COST(KTEST_ASSERT(root->ops->lookup(root, "f1", 2, &p) == -VFS_ENOENT));
+        cost_is("lookup of a missing name", cost_r, cost_w, 0, 0);
+
+        /* The directory's block, then one write per dirty run: superblock and
+           descriptor, the inode bitmap, the inode's table block. */
+        COST((KTEST_ASSERT(root->ops->create(root, "probe2", 6, 0, 0, &p) == 0),
+              vfs_node_put(p)));
+        cost_is("create", cost_r, cost_w, 0, 4);
+
+        KTEST_ASSERT(root->ops->lookup(root, "probe2", 6, &p) == 0);
+        COST(KTEST_ASSERT(p->ops->stat(p, &st) == 0));
+        cost_is("stat", cost_r, cost_w, 0, 0);
+        /* Four blocks: four data writes, then the free counts and the inode. */
+        COST(KTEST_ASSERT(p->ops->write(p, 0, buf4096, sizeof(buf4096)) == 4096));
+        cost_is("write 4 KiB", cost_r, cost_w, 0, 6);
+        /* Past the direct blocks: twenty data writes, the new pointer block
+           zeroed, and the flush.  The one read is the page it lands in. */
+        COST(KTEST_ASSERT(p->ops->write(p, 0, bigbuf, sizeof(bigbuf)) ==
+                           (int64_t)sizeof(bigbuf)));
+        cost_is("write 20 KiB", cost_r, cost_w, 1, 24);
+        vfs_node_put(p);
+        /* Freeing twenty-one blocks touches the bitmap twenty-one times and
+           writes it once. */
+        COST(KTEST_ASSERT(root->ops->unlink(root, "probe2", 6) == 0));
+        cost_is("unlink", cost_r, cost_w, 0, 4);
+        COST(KTEST_ASSERT(root->ops->unlink(root, "probe1", 6) == 0));
+        cost_is("unlink an empty file", cost_r, cost_w, 0, 4);
+        KTEST_ASSERT(oracle_ok(&g, "I/O cost cleanup"));
+#undef COST
+    }
+
+    /* ---- a block's next life ------------------------------------------------
+       Blocks are not zeroed when they are allocated: whoever takes one
+       writes it whole before anything can read it.  Each case here hands a
+       block to a new owner while the metadata cache still remembers what it
+       was, and checks that nothing of its previous life survives. */
+    {
+        static uint8_t other[20 * 1024];
+        for (uint32_t i = 0; i < sizeof(other); i++) other[i] = (uint8_t)(i * 7u + 3u);
+
+        /* A pointer block, taken as a pointer block again.  The cache still
+           holds it as the first file's when the second file takes it. */
+        vfs_node_t *a = NULL, *b = NULL;
+        o_inode_t raw_a, raw_b;
+        KTEST_ASSERT(root->ops->create(root, "reuse_a", 7, 0, 0, &a) == 0);
+        KTEST_ASSERT(a->ops->write(a, 0, bigbuf, sizeof(bigbuf)) ==
+                     (int64_t)sizeof(bigbuf));
+        KTEST_ASSERT(o_read_inode(&g, a->ino, &raw_a));
+        KTEST_ASSERT(raw_a.i_block[12] != 0);           /* past the direct blocks */
+        KTEST_ASSERT(root->ops->unlink(root, "reuse_a", 7) == 0);
+        vfs_node_put(a);
+
+        KTEST_ASSERT(root->ops->create(root, "reuse_b", 7, 0, 0, &b) == 0);
+        KTEST_ASSERT(b->ops->write(b, 0, other, sizeof(other)) ==
+                     (int64_t)sizeof(other));
+        KTEST_ASSERT(o_read_inode(&g, b->ino, &raw_b));
+        /* Same block, so the case is the one described. */
+        KTEST_ASSERT(raw_b.i_block[12] == raw_a.i_block[12]);
+        KTEST_ASSERT(b->ops->read(b, 0, rb, sizeof(other)) == (int64_t)sizeof(other));
+        KTEST_ASSERT(memcmp(rb, other, sizeof(other)) == 0);
+        KTEST_ASSERT(oracle_ok(&g, "pointer block reused"));
+        KTEST_ASSERT(root->ops->unlink(root, "reuse_b", 7) == 0);
+        vfs_node_put(b);
+
+        /* A data block, taken with a hole in front of it.  reuse_s's fifth
+           block held its bytes; reuse_t's does too, but only from byte 5000
+           on, and what a reader sees before that must be the hole. */
+        vfs_node_t *s = NULL, *t = NULL;
+        KTEST_ASSERT(root->ops->create(root, "reuse_s", 7, 0, 0, &s) == 0);
+        KTEST_ASSERT(s->ops->write(s, 0, bigbuf, sizeof(bigbuf)) ==
+                     (int64_t)sizeof(bigbuf));
+        KTEST_ASSERT(root->ops->unlink(root, "reuse_s", 7) == 0);
+        vfs_node_put(s);
+        KTEST_ASSERT(root->ops->create(root, "reuse_t", 7, 0, 0, &t) == 0);
+        const uint8_t one = 0x5a;
+        KTEST_ASSERT(t->ops->write(t, 5000, &one, 1) == 1);
+        memset(rb, 0xa5, 8192);
+        KTEST_ASSERT(t->ops->read(t, 0, rb, 8192) == 5001);
+        for (uint32_t i = 0; i < 5000; i++) KTEST_ASSERT(rb[i] == 0);
+        KTEST_ASSERT(rb[5000] == one);
+        KTEST_ASSERT(oracle_ok(&g, "data block reused"));
+        KTEST_ASSERT(root->ops->unlink(root, "reuse_t", 7) == 0);
+        vfs_node_put(t);
+
+        /* A directory block, taken by another directory.  Entries of 200
+           bytes fit five to a block beside "." and "..", so the sixth forces
+           a second one -- which is the block the first directory lost. */
+        static char dname[200];
+        memset(dname, 'q', sizeof(dname));
+        dname[190] = '\0';
+        uint32_t d1_second = 0, d2_second = 0;
+        for (int round = 0; round < 2; round++) {
+            const char *dirname = round == 0 ? "reuse_d1" : "reuse_d2";
+            dname[0] = (char)(round == 0 ? 'f' : 'g');
+            KTEST_ASSERT(root->ops->mkdir(root, dirname, 8, 0, 0) == 0);
+            vfs_node_t *d = NULL;
+            KTEST_ASSERT(root->ops->lookup(root, dirname, 8, &d) == 0);
+            for (int i = 0; i < 6; i++) {
+                dname[1] = (char)('0' + i);
+                vfs_node_t *f = NULL;
+                KTEST_ASSERT(d->ops->create(d, dname, 190, 0, 0, &f) == 0);
+                vfs_node_put(f);
+            }
+            o_inode_t rd;
+            KTEST_ASSERT(o_read_inode(&g, d->ino, &rd));
+            KTEST_ASSERT(rd.i_block[1] != 0);
+            if (round == 0) d1_second = rd.i_block[1];
+            else            d2_second  = rd.i_block[1];
+
+            if (round == 1) {
+                /* The second directory's listing is its own six names, and
+                   nothing left over from the first. */
+                static char names[4096];
+                uint32_t n = d->ops->listdir(d, names, sizeof(names), 0);
+                KTEST_ASSERT(n == 6u * 191u);
+                for (uint32_t i = 0; i < n; i += 191u) {
+                    KTEST_ASSERT(names[i] == 'g');
+                    KTEST_ASSERT(names[i + 190] == '\n');
+                }
+            }
+            for (int i = 0; i < 6; i++) {
+                dname[1] = (char)('0' + i);
+                KTEST_ASSERT(d->ops->unlink(d, dname, 190) == 0);
+            }
+            KTEST_ASSERT(root->ops->rmdir(root, dirname, 8) == 0);
+            KTEST_ASSERT(oracle_ok(&g, round == 0 ? "directory 1 removed" : "directory block reused"));
+            vfs_node_put(d);
+        }
+        KTEST_ASSERT(d2_second == d1_second);         /* the case is the one described */
+    }
+
     /* create + write + read back */
     vfs_node_t *f1 = NULL;
     KTEST_ASSERT(root->ops->create(root, "f1", 2, 0, 0, &f1) == 0);
@@ -1402,6 +1578,52 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(rc == -VFS_ENOSPC);
     KTEST_ASSERT(o_free_inodes(&g) == 0);
     KTEST_ASSERT(oracle_ok(&g, "inode exhaustion"));
+
+    unmount_private(sb);
+    geom_free(&g);
+    ramblk_destroy(rk);
+
+    /* ---- more pointer blocks than the cache holds pages --------------------
+       The metadata cache holds 64 pages.  A file sparse enough gets a
+       second-level pointer block of its own for every block it owns -- one
+       byte every 256 KiB does it -- so with more of those than the cache
+       holds, walking the file evicts pointer pages as it goes, among them
+       the ones the walk itself is reading through.  Every byte must still
+       come back, and the file must still let go of every block it took. */
+    rk = ramblk_create(16384);                     /* 8 MiB */
+    KTEST_ASSERT(rk != NULL);
+    KTEST_ASSERT(mkfs_tiny(rk, &g, 8192, 8192, 32, 128) == 0);
+    KTEST_ASSERT(oracle_ok(&g, "mkfs 8 MiB"));
+    sb = ext2_fs_type.mount(&rk->dev, 0);
+    KTEST_ASSERT(sb != NULL);
+    root = sb->root;
+
+    enum { SPREAD = 140 };
+    vfs_node_t *sp = NULL;
+    KTEST_ASSERT(root->ops->create(root, "spread", 6, 0, 0, &sp) == 0);
+    for (uint32_t i = 0; i < SPREAD; i++) {
+        /* File block 12 + 256 + i*256 is the first one named by the i'th
+           second-level pointer block. */
+        uint8_t v = (uint8_t)(0x11u * i + 7u);
+        uint64_t off = (uint64_t)(268u + i * 256u) * 1024u;
+        KTEST_ASSERT(sp->ops->write(sp, off, &v, 1) == 1);
+    }
+    KTEST_ASSERT(oracle_ok(&g, "spread written"));
+    {
+        o_inode_t raw;
+        KTEST_ASSERT(o_read_inode(&g, sp->ino, &raw));
+        KTEST_ASSERT(raw.i_block[13] != 0);        /* doubly indirect, as planned */
+    }
+    for (uint32_t i = 0; i < SPREAD; i++) {
+        uint8_t v = 0;
+        uint64_t off = (uint64_t)(268u + i * 256u) * 1024u;
+        KTEST_ASSERT(sp->ops->read(sp, off, &v, 1) == 1);
+        KTEST_ASSERT(v == (uint8_t)(0x11u * i + 7u));
+    }
+    KTEST_ASSERT(root->ops->unlink(root, "spread", 6) == 0);
+    KTEST_ASSERT(oracle_ok(&g, "spread unlinked"));
+    KTEST_ASSERT(o_free_blocks(&g) == 8192u - 1u - 9u);
+    vfs_node_put(sp);
 
     unmount_private(sb);
     geom_free(&g);

@@ -52,20 +52,27 @@ static void test_inode_cache_delete(void)
     vfs_node_t *a = NULL;
     KTEST_ASSERT(vfs_lookup("/ktest_cache_a", NULL, &a) == 0);
     KTEST_ASSERT((a->mode & VFS_S_IFMT) == VFS_S_IFREG);
+    /* Copied out before the node is released: the unlink below frees it, and
+     * the heap may hand the same memory to the very next node. */
+    uint32_t ino = a->ino;
+    uint16_t mode = a->mode;
     vfs_node_put(a);
 
     KTEST_ASSERT(vfs_unlink("/ktest_cache_a", NULL) == 0);
 
-    /* The recreated file (same inode number, freshly allocated) must get a
-     * fresh node: same ino is likely but the pointer must differ and the
-     * metadata must be the new file's. */
+    /* The recreated entry (same inode number, freshly allocated) must be a
+     * fresh node carrying the new entry's metadata.  Its address proves
+     * nothing either way: this used to assert `b != a`, which held only
+     * because the raw-I/O path made throwaway allocations between the free
+     * and the next node, and it compared against `a` after `a` was freed. */
     KTEST_ASSERT(vfs_mkdir("/ktest_cache_b", NULL) == 0);
     vfs_node_t *b = NULL;
     KTEST_ASSERT(vfs_lookup("/ktest_cache_b", NULL, &b) == 0);
-    if (b->ino == a->ino) {
+    if (b->ino == ino) {
         /* Only meaningful when the inode number was actually reused. */
-        KTEST_ASSERT(b != a);
         KTEST_ASSERT((b->mode & VFS_S_IFMT) == VFS_S_IFDIR);
+        KTEST_ASSERT(b->mode != mode);
+        KTEST_ASSERT(!b->dead);
     }
     vfs_node_put(b);
     KTEST_ASSERT(vfs_rmdir("/ktest_cache_b", NULL) == 0);

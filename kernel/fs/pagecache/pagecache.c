@@ -252,18 +252,19 @@ uint8_t *dir_block_data(vfs_node_t *node, uint32_t blk)
     return p->addr + (uint32_t)(off & (VFS_PAGE_SIZE - 1));
 }
 
-void dir_block_dirty(vfs_node_t *node, uint32_t blk)
+int dir_block_dirty(vfs_node_t *node, uint32_t blk)
 {
-    if (!node->mapping) return;
+    if (!node->mapping) return -VFS_EIO;
     uint64_t off = (uint64_t)blk * node->mapping->fs_block_size;
     vfs_page_t *p = mapping_find(node->mapping, off >> VFS_PAGE_SHIFT);
-    if (!p) return;
+    if (!p) return -VFS_EIO;
     uint32_t bpin = (uint32_t)(off & (VFS_PAGE_SIZE - 1));
     p->dirty_from = bpin;
     p->dirty_to   = bpin + node->mapping->fs_block_size;
-    node->mapping->a_ops->writepage(node->mapping, p);
+    int r = node->mapping->a_ops->writepage(node->mapping, p);
     p->dirty_from = UINT32_MAX;
     p->dirty_to   = 0;
+    return r;
 }
 
 /* ---- mapping lifecycle ------------------------------------------------------ */

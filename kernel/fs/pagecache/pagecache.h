@@ -131,10 +131,15 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
 /// \return the block's bytes (block_size of the fs), or NULL on failure.
 uint8_t *dir_block_data(vfs_node_t *node, uint32_t blk);
 
-/// \brief Mark a directory block's page dirty after a dirent mutation.
+/// \brief Write a directory block back after a dirent mutation.
+///
+/// The block is written through at once, so the cached page and the device
+/// agree again by the time it returns.
 /// \param node  the directory inode.
 /// \param blk   the block index that was modified.
-void dir_block_dirty(vfs_node_t *node, uint32_t blk);
+/// \return 0 on success; the writepage's error otherwise, or -VFS_EIO when
+///         the block has no cached page.
+int dir_block_dirty(vfs_node_t *node, uint32_t blk);
 
 /// \brief Drop every cached page of an inode.
 ///

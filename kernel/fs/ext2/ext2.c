@@ -139,6 +139,24 @@ typedef struct {
 
 /* ---- filesystem handle ---------------------------------------------------- */
 
+/* Cache size for filesystem metadata, in pages.  The hot set is small: the
+   first page (superblock, descriptors, a bitmap), an inode-bitmap page and a
+   handful of inode-table pages.  64 leaves room to walk a large directory
+   tree without turning over the pages every operation touches. */
+#define EXT2_META_PAGES 64u
+
+/* One cached page of the partition: VFS_PAGE_SIZE bytes holding as many
+   filesystem blocks as fit.  It is PMM memory in the direct map, so the
+   device reads and writes it in place; nothing bounces. */
+typedef struct {
+    uint64_t   first_block;   /* first filesystem block in the page */
+    uint64_t   phys;          /* the PMM page, 0 until first used */
+    uint8_t   *data;          /* its direct-map address */
+    uint8_t    dirty;         /* bit per block: changed here, not yet on disk */
+    bool       valid;
+    uint64_t   used;          /* LRU stamp */
+} ext2_meta_t;
+
 /* vfs_sb is deliberately the FIRST member: the driver casts a vfs_sb_t*
    back to the enclosing ext2_fs_t (fs_of, and the sb ops). */
 struct ext2_fs {
@@ -152,11 +170,19 @@ struct ext2_fs {
     uint32_t     inode_size;
     uint32_t     first_data_block;
     uint64_t     bgd_block;         /* first block of BGD table */
-    uint8_t     *scratch;           /* one block of heap memory */
-    ext2_super_t cached_sb;         /* superblock cached for write-back */
+    uint32_t     sb_block;          /* the block that holds the superblock */
+    ext2_super_t *sb;               /* the superblock, inside cached page 0 */
+    ext2_meta_t  meta[EXT2_META_PAGES];
+    uint32_t     meta_bpp;          /* filesystem blocks per cached page */
+    uint64_t     meta_tick;         /* LRU clock */
+    uint8_t     *bounce;            /* one PMM page, for a directory's new block */
 };
 
-/* ---- I/O helpers ---------------------------------------------------------- */
+/* Data blocks -- file contents and directory blocks -- belong to the page
+   cache and go to the device straight from its pages.  The one path that
+   still builds a block by hand, a directory's new block, does it on a bounce
+   page owned by the mount: no call allocates one any more, and the caller is
+   done with it before returning. */
 
 static uint64_t dmap_base;
 
@@ -164,55 +190,190 @@ static void *pv(uint64_t phys) {
     return (void *)(uintptr_t)(dmap_base + phys);
 }
 
-/* Read `block_no` of the filesystem into `out_buf` (must be block_size bytes). */
-static bool read_block(ext2_fs_t *fs, uint32_t block_no, void *out_buf)
+/* ---- metadata cache --------------------------------------------------------
+   Everything on the volume that is not file or directory data -- the
+   superblock, the group descriptors, both bitmaps, the inode table, and the
+   blocks of block pointers -- is read through a small cache of partition
+   pages.  Before this existed each of those reads went to the device: two
+   for every inode touched, at 22 call sites, so every path component, stat,
+   create and write paid for them, and a file past its direct blocks re-read
+   its pointer block for each block of each page.
+
+   Mutators edit the cached page and mark the block dirty; nothing reaches
+   the device until the operation's single flush (op_flush, below).  That
+   is write-through per operation instead of per field: where allocating one
+   block used to write the bitmap, the descriptor and the superblock in
+   three separate synchronous writes, a whole operation now costs one write
+   per dirty page, with neighbouring blocks of a page in the same write. */
+
+/* Read partition page `first` (its first filesystem block) into `e`.  The
+   page is read whole, in one 8-sector command, unless the filesystem ends
+   inside it; then only the blocks that exist are read. */
+static bool meta_fill(ext2_fs_t *fs, ext2_meta_t *e, uint64_t first)
 {
-    uint32_t secs_per_block = fs->block_size / 512;
-    uint64_t lba = fs->part_lba + (uint64_t)block_no * secs_per_block;
-
-    /* We need a PMM page for AHCI DMA. */
-    uint64_t p = pmm_alloc_page();
-    if (p == PMM_ALLOC_FAILED) return false;
-    void *vp = pv(p);
-
-    bool ok = false;
-    for (uint32_t s = 0; s < secs_per_block; s += 8) {
-        uint32_t batch = secs_per_block - s;
-        if (batch > 8) batch = 8;
-        if (!blkdev_read(fs->dev, lba + s, batch, (uint8_t *)vp + s * 512)) goto out;
+    uint32_t spb = fs->block_size / 512;
+    if (e->phys == 0) {
+        uint64_t p = pmm_alloc_page();
+        if (p == PMM_ALLOC_FAILED) return false;
+        e->phys = p;
+        e->data = pv(p);
     }
-    memcpy(out_buf, vp, fs->block_size);
-    ok = true;
-out:
-    pmm_free_page(p);
+    uint64_t lba = fs->part_lba + first * spb;
+    uint8_t *data = e->data;
+    bool ok;
+    /* Before the superblock has been read the block size is unknown: the
+       first page is simply a page. */
+    uint32_t secs = fs->meta_bpp != 0 ? spb * fs->meta_bpp : 8;
+    if (fs->sb == NULL || first + fs->meta_bpp <= fs->sb->s_blocks_count) {
+        ok = blkdev_read(fs->dev, lba, secs, data);
+    } else {
+        ok = true;
+        for (uint32_t i = 0; i < fs->meta_bpp && ok; i++) {
+            if (first + i >= fs->sb->s_blocks_count) break;
+            ok = blkdev_read(fs->dev, lba + i * spb, spb, data + i * fs->block_size);
+        }
+    }
+    if (!ok) return false;
+    e->first_block = first;
+    e->dirty = 0;
+    e->valid = true;
+    return true;
+}
+
+/* Write the dirty blocks of one cached page back, each run of neighbouring
+   dirty blocks in a single command.  A block that fails stays dirty, so the
+   next flush tries it again. */
+static bool meta_flush_page(ext2_fs_t *fs, ext2_meta_t *e)
+{
+    uint32_t spb = fs->block_size / 512;
+    bool ok = true;
+    while (e->dirty != 0) {
+        uint32_t i = (uint32_t)__builtin_ctz(e->dirty);
+        uint32_t run = 0;
+        while (run < fs->meta_bpp && (e->dirty & (1u << (i + run))) != 0) run++;
+        uint8_t mask = (uint8_t)(((run >= 8) ? 0xffu : (1u << run) - 1u) << i);
+        if (!blkdev_write(fs->dev, fs->part_lba + (e->first_block + i) * spb,
+                          run * spb, e->data + i * fs->block_size)) {
+            ok = false;
+            break;
+        }
+        e->dirty &= (uint8_t)~mask;
+    }
     return ok;
+}
+
+/* Write every dirty metadata block to the device. */
+static bool meta_flush(ext2_fs_t *fs)
+{
+    bool ok = true;
+    for (uint32_t i = 0; i < EXT2_META_PAGES; i++) {
+        if (fs->meta[i].valid && fs->meta[i].dirty != 0) {
+            ok = meta_flush_page(fs, &fs->meta[i]) && ok;
+        }
+    }
+    return ok;
+}
+
+/* The cached page holding filesystem block `bno`, brought in if need be.
+   NULL when the device read fails.  Page 0 is never evicted: fs->sb points
+   into it. */
+static uint8_t *meta_page(ext2_fs_t *fs, uint64_t bno)
+{
+    uint64_t first = bno & ~(uint64_t)(fs->meta_bpp - 1u);
+    ext2_meta_t *e = NULL, *victim = NULL;
+    for (uint32_t i = 1; i < EXT2_META_PAGES; i++) {
+        ext2_meta_t *m = &fs->meta[i];
+        if (m->valid && m->first_block == first) { e = m; break; }
+        if (victim == NULL || m->used < victim->used) victim = m;
+    }
+    if (e == NULL) {
+        if (first == 0) e = &fs->meta[0];
+        else {
+            e = victim;
+            if (e->valid && e->dirty != 0 && !meta_flush_page(fs, e)) return NULL;
+            e->valid = false;
+            if (!meta_fill(fs, e, first)) return NULL;
+        }
+    }
+    e->used = ++fs->meta_tick;
+    return e->data;
+}
+
+/* Address of filesystem block `bno` in the cache, or NULL. */
+static uint8_t *meta_block(ext2_fs_t *fs, uint64_t bno)
+{
+    uint8_t *page = meta_page(fs, bno);
+    return page ? page + (bno & (uint64_t)(fs->meta_bpp - 1u)) * fs->block_size : NULL;
+}
+
+/* Block `bno` has been changed in the cache: write it back at the next flush. */
+static void meta_dirty(ext2_fs_t *fs, uint64_t bno)
+{
+    uint64_t first = bno & ~(uint64_t)(fs->meta_bpp - 1u);
+    for (uint32_t i = 0; i < EXT2_META_PAGES; i++) {
+        ext2_meta_t *e = &fs->meta[i];
+        if (e->valid && e->first_block == first) {
+            e->dirty |= (uint8_t)(1u << (bno - first));
+            return;
+        }
+    }
+}
+
+/* Release the cache.  Nothing is dirty by the time an unmount happens --
+   every operation flushes -- but write back rather than assume. */
+static void meta_destroy(ext2_fs_t *fs)
+{
+    (void)meta_flush(fs);
+    for (uint32_t i = 0; i < EXT2_META_PAGES; i++) {
+        if (fs->meta[i].phys != 0) pmm_free_page(fs->meta[i].phys);
+    }
+}
+
+/* ---- group descriptors and inodes ----------------------------------------- */
+
+/* The block holding group `g`'s descriptor. */
+static uint64_t bgd_block_of(ext2_fs_t *fs, uint32_t g)
+{
+    return fs->bgd_block + g / (fs->block_size / sizeof(ext2_bgd_t));
+}
+
+/* Group `g`'s descriptor, in the cache.  Callers edit it in place and mark
+   its block dirty.  NULL when it cannot be brought in. */
+static ext2_bgd_t *bgd_at(ext2_fs_t *fs, uint32_t g)
+{
+    uint8_t *b = meta_block(fs, bgd_block_of(fs, g));
+    return b ? (ext2_bgd_t *)(b + (g % (fs->block_size / sizeof(ext2_bgd_t))) *
+                                sizeof(ext2_bgd_t))
+             : NULL;
+}
+
+/* Locate inode `ino`: the inode-table block holding it, and its slot in
+   that block. */
+static bool inode_slot(ext2_fs_t *fs, uint32_t ino, uint64_t *block,
+                       uint32_t *slot)
+{
+    if (ino == 0 || ino > fs->sb->s_inodes_count) return false;
+    uint32_t group = (ino - 1) / fs->inodes_per_group;
+    uint32_t index = (ino - 1) % fs->inodes_per_group;
+
+    ext2_bgd_t *bgd = bgd_at(fs, group);
+    if (!bgd) return false;
+    uint32_t table = bgd->bg_inode_table;   /* copied: the page may go */
+    uint32_t inodes_per_block = fs->block_size / fs->inode_size;
+    *block = table + index / inodes_per_block;
+    *slot = index % inodes_per_block;
+    return true;
 }
 
 /* Read the inode for inode number `ino` into `out`. */
 static bool read_inode(ext2_fs_t *fs, uint32_t ino, ext2_inode_t *out)
 {
-    if (ino == 0) return false;
-    uint32_t group  = (ino - 1) / fs->inodes_per_group;
-    uint32_t index  = (ino - 1) % fs->inodes_per_group;
-
-    /* Read the block group descriptor for this group. */
-    uint32_t bgd_block = (uint32_t)fs->bgd_block;
-    uint32_t bgds_per_block = fs->block_size / sizeof(ext2_bgd_t);
-    uint32_t bgd_blk_offset = group / bgds_per_block;
-    uint32_t bgd_entry_slot = group % bgds_per_block;
-
-    uint8_t *tmp = fs->scratch;
-    if (!read_block(fs, bgd_block + bgd_blk_offset, tmp)) return false;
-    ext2_bgd_t bgd;
-    memcpy(&bgd, tmp + bgd_entry_slot * sizeof(ext2_bgd_t), sizeof(bgd));
-
-    /* Compute which block of the inode table contains this inode. */
-    uint32_t inodes_per_block = fs->block_size / fs->inode_size;
-    uint32_t inode_block = bgd.bg_inode_table + index / inodes_per_block;
-    uint32_t inode_slot  = index % inodes_per_block;
-
-    if (!read_block(fs, inode_block, tmp)) return false;
-    memcpy(out, tmp + inode_slot * fs->inode_size, sizeof(ext2_inode_t));
+    uint64_t block;
+    uint32_t slot;
+    if (!inode_slot(fs, ino, &block, &slot)) return false;
+    uint8_t *b = meta_block(fs, block);
+    if (!b) return false;
+    memcpy(out, b + slot * fs->inode_size, sizeof(ext2_inode_t));
     return true;
 }
 
@@ -265,76 +426,21 @@ static uint64_t inode_size_get(const ext2_inode_t *inode)
     return size;
 }
 
-/* Write `block_no` from `in_buf` (block_size bytes) to disk. */
-static bool write_block(ext2_fs_t *fs, uint32_t block_no, const void *in_buf)
-{
-    uint32_t secs_per_block = fs->block_size / 512;
-    uint64_t lba = fs->part_lba + (uint64_t)block_no * secs_per_block;
-
-    uint64_t phys = pmm_alloc_page();
-    if (phys == PMM_ALLOC_FAILED) return false;
-    void *vp = pv(phys);
-    memcpy(vp, in_buf, fs->block_size);
-
-    bool ok = true;
-    for (uint32_t s = 0; s < secs_per_block; s += 8) {
-        uint32_t batch = secs_per_block - s;
-        if (batch > 8) batch = 8;
-        if (!blkdev_write(fs->dev, lba + s, batch, (uint8_t *)vp + s * 512)) {
-            ok = false;
-            break;
-        }
-    }
-    pmm_free_page(phys);
-    return ok;
-}
-
-/* Write the cached superblock back to disk. */
-static bool write_super(ext2_fs_t *fs)
-{
-    /* Superblock lives at byte offset 1024 in the partition = part_lba + 2 sectors. */
-    uint64_t phys = pmm_alloc_page();
-    if (phys == PMM_ALLOC_FAILED) return false;
-    void *vp = pv(phys);
-    memset(vp, 0, 4096);
-    memcpy(vp, &fs->cached_sb, sizeof(ext2_super_t));
-    bool ok = blkdev_write(fs->dev, fs->part_lba + 2, 2, vp);
-    pmm_free_page(phys);
-    return ok;
-}
-
-/* Write inode `ino` from `in` back to the inode table.  A NULL `in` zeroes the
-   inode's whole slot instead; see clear_inode. */
+/* Write inode `ino` from `in` back to the inode table; the change reaches
+   the device at the operation's flush.  A NULL `in` zeroes the inode's whole
+   slot instead; see clear_inode. */
 static bool write_inode(ext2_fs_t *fs, uint32_t ino, const ext2_inode_t *in)
 {
-    if (ino == 0) return false;
-    uint32_t group = (ino - 1) / fs->inodes_per_group;
-    uint32_t index = (ino - 1) % fs->inodes_per_group;
-
-    uint32_t bgds_per_block  = fs->block_size / sizeof(ext2_bgd_t);
-    uint32_t bgd_blk_offset  = group / bgds_per_block;
-    uint32_t bgd_entry_slot  = group % bgds_per_block;
-
-    uint8_t *tmp = kmalloc(fs->block_size);
-    if (!tmp) return false;
-
-    if (!read_block(fs, (uint32_t)fs->bgd_block + bgd_blk_offset, tmp)) {
-        kfree(tmp); return false;
-    }
-    ext2_bgd_t bgd;
-    memcpy(&bgd, tmp + bgd_entry_slot * sizeof(ext2_bgd_t), sizeof(bgd));
-
-    uint32_t inodes_per_block = fs->block_size / fs->inode_size;
-    uint32_t inode_block      = bgd.bg_inode_table + index / inodes_per_block;
-    uint32_t inode_slot       = index % inodes_per_block;
-
-    if (!read_block(fs, inode_block, tmp)) { kfree(tmp); return false; }
-    uint8_t *slot = tmp + inode_slot * fs->inode_size;
-    if (in) memcpy(slot, in, sizeof(ext2_inode_t));
-    else    memset(slot, 0, fs->inode_size);
-    bool ok = write_block(fs, inode_block, tmp);
-    kfree(tmp);
-    return ok;
+    uint64_t block;
+    uint32_t slot;
+    if (!inode_slot(fs, ino, &block, &slot)) return false;
+    uint8_t *b = meta_block(fs, block);
+    if (!b) return false;
+    uint8_t *at = b + slot * fs->inode_size;
+    if (in) memcpy(at, in, sizeof(ext2_inode_t));
+    else    memset(at, 0, fs->inode_size);
+    meta_dirty(fs, block);
+    return true;
 }
 
 /* Make inode `ino` read as unused on disk: an all-zero slot, the state mkfs
@@ -348,57 +454,44 @@ static bool clear_inode(ext2_fs_t *fs, uint32_t ino)
     return write_inode(fs, ino, NULL);
 }
 
-/* Read BGD for group `g` into `bgd_out`. */
-static bool read_bgd(ext2_fs_t *fs, uint32_t g, ext2_bgd_t *bgd_out,
-                     uint32_t *blk_out, uint32_t *slot_out)
+/* The superblock is edited in place, in the cache (it is fs->sb); this
+   records that it changed. */
+static void write_super(ext2_fs_t *fs)
 {
-    uint32_t bgds_per_block = fs->block_size / sizeof(ext2_bgd_t);
-    uint32_t blk  = (uint32_t)fs->bgd_block + g / bgds_per_block;
-    uint32_t slot = g % bgds_per_block;
-    if (blk_out)  *blk_out  = blk;
-    if (slot_out) *slot_out = slot;
-    if (!read_block(fs, blk, fs->scratch)) return false;
-    memcpy(bgd_out, fs->scratch + slot * sizeof(ext2_bgd_t), sizeof(ext2_bgd_t));
-    return true;
+    meta_dirty(fs, fs->sb_block);
 }
 
-/* Write BGD for group `g` from `bgd`. */
-static bool write_bgd(ext2_fs_t *fs, uint32_t g, const ext2_bgd_t *bgd)
-{
-    uint32_t bgds_per_block = fs->block_size / sizeof(ext2_bgd_t);
-    uint32_t blk  = (uint32_t)fs->bgd_block + g / bgds_per_block;
-    uint32_t slot = g % bgds_per_block;
-
-    uint8_t *tmp = kmalloc(fs->block_size);
-    if (!tmp) return false;
-    if (!read_block(fs, blk, tmp)) { kfree(tmp); return false; }
-    memcpy(tmp + slot * sizeof(ext2_bgd_t), bgd, sizeof(ext2_bgd_t));
-    bool ok = write_block(fs, blk, tmp);
-    kfree(tmp);
-    return ok;
-}
-
-/* Allocate a data block.  Returns block number or 0 on failure. */
+/* Allocate a data block.  Returns block number or 0 on failure.
+ *
+ * The bitmap, the descriptor and the superblock are changed in the cache and
+ * go to the device together, at the operation's flush: with 1 KiB blocks all
+ * three sit in the first page, which makes one write where allocating a
+ * block used to make three.
+ *
+ * The block is not zeroed.  Every caller initializes what it takes, in full,
+ * before anything can read it: the write path writes whole blocks and fills
+ * a partially written page with zeros wherever it has no block, and new
+ * directory blocks and pointer blocks are zeroed by the code that attaches
+ * them.  Zeroing here used to cost a synchronous write per block, for
+ * something no reader could ever have seen. */
 static uint32_t alloc_block(ext2_fs_t *fs)
 {
-    uint32_t num_groups = (fs->cached_sb.s_blocks_count +
+    uint32_t num_groups = (fs->sb->s_blocks_count +
                            fs->blocks_per_group - 1) / fs->blocks_per_group;
 
     for (uint32_t g = 0; g < num_groups; g++) {
-        ext2_bgd_t bgd;
-        if (!read_bgd(fs, g, &bgd, NULL, NULL)) continue;
-        if (bgd.bg_free_blocks_count == 0) continue;
-
-        uint8_t *bmap = kmalloc(fs->block_size);
-        if (!bmap) return 0;
-        if (!read_block(fs, bgd.bg_block_bitmap, bmap)) { kfree(bmap); continue; }
+        ext2_bgd_t *bgd = bgd_at(fs, g);
+        if (!bgd || bgd->bg_free_blocks_count == 0) continue;
+        uint64_t bitmap = bgd->bg_block_bitmap;   /* copied: bringing the bitmap in may evict this page */
+        uint8_t *bmap = meta_block(fs, bitmap);
+        if (!bmap) continue;
 
         /* Bit i of the group's bitmap is block first_data_block + i -- the same
            arithmetic the return below uses -- so the last group holds only
            s_blocks_count - first_data_block bits in total.  Leaving
            first_data_block out let the final bit name one block past the
            image. */
-        uint32_t blocks_in_group = fs->cached_sb.s_blocks_count -
+        uint32_t blocks_in_group = fs->sb->s_blocks_count -
                                    fs->first_data_block -
                                    g * fs->blocks_per_group;
         if (blocks_in_group > fs->blocks_per_group) {
@@ -409,82 +502,69 @@ static uint32_t alloc_block(ext2_fs_t *fs)
         for (uint32_t i = 0; i < blocks_in_group; i++) {
             if (!(bmap[i / 8] & (1U << (i % 8)))) { bit = i; break; }
         }
-        if (bit == UINT32_MAX) { kfree(bmap); continue; }
+        if (bit == UINT32_MAX) continue;
 
-        bmap[bit / 8] |= (1U << (bit % 8));
-        write_block(fs, bgd.bg_block_bitmap, bmap);
-        kfree(bmap);
-
-        bgd.bg_free_blocks_count--;
-        write_bgd(fs, g, &bgd);
-
-        fs->cached_sb.s_free_blocks_count--;
+        bmap[bit / 8] |= (uint8_t)(1U << (bit % 8));
+        meta_dirty(fs, bitmap);
+        bgd->bg_free_blocks_count--;
+        meta_dirty(fs, bgd_block_of(fs, g));
+        fs->sb->s_free_blocks_count--;
         write_super(fs);
-
-        uint32_t block_no = g * fs->blocks_per_group + fs->first_data_block + bit;
-        /* Zero the new block. */
-        uint8_t *zbuf = kmalloc(fs->block_size);
-        if (zbuf) { memset(zbuf, 0, fs->block_size); write_block(fs, block_no, zbuf); kfree(zbuf); }
-        return block_no;
+        return g * fs->blocks_per_group + fs->first_data_block + bit;
     }
     return 0;
 }
 
-/* Free a data block. */
+/* Free a data block.  Changed in the cache, written at the flush: freeing a
+   file's worth of blocks is one write however many there are. */
 static void free_block(ext2_fs_t *fs, uint32_t block_no)
 {
-    if (block_no < fs->first_data_block) return;
+    if (block_no < fs->first_data_block ||
+        block_no >= fs->sb->s_blocks_count) return;
     uint32_t idx = block_no - fs->first_data_block;
     uint32_t g   = idx / fs->blocks_per_group;
     uint32_t bit = idx % fs->blocks_per_group;
 
-    ext2_bgd_t bgd;
-    if (!read_bgd(fs, g, &bgd, NULL, NULL)) return;
+    ext2_bgd_t *bgd = bgd_at(fs, g);
+    if (!bgd) return;
+    uint64_t bitmap = bgd->bg_block_bitmap;
+    uint8_t *bmap = meta_block(fs, bitmap);
+    bgd = bgd_at(fs, g);
+    if (!bmap || !bgd) return;
 
-    uint8_t *bmap = kmalloc(fs->block_size);
-    if (!bmap) return;
-    if (!read_block(fs, bgd.bg_block_bitmap, bmap)) { kfree(bmap); return; }
-
-    bmap[bit / 8] &= ~(1U << (bit % 8));
-    write_block(fs, bgd.bg_block_bitmap, bmap);
-    kfree(bmap);
-
-    bgd.bg_free_blocks_count++;
-    write_bgd(fs, g, &bgd);
-
-    fs->cached_sb.s_free_blocks_count++;
+    bmap[bit / 8] &= (uint8_t)~(1U << (bit % 8));
+    meta_dirty(fs, bitmap);
+    bgd->bg_free_blocks_count++;
+    meta_dirty(fs, bgd_block_of(fs, g));
+    fs->sb->s_free_blocks_count++;
     write_super(fs);
 }
 
 /* Allocate an inode.  Returns inode number (1-based) or 0 on failure. */
 static uint32_t alloc_inode(ext2_fs_t *fs)
 {
-    uint32_t num_groups = (fs->cached_sb.s_inodes_count +
+    uint32_t num_groups = (fs->sb->s_inodes_count +
                            fs->inodes_per_group - 1) / fs->inodes_per_group;
 
     for (uint32_t g = 0; g < num_groups; g++) {
-        ext2_bgd_t bgd;
-        if (!read_bgd(fs, g, &bgd, NULL, NULL)) continue;
-        if (bgd.bg_free_inodes_count == 0) continue;
-
-        uint8_t *bmap = kmalloc(fs->block_size);
-        if (!bmap) return 0;
-        if (!read_block(fs, bgd.bg_inode_bitmap, bmap)) { kfree(bmap); continue; }
+        ext2_bgd_t *bgd = bgd_at(fs, g);
+        if (!bgd || bgd->bg_free_inodes_count == 0) continue;
+        uint64_t bitmap = bgd->bg_inode_bitmap;
+        uint8_t *bmap = meta_block(fs, bitmap);
+        bgd = bgd_at(fs, g);
+        if (!bmap || !bgd) continue;
 
         uint32_t bit = UINT32_MAX;
         for (uint32_t i = 0; i < fs->inodes_per_group; i++) {
             if (!(bmap[i / 8] & (1U << (i % 8)))) { bit = i; break; }
         }
-        if (bit == UINT32_MAX) { kfree(bmap); continue; }
+        if (bit == UINT32_MAX) continue;
 
-        bmap[bit / 8] |= (1U << (bit % 8));
-        write_block(fs, bgd.bg_inode_bitmap, bmap);
-        kfree(bmap);
-
-        bgd.bg_free_inodes_count--;
-        write_bgd(fs, g, &bgd);
-
-        fs->cached_sb.s_free_inodes_count--;
+        bmap[bit / 8] |= (uint8_t)(1U << (bit % 8));
+        meta_dirty(fs, bitmap);
+        bgd->bg_free_inodes_count--;
+        meta_dirty(fs, bgd_block_of(fs, g));
+        fs->sb->s_free_inodes_count--;
         write_super(fs);
 
         return g * fs->inodes_per_group + bit + 1;
@@ -495,25 +575,22 @@ static uint32_t alloc_inode(ext2_fs_t *fs)
 /* Free inode `ino`. */
 static void free_inode(ext2_fs_t *fs, uint32_t ino)
 {
-    if (ino < 2) return;
+    if (ino < 2 || ino > fs->sb->s_inodes_count) return;
     uint32_t g   = (ino - 1) / fs->inodes_per_group;
     uint32_t bit = (ino - 1) % fs->inodes_per_group;
 
-    ext2_bgd_t bgd;
-    if (!read_bgd(fs, g, &bgd, NULL, NULL)) return;
+    ext2_bgd_t *bgd = bgd_at(fs, g);
+    if (!bgd) return;
+    uint64_t bitmap = bgd->bg_inode_bitmap;
+    uint8_t *bmap = meta_block(fs, bitmap);
+    bgd = bgd_at(fs, g);
+    if (!bmap || !bgd) return;
 
-    uint8_t *bmap = kmalloc(fs->block_size);
-    if (!bmap) return;
-    if (!read_block(fs, bgd.bg_inode_bitmap, bmap)) { kfree(bmap); return; }
-
-    bmap[bit / 8] &= ~(1U << (bit % 8));
-    write_block(fs, bgd.bg_inode_bitmap, bmap);
-    kfree(bmap);
-
-    bgd.bg_free_inodes_count++;
-    write_bgd(fs, g, &bgd);
-
-    fs->cached_sb.s_free_inodes_count++;
+    bmap[bit / 8] &= (uint8_t)~(1U << (bit % 8));
+    meta_dirty(fs, bitmap);
+    bgd->bg_free_inodes_count++;
+    meta_dirty(fs, bgd_block_of(fs, g));
+    fs->sb->s_free_inodes_count++;
     write_super(fs);
 }
 
@@ -524,6 +601,74 @@ static void discard_inode(ext2_fs_t *fs, uint32_t ino)
 {
     clear_inode(fs, ino);
     free_inode(fs, ino);
+}
+
+/* ---- pointer blocks -------------------------------------------------------
+   A file's or directory's blocks past the twelfth are named by a block of
+   block numbers, itself named by an inode's i_block[12] or [13].  These are
+   metadata like any other here: read through the cache, written at the
+   flush.  They were the expensive part of every large file -- each block of
+   each page re-read its pointer block from the device. */
+
+/* Write block `bno` back now, if its page is dirty. */
+static bool meta_sync_block(ext2_fs_t *fs, uint64_t bno)
+{
+    uint64_t first = bno & ~(uint64_t)(fs->meta_bpp - 1u);
+    for (uint32_t i = 0; i < EXT2_META_PAGES; i++) {
+        ext2_meta_t *e = &fs->meta[i];
+        if (e->valid && e->first_block == first) {
+            return e->dirty == 0 || meta_flush_page(fs, e);
+        }
+    }
+    return true;
+}
+
+/* A brand-new block of block numbers, all zero and already zero on the
+   device.  It is zeroed before anything can name it because a crash must
+   never leave an inode pointing at a pointer block that still holds its
+   previous owner's block numbers.
+
+   This is also the one place a block starts being read as metadata, and the
+   memset is what makes the cache safe across a block's changes of role.
+   The cache may still hold what a block was last read as through it -- say,
+   the pointer block of a file that has since been deleted -- while the
+   block is handed out again and written as data behind the cache's back.
+   That copy is never consulted: data is only ever read through the page
+   cache, straight from the device, and by the time the block becomes a
+   pointer block once more it is zeroed here, in the cache.  So no block
+   has to be dropped from the cache when it is freed or allocated.
+   Returns 0 when none can be had. */
+static uint32_t new_pointer_block(ext2_fs_t *fs)
+{
+    uint32_t nb = alloc_block(fs);
+    if (!nb) return 0;
+    uint8_t *b = meta_block(fs, nb);
+    if (b) {
+        memset(b, 0, fs->block_size);
+        meta_dirty(fs, nb);
+        if (meta_sync_block(fs, nb)) return nb;
+    }
+    free_block(fs, nb);
+    return 0;
+}
+
+/* The block that pointer `idx` of pointer block `ind_bno` names.  With
+   `create`, an empty pointer is filled: with a data block or, when `pointer`
+   is set, with a new pointer block.  Returns the block number, 0 for a hole,
+   or UINT32_MAX when a block was wanted and could not be had. */
+static uint32_t pointer_get(ext2_fs_t *fs, uint32_t ind_bno, uint32_t idx,
+                            bool create, bool pointer)
+{
+    uint32_t *ind = (uint32_t *)meta_block(fs, ind_bno);
+    if (!ind) return UINT32_MAX;
+    uint32_t bno = ind[idx];
+    if (bno != 0 || !create) return bno;
+
+    bno = pointer ? new_pointer_block(fs) : alloc_block(fs);
+    if (!bno) return UINT32_MAX;
+    ind[idx] = bno;
+    meta_dirty(fs, ind_bno);
+    return bno;
 }
 
 /* ---- Filesystem handle helpers --------------------------------------------- */
@@ -551,16 +696,12 @@ static uint32_t dir_block_count(ext2_fs_t *fs, const ext2_inode_t *dir)
     }
     if (!dir->i_block[12]) return n;
 
-    uint8_t *ind = kmalloc(fs->block_size);
+    uint32_t *ind = (uint32_t *)meta_block(fs, dir->i_block[12]);
     if (!ind) return n;
-    if (read_block(fs, dir->i_block[12], ind)) {
-        uint32_t ptrs = fs->block_size / 4;
-        for (uint32_t i = 0; i < ptrs; i++) {
-            if (!((uint32_t *)ind)[i]) break;
-            n++;
-        }
+    for (uint32_t i = 0; i < fs->block_size / 4; i++) {
+        if (!ind[i]) break;
+        n++;
     }
-    kfree(ind);
     return n;
 }
 
@@ -569,23 +710,16 @@ static uint32_t dir_block_at(ext2_fs_t *fs, const ext2_inode_t *dir, uint32_t id
 {
     if (idx < 12) return dir->i_block[idx];
 
-    uint32_t ptrs = fs->block_size / 4;
     uint32_t i = idx - 12U;
-    if (i >= ptrs || !dir->i_block[12]) return 0;
-
-    uint8_t *ind = kmalloc(fs->block_size);
-    if (!ind) return 0;
-    uint32_t bno = 0;
-    if (read_block(fs, dir->i_block[12], ind)) bno = ((uint32_t *)ind)[i];
-    kfree(ind);
-    return bno;
+    if (i >= fs->block_size / 4 || !dir->i_block[12]) return 0;
+    uint32_t *ind = (uint32_t *)meta_block(fs, dir->i_block[12]);
+    return ind ? ind[i] : 0;
 }
 
-/* Attach `bno` as the directory's next block, allocating the indirect block on
-   the transition past the twelfth.  Does not write the inode; the caller does.
-   Returns 0, -VFS_ENOSPC when the indirect block is needed and none is left,
-   or -VFS_EIO on a device or memory failure.  Either way the inode is left as
-   it was found: an indirect block allocated here is released again. */
+/* Attach `bno` as the directory's next block, allocating the pointer block
+   on the transition past the twelfth.  Does not write the inode; the caller
+   does.  Returns 0, -VFS_ENOSPC when a block is needed and none is left, or
+   -VFS_EIO on a device or cache failure. */
 static int dir_block_append(ext2_fs_t *fs, ext2_inode_t *dir, uint32_t bno)
 {
     for (int b = 0; b < 12; b++) {
@@ -595,49 +729,25 @@ static int dir_block_append(ext2_fs_t *fs, ext2_inode_t *dir, uint32_t bno)
         }
     }
 
-    bool fresh = false;
     if (dir->i_block[12] == 0) {
-        uint32_t ind_bno = alloc_block(fs);
+        uint32_t ind_bno = new_pointer_block(fs);
         if (!ind_bno) return -VFS_ENOSPC;
         dir->i_block[12] = ind_bno;
-        fresh = true;
     }
     uint32_t ind_bno = dir->i_block[12];
+    uint32_t *ind = (uint32_t *)meta_block(fs, ind_bno);
+    if (!ind) return -VFS_EIO;
 
-    /* An indirect block allocated here belongs to this call until it succeeds:
-       on any failure it goes back, so the caller's inode copy is left exactly
-       as it was found. */
-    int r = -VFS_EIO;
-    uint8_t *ind = kmalloc(fs->block_size);
-    if (ind) {
-        bool ok = fresh;
-        if (fresh) {
-            memset(ind, 0, fs->block_size);
-        } else {
-            ok = read_block(fs, ind_bno, ind);
+    for (uint32_t i = 0; i < fs->block_size / 4; i++) {
+        if (ind[i] == 0) {
+            ind[i] = bno;
+            meta_dirty(fs, ind_bno);
+            return 0;
         }
-        if (ok) {
-            uint32_t ptrs = fs->block_size / 4;
-            bool full = true;
-            for (uint32_t i = 0; i < ptrs; i++) {
-                if (((uint32_t *)ind)[i] == 0) {
-                    ((uint32_t *)ind)[i] = bno;
-                    if (write_block(fs, ind_bno, ind)) r = 0;
-                    full = false;
-                    break;
-                }
-            }
-            /* The singly-indirect block is as far as this driver grows a
-               directory: full means too big, not broken. */
-            if (full) r = -VFS_EFBIG;
-        }
-        kfree(ind);
     }
-    if (r != 0 && fresh) {
-        free_block(fs, ind_bno);
-        dir->i_block[12] = 0;
-    }
-    return r;
+    /* The singly-indirect block is as far as this driver grows a directory:
+       full means too big, not broken. */
+    return -VFS_EFBIG;
 }
 
 /* Validate an on-disk directory entry at p within a block ending at end.
@@ -658,31 +768,29 @@ static bool dirent_valid(const uint8_t *p, const uint8_t *end)
 /* Add a directory entry to dir_ino.  Returns 0, -VFS_ENOSPC when the entry
    needs a new directory block and the filesystem has none left, or -VFS_EIO
    on a device error.
-   Adds through the raw block path; the directory's cached pages are dropped
-   afterwards (vfs_mapping_invalidate) so no stale copy outlives the write. */
+   Existing blocks are reached through the directory's own page cache and
+   edited in place there, so the write-back leaves nothing stale behind and
+   no copy has to be dropped afterwards.  Reading each block raw and then
+   invalidating the cache, as before, cost a device read per entry. */
 static int dir_add_entry(vfs_node_t *dir_node,
                          const char *name, uint32_t child_ino, uint8_t ftype)
 {
     ext2_fs_t *fs = fs_of(dir_node);
-    uint32_t dir_ino = dir_node->ino;
     uint8_t  name_len = (uint8_t)strlen(name);
     uint32_t needed   = (uint32_t)(8 + ((name_len + 3) & ~3U));
 
     ext2_inode_t dir_inode;
-    if (!read_inode(fs, dir_ino, &dir_inode)) return -VFS_EIO;
-
-    uint8_t *blk = kmalloc(fs->block_size);
-    if (!blk) return -VFS_ENOMEM;
+    if (!read_inode(fs, dir_node->ino, &dir_inode)) return -VFS_EIO;
 
     /* Search existing blocks for slack space. */
     uint32_t nblocks = dir_block_count(fs, &dir_inode);
     for (uint32_t b = 0; b < nblocks; b++) {
-        uint32_t bno = dir_block_at(fs, &dir_inode, b);
-        if (bno == 0) break;
-        if (!read_block(fs, bno, blk)) continue;
+        if (dir_block_at(fs, &dir_inode, b) == 0) break;
+        uint8_t *data = dir_block_data(dir_node, b);
+        if (!data) continue;
 
-        uint8_t *p = blk;
-        uint8_t *end = blk + fs->block_size;
+        uint8_t *p = data;
+        uint8_t *end = data + fs->block_size;
         while (p < end) {
             ext2_dirent_t *de = (ext2_dirent_t *)p;
             if (!dirent_valid(p, end)) break;
@@ -693,10 +801,7 @@ static int dir_add_entry(vfs_node_t *dir_node,
                 de->name_len  = name_len;
                 de->file_type = ftype;
                 memcpy(de->name, name, name_len);
-                bool ok = write_block(fs, bno, blk);
-                kfree(blk);
-                vfs_mapping_invalidate(dir_node);
-                return ok ? 0 : -VFS_EIO;
+                return dir_block_dirty(dir_node, b);
             }
             /* Check if last entry has enough slack. */
             uint8_t *next = p + de->rec_len;
@@ -711,20 +816,20 @@ static int dir_add_entry(vfs_node_t *dir_node,
                     ne->name_len  = name_len;
                     ne->file_type = ftype;
                     memcpy(ne->name, name, name_len);
-                    bool ok = write_block(fs, bno, blk);
-                    kfree(blk);
-                    vfs_mapping_invalidate(dir_node);
-                    return ok ? 0 : -VFS_EIO;
+                    return dir_block_dirty(dir_node, b);
                 }
             }
             p += de->rec_len;
         }
     }
 
-    /* Need a new block for the directory. */
+    /* Need a new block for the directory.  It is written whole, straight
+       from the bounce page, so whatever the block held before is gone
+       whatever the allocator did to it. */
     uint32_t new_bno = alloc_block(fs);
-    if (!new_bno) { kfree(blk); return -VFS_ENOSPC; }
+    if (!new_bno) return -VFS_ENOSPC;
 
+    uint8_t *blk = fs->bounce;
     memset(blk, 0, fs->block_size);
     ext2_dirent_t *ne = (ext2_dirent_t *)blk;
     ne->inode     = child_ino;
@@ -732,26 +837,29 @@ static int dir_add_entry(vfs_node_t *dir_node,
     ne->name_len  = name_len;
     ne->file_type = ftype;
     memcpy(ne->name, name, name_len);
-    bool ok = write_block(fs, new_bno, blk);
-    kfree(blk);
-    if (!ok) { free_block(fs, new_bno); return -VFS_EIO; }
+    uint32_t secs = fs->block_size / 512;
+    if (!blkdev_write(fs->dev, fs->part_lba + (uint64_t)new_bno * secs,
+                      secs, blk)) {
+        free_block(fs, new_bno);
+        return -VFS_EIO;
+    }
 
-    /* Attach new block to the directory inode.  dir_block_append grows into the
-       indirect block once the twelve direct slots are used, and puts back
-       anything it allocated if it fails. */
+    /* Attach it to the directory inode.  dir_block_append grows into the
+       pointer block once the twelve direct slots are used. */
     int r = dir_block_append(fs, &dir_inode, new_bno);
     if (r) { free_block(fs, new_bno); return r; }
     dir_inode.i_size += fs->block_size;
-    /* Recomputed rather than incremented: appending may also have allocated the
-       indirect block, which counts toward i_blocks too. */
+    /* Recomputed rather than incremented: appending may also have allocated
+       the pointer block, which counts toward i_blocks too. */
     dir_inode.i_blocks = count_inode_blocks(fs, &dir_inode) *
                          (fs->block_size / 512);
-    ok = write_inode(fs, dir_ino, &dir_inode);
+    if (!write_inode(fs, dir_node->ino, &dir_inode)) return -VFS_EIO;
+    /* A block the directory did not have before: no cached page should
+       describe it, but drop them rather than rely on that. */
     vfs_mapping_invalidate(dir_node);
-    return ok ? 0 : -VFS_EIO;
+    return 0;
 }
 
-/* Remove a directory entry by name.  Sets inode=0 (soft delete). */
 /* True if `dir_node` holds nothing but "." and "..".  Used by node_rmdir,
    which must refuse a populated directory rather than orphan its contents. */
 static bool dir_is_empty(vfs_node_t *dir_node)
@@ -782,39 +890,32 @@ static bool dir_is_empty(vfs_node_t *dir_node)
     return empty;
 }
 
+/* Remove a directory entry by name: marks its slot free (inode 0). */
 static bool dir_remove_entry(vfs_node_t *dir_node, const char *name)
 {
     ext2_fs_t *fs = fs_of(dir_node);
-    uint32_t dir_ino = dir_node->ino;
     uint8_t   name_len = (uint8_t)strlen(name);
     ext2_inode_t dir_inode;
-    if (!read_inode(fs, dir_ino, &dir_inode)) return false;
-
-    uint8_t *blk = kmalloc(fs->block_size);
-    if (!blk) return false;
+    if (!read_inode(fs, dir_node->ino, &dir_inode)) return false;
 
     uint32_t nblocks = dir_block_count(fs, &dir_inode);
     for (uint32_t b = 0; b < nblocks; b++) {
-        uint32_t bno = dir_block_at(fs, &dir_inode, b);
-        if (bno == 0) break;
-        if (!read_block(fs, bno, blk)) continue;
+        if (dir_block_at(fs, &dir_inode, b) == 0) break;
+        uint8_t *data = dir_block_data(dir_node, b);
+        if (!data) continue;
 
-        uint8_t *p = blk, *end = blk + fs->block_size;
+        uint8_t *p = data, *end = data + fs->block_size;
         while (p < end) {
             ext2_dirent_t *de = (ext2_dirent_t *)p;
             if (!dirent_valid(p, end)) break;
             if (de->inode != 0 && de->name_len == name_len &&
                 memcmp(de->name, name, name_len) == 0) {
                 de->inode = 0;
-                write_block(fs, bno, blk);
-                kfree(blk);
-                vfs_mapping_invalidate(dir_node);
-                return true;
+                return dir_block_dirty(dir_node, b) == 0;
             }
             p += de->rec_len;
         }
     }
-    kfree(blk);
     return false;
 }
 
@@ -824,77 +925,85 @@ static ext2_fs_t *ext2_mount(blkdev_t *dev, uint64_t part_offset_lba)
 {
     dmap_base = vmm_direct_map_base();
 
-    /* Read superblock: always at byte offset 1024, i.e. LBA 2 in the partition
-       (assuming 512-byte sectors and the partition starts at part_offset_lba). */
-    uint64_t sb_phys = pmm_alloc_page();
-    if (sb_phys == PMM_ALLOC_FAILED) return NULL;
-    void *sb_virt = pv(sb_phys);
-    bool ok = blkdev_read(dev, part_offset_lba + 2, 2, sb_virt);
-    if (!ok) { pmm_free_page(sb_phys); return NULL; }
+    ext2_fs_t *fs = kmalloc(sizeof(ext2_fs_t));
+    if (!fs) return NULL;
+    memset(fs, 0, sizeof(*fs));          /* zeroes vfs_sb incl. node cache  */
+    fs->dev      = dev;
+    fs->part_lba = part_offset_lba;
 
-    ext2_super_t sb;
-    memcpy(&sb, sb_virt, sizeof(sb));
-    pmm_free_page(sb_phys);
+    /* The first page of the partition holds the superblock at byte 1024
+       whatever the block size, so it is read before the block size is known.
+       With 1 KiB blocks the group descriptor and the block bitmap sit in the
+       same page, so the mount brings them in for free.  The page is never
+       evicted: fs->sb points into it. */
+    if (!meta_fill(fs, &fs->meta[0], 0)) { kfree(fs); return NULL; }
+    fs->meta[0].used = ++fs->meta_tick;
+    ext2_super_t *sb = (ext2_super_t *)(fs->meta[0].data + 1024);
 
-    if (sb.s_magic != EXT2_SUPER_MAGIC) return NULL;
+    if (sb->s_magic != EXT2_SUPER_MAGIC) goto fail;
 
     /* A volume carrying a feature this driver does not know is refused before
        a single block of it is written: ext4 shares the 0xEF53 magic, and
        writing an extents volume through classic block pointers destroys it
        (audit P19).  Checked whatever the revision level says, as Linux does,
        because feature flags were backported to revision-0 images. */
-    uint32_t unsupported = (sb.s_feature_compat & ~EXT2_COMPAT_SUPP) |
-                           (sb.s_feature_incompat & ~EXT2_INCOMPAT_SUPP) |
-                           (sb.s_feature_ro_compat & ~EXT2_RO_COMPAT_SUPP);
+    uint32_t unsupported = (sb->s_feature_compat & ~EXT2_COMPAT_SUPP) |
+                           (sb->s_feature_incompat & ~EXT2_INCOMPAT_SUPP) |
+                           (sb->s_feature_ro_compat & ~EXT2_RO_COMPAT_SUPP);
     if (unsupported) {
         serial_write("ext2: refusing volume with unsupported features ");
         serial_write_hex(unsupported);
         serial_write("\n");
-        return NULL;
+        goto fail;
     }
 
-    /* read_block/write_block bounce through a single 4 KiB PMM page, so a block
-       size larger than a page would DMA/memcpy past it into adjacent physical
-       memory.  Reject anything outside the supported 1024..4096 range (the rest
-       of the driver also assumes 1024-byte blocks). s_log_block_size is clamped
-       so the shift cannot overflow. */
-    if (sb.s_log_block_size > 2U) return NULL;   /* >4096-byte blocks */
-    uint32_t block_size = 1024U << sb.s_log_block_size;
+    /* A block is never larger than a page: the metadata cache holds whole
+       pages of them, and the bounce page is one page.  Reject anything
+       outside the supported 1024..4096 range (the rest of the driver also
+       assumes 1024-byte blocks). s_log_block_size is clamped so the shift
+       cannot overflow. */
+    if (sb->s_log_block_size > 2U) goto fail;   /* >4096-byte blocks */
+    uint32_t block_size = 1024U << sb->s_log_block_size;
 
     /* Geometry the rest of the driver divides by or indexes with.  A zero
        per-group count or inode size would otherwise fault the kernel on the
        first inode or block it looks up; an inode larger than a block or not a
        power of two mis-places every entry of the inode table. */
-    uint32_t inode_size = (sb.s_rev_level >= 1) ? sb.s_inode_size : 128U;
-    if (sb.s_blocks_per_group == 0 || sb.s_inodes_per_group == 0 ||
+    uint32_t inode_size = (sb->s_rev_level >= 1) ? sb->s_inode_size : 128U;
+    if (sb->s_blocks_per_group == 0 || sb->s_inodes_per_group == 0 ||
         inode_size < sizeof(ext2_inode_t) || inode_size > block_size ||
         (inode_size & (inode_size - 1U)) != 0U) {
-        return NULL;
+        goto fail;
     }
 
-    ext2_fs_t *fs = kmalloc(sizeof(ext2_fs_t));
-    if (!fs) return NULL;
-    memset(fs, 0, sizeof(*fs));          /* zeroes vfs_sb incl. node cache  */
-    fs->scratch = kmalloc(block_size);
-    if (!fs->scratch) { kfree(fs); return NULL; }
-
-    fs->dev              = dev;
-    fs->part_lba         = part_offset_lba;
     fs->block_size       = block_size;
-    fs->inodes_per_group = sb.s_inodes_per_group;
-    fs->blocks_per_group = sb.s_blocks_per_group;
+    fs->inodes_per_group = sb->s_inodes_per_group;
+    fs->blocks_per_group = sb->s_blocks_per_group;
     fs->inode_size       = inode_size;
-    fs->first_data_block = sb.s_first_data_block;
+    fs->first_data_block = sb->s_first_data_block;
     fs->bgd_block        = (block_size == 1024) ? 2U : 1U;
-    memcpy(&fs->cached_sb, &sb, sizeof(ext2_super_t));
+    fs->sb_block         = 1024U / block_size;
+    fs->meta_bpp         = VFS_PAGE_SIZE / block_size;
+    fs->sb               = sb;
 
+    uint64_t bounce = pmm_alloc_page();
+    if (bounce == PMM_ALLOC_FAILED) goto fail;
+    fs->bounce = pv(bounce);
     return fs;
+
+fail:
+    meta_destroy(fs);
+    kfree(fs);
+    return NULL;
 }
 
 static void ext2_unmount(ext2_fs_t *fs)
 {
     if (!fs) return;
-    kfree(fs->scratch);
+    meta_destroy(fs);
+    if (fs->bounce) {
+        pmm_free_page((uint64_t)((uintptr_t)fs->bounce - dmap_base));
+    }
     kfree(fs);
 }
 
@@ -987,12 +1096,13 @@ static uint32_t ext2_list_dir(vfs_node_t *dir,
 /* ---- Block mapping and the page cache ---------------------------------------- */
 
 /* Map `file_blk` of the inode to a device block.  With `create`, missing
-   blocks (and the indirect blocks pointing at them) are allocated and the
-   indirect chains written back; the caller's inode copy is mutated and must
-   be persisted by the caller.  Without `create`, a hole reports dev block 0.
-   Triply-indirect blocks are not supported: reads see zeros, writes fail.
-   This is the single walk both the read and write paths previously
-   duplicated. */
+   blocks (and the pointer blocks naming them) are allocated and the caller's
+   inode copy is mutated; the caller persists it.  Without `create`, a hole
+   reports dev block 0.  Triply-indirect blocks are not supported: reads see
+   zeros, writes fail.  This is the single walk both the read and the write
+   path use, and all of it but the allocation is cache: bringing in a page of
+   a large file used to re-read its pointer block from the device for each
+   block of the page. */
 static bool ext2_get_block(vfs_mapping_t *m, void *inode_v,
                            uint32_t file_blk, uint32_t *out, bool create)
 {
@@ -1011,101 +1121,37 @@ static bool ext2_get_block(vfs_mapping_t *m, void *inode_v,
         return true;
     }
 
+    /* Singly indirect: one pointer block names the next `ptrs` blocks. */
     if (file_blk < 12 + ptrs) {
-        uint32_t idx = file_blk - 12;
         if (inode->i_block[12] == 0) {
             if (!create) { *out = 0; return true; }
-            uint32_t nb = alloc_block(fs);
+            uint32_t nb = new_pointer_block(fs);
             if (!nb) return false;
-            uint8_t *z = kmalloc(fs->block_size);
-            if (!z) { free_block(fs, nb); return false; }
-            memset(z, 0, fs->block_size);
-            bool ok = write_block(fs, nb, z);
-            kfree(z);
-            if (!ok) { free_block(fs, nb); return false; }
             inode->i_block[12] = nb;
         }
-        uint32_t *buf = (uint32_t *)kmalloc(fs->block_size);
-        if (!buf) return false;
-        if (!read_block(fs, inode->i_block[12], (uint8_t *)buf)) {
-            kfree(buf);
-            return false;
-        }
-        uint32_t bno = buf[idx];
-        if (bno == 0 && create) {
-            bno = alloc_block(fs);
-            if (!bno) { kfree(buf); return false; }
-            buf[idx] = bno;
-            if (!write_block(fs, inode->i_block[12], (uint8_t *)buf)) {
-                kfree(buf);
-                return false;
-            }
-        }
-        kfree(buf);
+        uint32_t bno = pointer_get(fs, inode->i_block[12], file_blk - 12,
+                                   create, false);
+        if (bno == UINT32_MAX) return false;
         *out = bno;
         return true;
     }
 
+    /* Doubly indirect: each entry of i_block[13] names a pointer block that
+       in turn names `ptrs` blocks. */
     if (file_blk < 12 + ptrs + ptrs * ptrs) {
         uint32_t dbl_idx = file_blk - 12 - ptrs;
-        uint32_t l1_idx  = dbl_idx / ptrs;
-        uint32_t l2_idx  = dbl_idx % ptrs;
-
         if (inode->i_block[13] == 0) {
             if (!create) { *out = 0; return true; }
-            uint32_t nb = alloc_block(fs);
+            uint32_t nb = new_pointer_block(fs);
             if (!nb) return false;
-            uint8_t *z = kmalloc(fs->block_size);
-            if (!z) { free_block(fs, nb); return false; }
-            memset(z, 0, fs->block_size);
-            bool ok = write_block(fs, nb, z);
-            kfree(z);
-            if (!ok) { free_block(fs, nb); return false; }
             inode->i_block[13] = nb;
         }
-        uint32_t *l1 = (uint32_t *)kmalloc(fs->block_size);
-        if (!l1) return false;
-        if (!read_block(fs, inode->i_block[13], (uint8_t *)l1)) {
-            kfree(l1);
-            return false;
-        }
-        uint32_t l1_bno = l1[l1_idx];
-        if (l1_bno == 0) {
-            if (!create) { kfree(l1); *out = 0; return true; }
-            uint32_t nb = alloc_block(fs);
-            if (!nb) { kfree(l1); return false; }
-            uint8_t *z = kmalloc(fs->block_size);
-            if (!z) { free_block(fs, nb); kfree(l1); return false; }
-            memset(z, 0, fs->block_size);
-            bool ok = write_block(fs, nb, z);
-            kfree(z);
-            if (!ok) { free_block(fs, nb); kfree(l1); return false; }
-            l1[l1_idx] = nb;
-            l1_bno = nb;
-            if (!write_block(fs, inode->i_block[13], (uint8_t *)l1)) {
-                kfree(l1);
-                return false;
-            }
-        }
-        kfree(l1);
-
-        uint32_t *l2 = (uint32_t *)kmalloc(fs->block_size);
-        if (!l2) return false;
-        if (!read_block(fs, l1_bno, (uint8_t *)l2)) {
-            kfree(l2);
-            return false;
-        }
-        uint32_t bno = l2[l2_idx];
-        if (bno == 0 && create) {
-            bno = alloc_block(fs);
-            if (!bno) { kfree(l2); return false; }
-            l2[l2_idx] = bno;
-            if (!write_block(fs, l1_bno, (uint8_t *)l2)) {
-                kfree(l2);
-                return false;
-            }
-        }
-        kfree(l2);
+        uint32_t l1_bno = pointer_get(fs, inode->i_block[13], dbl_idx / ptrs,
+                                      create, true);
+        if (l1_bno == UINT32_MAX) return false;
+        if (l1_bno == 0) { *out = 0; return true; }
+        uint32_t bno = pointer_get(fs, l1_bno, dbl_idx % ptrs, create, false);
+        if (bno == UINT32_MAX) return false;
         *out = bno;
         return true;
     }
@@ -1140,7 +1186,7 @@ static int ext2_writepage(vfs_mapping_t *m, vfs_page_t *page)
     uint32_t bs = fs->block_size;
     uint32_t secs = bs / 512u;
     uint32_t ptrs = bs / 4u;
-    uint32_t free_before = fs->cached_sb.s_free_blocks_count;
+    uint32_t free_before = fs->sb->s_free_blocks_count;
 
     /* End, relative to the page, of the last block written to the device. */
     uint32_t written_end = 0;
@@ -1187,7 +1233,7 @@ static int ext2_writepage(vfs_mapping_t *m, vfs_page_t *page)
        blocks claimed inside a hole change it without moving the size at all.
        Persisting on failure too is what keeps the blocks a part-full write did
        allocate referenced instead of leaked. */
-    if (new_size > size || fs->cached_sb.s_free_blocks_count != free_before) {
+    if (new_size > size || fs->sb->s_free_blocks_count != free_before) {
         if (new_size > size) inode.i_size = (uint32_t)new_size;
         inode.i_blocks = count_inode_blocks(fs, &inode) * secs;
         if (!write_inode(fs, ino, &inode)) {
@@ -1210,14 +1256,14 @@ static const vfs_as_ops_t ext2_a_ops = {
     .writepage = ext2_writepage,
 };
 
-/* Count every filesystem block this inode owns: data blocks plus the indirect
-   blocks that point at them.  i_blocks is in 512-byte units and must include
+/* Count every filesystem block this inode owns: data blocks plus the pointer
+   blocks that name them.  i_blocks is in 512-byte units and must include
    metadata, which is what e2fsck checks it against.
 
    The old calculation counted *pointer slots in the inode* -- twelve direct
-   plus one indirect plus one doubly-indirect, so at most 14 -- which is right
-   only for a file that fits in the direct blocks.  Anything larger was wrong by
-   orders of magnitude (a 1 MiB file with 1 KiB blocks reported 14 blocks
+   plus one indirect, one doubly-indirect, so at most 14 -- which is right
+   only for a file that fits in the direct blocks.  Anything larger was wrong
+   by orders of magnitude (a 1 MiB file with 1 KiB blocks reported 14 blocks
    instead of ~1028), and e2fsck flags every such inode. */
 static uint32_t count_inode_blocks(ext2_fs_t *fs, const ext2_inode_t *inode)
 {
@@ -1229,67 +1275,65 @@ static uint32_t count_inode_blocks(ext2_fs_t *fs, const ext2_inode_t *inode)
     }
 
     if (inode->i_block[12]) {
-        n++;                                  /* the indirect block itself */
-        uint8_t *ind = kmalloc(fs->block_size);
+        n++;                                  /* the pointer block itself */
+        uint32_t *ind = (uint32_t *)meta_block(fs, inode->i_block[12]);
         if (ind) {
-            if (read_block(fs, inode->i_block[12], ind)) {
-                for (uint32_t i = 0; i < ptrs; i++) {
-                    if (((uint32_t *)ind)[i]) n++;
-                }
+            for (uint32_t i = 0; i < ptrs; i++) {
+                if (ind[i]) n++;
             }
-            kfree(ind);
         }
     }
 
     if (inode->i_block[13]) {
-        n++;                                  /* the doubly-indirect block */
-        uint8_t *dbl = kmalloc(fs->block_size);
-        if (dbl) {
-            if (read_block(fs, inode->i_block[13], dbl)) {
-                uint8_t *ind = kmalloc(fs->block_size);
-                for (uint32_t i = 0; i < ptrs; i++) {
-                    uint32_t ibno = ((uint32_t *)dbl)[i];
-                    if (!ibno) continue;
-                    n++;                      /* each second-level block */
-                    if (ind && read_block(fs, ibno, ind)) {
-                        for (uint32_t j = 0; j < ptrs; j++) {
-                            if (((uint32_t *)ind)[j]) n++;
-                        }
-                    }
+        n++;                                  /* the first-level block */
+        for (uint32_t i = 0; i < ptrs; i++) {
+            /* Taken afresh each round.  A large file has more pointer blocks
+               than the cache holds pages, so the outer one can be evicted
+               while an inner one is being read. */
+            uint32_t *dbl = (uint32_t *)meta_block(fs, inode->i_block[13]);
+            if (!dbl) break;
+            uint32_t ibno = dbl[i];
+            if (!ibno) continue;
+            n++;                              /* a second-level block */
+            uint32_t *ind = (uint32_t *)meta_block(fs, ibno);
+            if (ind) {
+                for (uint32_t j = 0; j < ptrs; j++) {
+                    if (ind[j]) n++;
                 }
-                if (ind) kfree(ind);
             }
-            kfree(dbl);
         }
     }
 
     return n;
 }
 
-/* Free every block a singly-indirect block points at, then the block itself. */
+/* Free every block a pointer block points at, then the block itself. */
 static void free_indirect(ext2_fs_t *fs, uint32_t indir_bno)
 {
     if (!indir_bno) return;
-    uint8_t *indir = kmalloc(fs->block_size);
-    if (indir) {
-        if (read_block(fs, indir_bno, indir)) {
-            uint32_t ptrs = fs->block_size / 4;
-            for (uint32_t i = 0; i < ptrs; i++) {
-                uint32_t bno = ((uint32_t *)indir)[i];
-                if (bno) free_block(fs, bno);
-            }
-        }
-        kfree(indir);
+    uint32_t ptrs = fs->block_size / 4;
+    for (uint32_t i = 0; i < ptrs; i++) {
+        /* Taken afresh each round: a large file has more pointer blocks
+           than the cache holds pages, so this one can be evicted while a
+           block it names is being freed. */
+        uint32_t *indir = (uint32_t *)meta_block(fs, indir_bno);
+        if (!indir) break;
+        uint32_t bno = indir[i];
+        if (bno) free_block(fs, bno);
     }
     free_block(fs, indir_bno);
 }
 
 /* Release every data block owned by `inode` and zero its block pointers.
+   Outer pointers are taken afresh each round here too, for the same reason
+   as in count_inode_blocks.
    Covers the 12 direct blocks, the singly-indirect block, and the
    doubly-indirect tree.  The doubly-indirect case used to be skipped by both
-   truncate and unlink even though ext2_write allocates it, so every file over
-   ~268 KiB leaked its blocks permanently.  Triple-indirect is not supported by
-   ext2_write either, so there is nothing to free at i_block[14]. */
+   truncate and unlink even though the write path allocates it, so every file
+   over ~268 KiB leaked its blocks permanently.  Triple-indirect is not
+   supported by the write path either, so there is nothing to free at
+   i_block[14].  The bitmap is touched once per block and written once, at
+   the flush. */
 static void free_inode_blocks(ext2_fs_t *fs, ext2_inode_t *inode)
 {
     for (int b = 0; b < 12; b++) {
@@ -1303,14 +1347,11 @@ static void free_inode_blocks(ext2_fs_t *fs, ext2_inode_t *inode)
     inode->i_block[12] = 0;
 
     if (inode->i_block[13]) {
-        uint8_t *dbl = kmalloc(fs->block_size);
-        if (dbl) {
-            if (read_block(fs, inode->i_block[13], dbl)) {
-                uint32_t ptrs = fs->block_size / 4;
-                for (uint32_t i = 0; i < ptrs; i++)
-                    free_indirect(fs, ((uint32_t *)dbl)[i]);
-            }
-            kfree(dbl);
+        uint32_t ptrs = fs->block_size / 4;
+        for (uint32_t i = 0; i < ptrs; i++) {
+            uint32_t *dbl = (uint32_t *)meta_block(fs, inode->i_block[13]);
+            if (!dbl) break;
+            free_indirect(fs, dbl[i]);
         }
         free_block(fs, inode->i_block[13]);
         inode->i_block[13] = 0;
@@ -1336,8 +1377,9 @@ static bool ext2_truncate(ext2_fs_t *fs, uint32_t ino)
    The bridge between the generic core and the on-disk code above.  Nodes are
    served through the superblock's inode cache (vfs_node_iget), so one inode
    has one node with coherent cached attributes, size, and page-cache state.
-   Data blocks flow through the page cache (ext2_a_ops); directory mutations
-   keep the raw block path and invalidate their cached pages afterwards. */
+   Data blocks flow through the page cache (ext2_a_ops), and directory
+   entries are edited in the directory's own cached pages and written back
+   in place. */
 
 static bool ext2_stat_full(ext2_fs_t *fs, uint32_t ino, vfs_stat_t *out)
 {
@@ -1399,8 +1441,8 @@ static void ext2_sb_statfs(vfs_sb_t *sb, uint64_t *total_bytes,
                            uint64_t *free_bytes)
 {
     ext2_fs_t *fs = (ext2_fs_t *)sb;
-    *total_bytes = (uint64_t)fs->cached_sb.s_blocks_count * fs->block_size;
-    *free_bytes  = (uint64_t)fs->cached_sb.s_free_blocks_count * fs->block_size;
+    *total_bytes = (uint64_t)fs->sb->s_blocks_count * fs->block_size;
+    *free_bytes  = (uint64_t)fs->sb->s_free_blocks_count * fs->block_size;
 }
 
 /* Copy a length-bounded walk name into a NUL-terminated buffer for the
@@ -1553,10 +1595,11 @@ static int node_mkdir(vfs_node_t *dir, const char *name, uint8_t len,
     }
 
     /* Count this directory in its group, the way e2fsck recounts it. */
-    ext2_bgd_t bgd;
-    if (read_bgd(fs, (ino - 1) / fs->inodes_per_group, &bgd, NULL, NULL)) {
-        if (bgd.bg_used_dirs_count != UINT16_MAX) bgd.bg_used_dirs_count++;
-        write_bgd(fs, (ino - 1) / fs->inodes_per_group, &bgd);
+    uint32_t group = (ino - 1) / fs->inodes_per_group;
+    ext2_bgd_t *bgd = bgd_at(fs, group);
+    if (bgd && bgd->bg_used_dirs_count != UINT16_MAX) {
+        bgd->bg_used_dirs_count++;
+        meta_dirty(fs, bgd_block_of(fs, group));
     }
 
     vfs_node_put(child);
@@ -1625,11 +1668,11 @@ static int node_rmdir(vfs_node_t *dir, const char *name, uint8_t len)
     release_inode(fs, ino, &inode);
 
     /* One directory fewer in its group (see node_mkdir). */
-    ext2_bgd_t bgd;
     uint32_t group = (ino - 1) / fs->inodes_per_group;
-    if (read_bgd(fs, group, &bgd, NULL, NULL)) {
-        if (bgd.bg_used_dirs_count > 0) bgd.bg_used_dirs_count--;
-        write_bgd(fs, group, &bgd);
+    ext2_bgd_t *bgd = bgd_at(fs, group);
+    if (bgd && bgd->bg_used_dirs_count > 0) {
+        bgd->bg_used_dirs_count--;
+        meta_dirty(fs, bgd_block_of(fs, group));
     }
 
     /* The child's ".." no longer references the parent. */
@@ -1693,6 +1736,7 @@ static int node_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
 
     /* Update ".." inside a moved directory when parent changes — through the
        moved directory's own page cache, so no cached copy disagrees. */
+    int dotdot_r = 0;
     if (ftype == 2 && olddir->ino != newdir->ino) {
         vfs_node_t *src = vfs_node_iget(olddir->sb, src_ino);
         if (src) {
@@ -1708,7 +1752,7 @@ static int node_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
                     if (de->inode != 0 && de->name_len == 2 &&
                         de->name[0] == '.' && de->name[1] == '.') {
                         de->inode = newdir->ino;
-                        dir_block_dirty(src, b);
+                        dotdot_r = dir_block_dirty(src, b);
                         updated = true;
                         break;
                     }
@@ -1739,7 +1783,10 @@ static int node_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
     /* Now that the name has moved, the file it replaced can go. */
     if (have_victim) drop_link(fs, dst_ino, &victim);
 
-    return 0;
+    /* The ".." rewrite may have failed on the device after the move was done.
+       The link counts above were fixed regardless, since they describe what
+       was moved; the failure is what gets reported. */
+    return dotdot_r;
 }
 
 /* inode_operations: read/write are the generic page-cache paths. */
@@ -1798,20 +1845,118 @@ static uint32_t node_listdir(vfs_node_t *dir, char *buf, uint32_t bufsz,
     return ext2_list_dir(dir, buf, bufsz, flags);
 }
 
+/* ---- one flush per operation ----------------------------------------------
+   Everything above edits metadata in the cache.  This is where it reaches the
+   device: every entry point into the driver does its work and then flushes
+   before it returns, so nothing the filesystem has changed outlives the
+   operation that changed it.  Write-through is kept -- a returned call is on
+   disk -- but per operation rather than per field, which is what turns a
+   file's worth of bitmap updates into one write.
+
+   These wrappers are the only route in: the table below holds them, not the
+   node_* functions, so no operation can forget.  A page written back by
+   ext2_writepage along the way does not flush on its own; it is always
+   inside one of these. */
+static int op_flush(ext2_fs_t *fs, int r)
+{
+    if (!meta_flush(fs) && r == 0) return -VFS_EIO;
+    return r;
+}
+
+static int64_t op_flush_count(ext2_fs_t *fs, int64_t r)
+{
+    if (!meta_flush(fs) && r >= 0) return -VFS_EIO;
+    return r;
+}
+
+static int op_lookup(vfs_node_t *dir, const char *name, uint8_t len,
+                     vfs_node_t **out)
+{
+    return op_flush(fs_of(dir), node_lookup(dir, name, len, out));
+}
+
+static int op_create(vfs_node_t *dir, const char *name, uint8_t len,
+                     uint32_t uid, uint32_t gid, vfs_node_t **out)
+{
+    return op_flush(fs_of(dir), node_create(dir, name, len, uid, gid, out));
+}
+
+static int op_mkdir(vfs_node_t *dir, const char *name, uint8_t len,
+                    uint32_t uid, uint32_t gid)
+{
+    return op_flush(fs_of(dir), node_mkdir(dir, name, len, uid, gid));
+}
+
+static int op_unlink(vfs_node_t *dir, const char *name, uint8_t len)
+{
+    return op_flush(fs_of(dir), node_unlink(dir, name, len));
+}
+
+static int op_rmdir(vfs_node_t *dir, const char *name, uint8_t len)
+{
+    return op_flush(fs_of(dir), node_rmdir(dir, name, len));
+}
+
+static int op_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
+                     vfs_node_t *newdir, const char *nname, uint8_t nlen)
+{
+    return op_flush(fs_of(olddir),
+                    node_rename(olddir, oname, olen, newdir, nname, nlen));
+}
+
+static int64_t op_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t size)
+{
+    return op_flush_count(fs_of(n), node_read(n, off, buf, size));
+}
+
+static int64_t op_write(vfs_node_t *n, uint64_t off, const void *buf,
+                        uint32_t size)
+{
+    return op_flush_count(fs_of(n), node_write(n, off, buf, size));
+}
+
+static int op_truncate(vfs_node_t *n)
+{
+    return op_flush(fs_of(n), node_truncate(n));
+}
+
+static int op_stat(vfs_node_t *n, vfs_stat_t *out)
+{
+    return op_flush(fs_of(n), node_stat(n, out));
+}
+
+static int op_chown(vfs_node_t *n, uint32_t uid, uint32_t gid)
+{
+    return op_flush(fs_of(n), node_chown(n, uid, gid));
+}
+
+static int op_chmod(vfs_node_t *n, uint16_t mode)
+{
+    return op_flush(fs_of(n), node_chmod(n, mode));
+}
+
+static uint32_t op_listdir(vfs_node_t *dir, char *buf, uint32_t bufsz,
+                           uint32_t flags)
+{
+    uint32_t n = node_listdir(dir, buf, bufsz, flags);
+    (void)meta_flush(fs_of(dir));
+    return n;
+}
+
 static const vfs_node_ops_t ext2_node_ops = {
-    .lookup   = node_lookup,
-    .create   = node_create,
-    .mkdir    = node_mkdir,
-    .unlink   = node_unlink,
-    .rmdir    = node_rmdir,
-    .rename   = node_rename,
-    .read     = node_read,
-    .write    = node_write,
-    .truncate = node_truncate,
-    .stat     = node_stat,
-    .chown    = node_chown,
-    .chmod    = node_chmod,
-    .listdir  = node_listdir,
+    .lookup   = op_lookup,
+    .create   = op_create,
+    .mkdir    = op_mkdir,
+    .unlink   = op_unlink,
+    .rmdir    = op_rmdir,
+    .rename   = op_rename,
+    .read     = op_read,
+    .write    = op_write,
+    .truncate = op_truncate,
+    .stat     = op_stat,
+    .chown    = op_chown,
+    .chmod    = op_chmod,
+    .listdir  = op_listdir,
 };
 
 static const vfs_sb_ops_t ext2_sb_ops = {
