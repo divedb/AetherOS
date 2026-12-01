@@ -250,7 +250,7 @@ and is a reviewable unit:
    `read`/`write` ops in `vfs_node_ops_t` deleted; global mutex →
    per-superblock mutex in `vfs_sb_t` now that the scratch buffer is off
    the data path. Acceptance: full CI set; boot-time block-read count
-   (milestone-3 counter) should drop measurably versus master.
+   (milestone-3 counter) should drop measurably versus main.
 
 Follow-ups, explicitly out of scope: deferred writeback + `fsync(2)`,
 `mmap(2)` faulting against `readpage` (the a_ops slot is already the right
