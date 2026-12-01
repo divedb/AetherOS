@@ -2171,7 +2171,7 @@ valid across refactors.
   `test_dcache` (the name cache and every hook that keeps it true, the
   single resolution for `O_CREAT`, trailing separators, names too long,
   and a new file that takes the inode number of a deleted file still open).
-  Total 21300 assertions per boot.
+  Total 21301 assertions per boot.
 - **Boot + userland tests in CI**: QEMU scripts drive a real login session
   and `/bin` programs over serial (Makefile `boot-test`,
   `userland-test`).
@@ -2931,6 +2931,25 @@ correct-but-small rather than clever.
   still-open deleted file.  The hooks are judged by the reference an entry
   holds — whether the dead node left the inode cache — because the walk
   refuses a dead node whether or not a hook ran.
+- **The [sched] failure on the USB leg was the test's own race.** One
+  boot in 51 failed `sleeper_resumed == 0U`: the sched suite kills a
+  thread while it sleeps and asserts the code after its sleep never ran.
+  Every interleaving of `sched_kill` against a sleeper traced out safe,
+  and the failure's shape — no diagnostic from the kill, boot otherwise
+  green — left one candidate: delaying the kill by 100 ms reproduced it
+  on every boot.  The counter started when the victim flagged itself,
+  and the test had to observe the flag, yield eight times, and reach
+  `sched_kill` inside the victim's 40 ms sleep; on a 2-CPU TCG boot a
+  vCPU can stall longer than that, the victim woke legitimately, ran the
+  "unreachable" code, and the kill landed on a thread that had already
+  exited.  The victim now cycles its 40 ms sleep forever, counting
+  completed cycles, and the test requires the count to freeze after the
+  kill — a kill landing mid-cycle concedes the one cycle the victim is
+  already in, where a resurrection cycles every 40 ms.  The same
+  artificial delay that failed the old test on every boot now passes,
+  and the count is 21301.  (The 25-per-tree soaks before the fix were
+  clean, which is what made a test window look like a scheduler
+  intermittent.)
 - **Not in this phase.**  The plan's torture test, unlink against walk
   under the per-directory mutex, waits for phase 4: under one mutex there
   is no race to run.  `..` is still collapsed in the string before the

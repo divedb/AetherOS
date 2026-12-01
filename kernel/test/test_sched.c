@@ -117,21 +117,33 @@ static void heap_stress_thread(void *arg)
 
 /* ---- Killing a sleeping thread must be final --------------------------- */
 
-static volatile uint32_t sleeper_resumed;
-static volatile uint32_t sleeper_started;
+/* The victim parks on a 40 ms sleep forever, counting the cycles it completes.
+   A 40 ms park is deliberate: a corpse left on the sleep list by a broken
+   unlink, or a corpse the sleeper loop requeues despite THREAD_DEAD (the bug
+   this section was written for — expiry used to set THREAD_READY
+   unconditionally), gets a visit from the expiry loop well inside the test's
+   200 ms window, and a corpse that runs at all moves the counter.
+
+   The old shape — one 40 ms sleep followed by the forbidden code — raced
+   itself: the counter started when the victim set a flag, and the test had to
+   observe the flag, yield, and reach sched_kill within 40 ms of guest time.
+   On a 2-CPU TCG boot that is not guaranteed — one USB leg in ~50 booted
+   exactly once with the test thread stalled past the deadline, the victim
+   woke legitimately, ran the "unreachable" code, and the kill landed on an
+   already-dead thread.  Delaying the kill by 100 ms reproduced it on every
+   boot, so the failure was the test's window, not a scheduler resurrection.
+   A cycling victim has no window: the kill lands wherever it lands — parked,
+   mid-cycle, or about to park — and only resurrection can move the counter
+   afterwards. */
+static volatile uint32_t sleeper_cycles;
 
 static void sleeper_victim(void *arg)
 {
 	(void)arg;
-	sleeper_started = 1U;
-	sched_sleep_ms(40);
-	/* Unreachable: the test kills this thread while it is on the sleep list.
-	   The sleeper loop in sched_tick used to set THREAD_READY unconditionally
-	   when the deadline expired, which handed the corpse back to the run queue
-	   and resumed it here — in a process whose struct the parent's waitpid had
-	   already freed. */
-	__sync_add_and_fetch(&sleeper_resumed, 1U);
-	thread_exit();
+	for (;;) {
+		sched_sleep_ms(40);
+		__sync_add_and_fetch(&sleeper_cycles, 1U);
+	}
 }
 
 /* ---- A kill must not strand a held lock -------------------------------- */
@@ -369,23 +381,31 @@ void test_sched_run(void)
 	KTEST_ASSERT(heap_stress_bad == 0U);
 
 	/* --- THREAD_DEAD is terminal, even for a sleeper --- */
-	sleeper_resumed = 0;
-	sleeper_started = 0;
+	sleeper_cycles = 0;
 
 	__asm__ volatile("sti" ::: "memory");
 	struct thread *victim = thread_create(sleeper_victim, NULL);
 	KTEST_ASSERT(victim != NULL);
-	KTEST_WAIT_MS(sleeper_started, KTEST_WAIT_WW);
-	/* Let it reach sched_sleep_ms and land on the sleep list. */
+	/* One completed park-and-wake cycle proves the victim really sleeps. */
+	KTEST_WAIT_MS(sleeper_cycles >= 1U, KTEST_WAIT_WW);
+	/* Let it settle back onto the sleep list, so the kill usually exercises
+	   the sleeper-unlink path rather than the kill-while-running one. */
 	for (uint32_t i = 0; i < 8U; ++i) {
 		thread_yield();
 	}
-	sched_kill(victim);
-	/* Sleep well past the victim's 40 ms deadline: if the kill were not final,
-	   the expiry would run its remaining code and bump the counter. */
+	KTEST_ASSERT(sched_kill(victim) == true);
+	/* Sleep well past one whole cycle: a corpse resurrected by any path —
+	   expiry requeueing it, a sleep overwriting THREAD_DEAD, a kill that does
+	   nothing — keeps cycling every 40 ms. */
+	uint32_t snap = sleeper_cycles;
 	sched_sleep_ms(200);
 	__asm__ volatile("cli" ::: "memory");
-	KTEST_ASSERT(sleeper_resumed == 0U);
+	/* The victim runs on the other CPU, so the kill can land mid-cycle: it
+	   then finishes the cycle it is in — at most +1 — before its next
+	   sched_sleep_ms refuses a dead thread and it never runs again.  A real
+	   resurrection manages ~5 cycles in this window; 1 is the price of
+	   shooting a running thread, 0 is the parked case. */
+	KTEST_ASSERT(sleeper_cycles - snap <= 1U);
 
 	/* --- A voluntary yield is not a timer interrupt ---
 	   Both used to arrive on vector 0x20, so g_ticks counted yields as ticks (and

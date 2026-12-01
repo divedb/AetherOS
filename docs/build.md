@@ -113,7 +113,7 @@ and `make run-qemu`. Useful test knobs (see `scripts/test-boot-qemu.sh`):
 - `BOOT_TEST_USB=1` — attach the data disk only over USB/xHCI, forcing the
   root mount through the USB mass-storage stack.
 - `BOOT_TEST_MIN_KTESTS` — minimum in-kernel assertions expected (default
-  8000; a healthy boot currently runs ~21300).
+  8000; a healthy boot currently runs ~21301).
 
 ## Building without root
 
