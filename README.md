@@ -140,7 +140,7 @@ kernel/
   syscall/       syscall dispatch
   arch/x86_64/   GDT, IDT, APIC, SMP, entry (C + NASM)
   lib/           string, checksum
-  test/          in-kernel test suites (15 suites)
+  test/          in-kernel test suites (16 suites)
 user/
   libc/          tinylibc (crt0, printf, free-list malloc, syscall wrappers)
   bin/           34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,

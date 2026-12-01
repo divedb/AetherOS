@@ -190,11 +190,15 @@ static bool sb_is_our_root(vfs_sb_t *sb)
            dir_has_child(sb->root, "etc", "passwd");
 }
 
+/* Drop every name-cache entry of a superblock (defined with the cache). */
+static void dent_flush(vfs_sb_t *sb);
+
 /* Tear a rejected trial mount down: evict every cached node (dropping its
    pages) and hand the mount back to the driver. */
 static void kill_trial_mount(vfs_sb_t *sb)
 {
     if (!sb || !sb->type || !sb->type->kill_sb) return;
+    dent_flush(sb);                        /* before the nodes: entries hold references */
     for (uint32_t i = 0; i < VFS_NODE_BUCKETS; i++) {
         while (sb->node_cache[i]) {
             spinlock_acquire(&cache_lock);
@@ -302,27 +306,34 @@ const cred_t *vfs_cred_current(void)
    The kernel's own cwd, used when no process context is available. */
 static char s_kernel_cwd[256] = "/";
 
-/* Resolve a possibly-relative path to a normalized absolute path in `out`.
-   Relative paths are taken against the current process cwd (or the kernel cwd).
-   Collapses ".", "..", and redundant slashes; ".." at the root stays at the
-   root.  Returns false only when `path` is NULL. */
-static bool vfs_resolve(const char *path, char *out, uint32_t outsz)
+/* Turn a possibly-relative path into a normalized absolute one in `out`:
+   relative paths are taken against the current process cwd (or the kernel
+   cwd), "." and ".." are collapsed, and redundant separators go.  ".." at
+   the root stays at the root.  `as_dir` says whether the path ended in a
+   separator or in "/.", which means that what it names has to be a
+   directory.  Returns 0, or -VFS_ENAMETOOLONG when the path is too long to
+   resolve: it used to be cut to fit instead, quietly.  The normalized form
+   is never longer than the input, so once the input fits, this fits. */
+static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir)
 {
     char tmp[VFS_PATH_MAX];
+    const char *src = path ? path : "";
 
-    if (path && path[0] == '/') {
-        strncpy(tmp, path, sizeof(tmp) - 1);
+    if (src[0] == '/') {
+        if (strlen(src) >= sizeof(tmp)) return -VFS_ENAMETOOLONG;
+        strncpy(tmp, src, sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = '\0';
     } else {
         struct process *proc = sched_current_process();
         const char *cwd = proc ? proc->cwd : s_kernel_cwd;
+        if (strlen(cwd) + 1 + strlen(src) >= sizeof(tmp)) return -VFS_ENAMETOOLONG;
         strncpy(tmp, cwd, sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = '\0';
         uint32_t n = strlen(tmp);
         if ((n == 0 || tmp[n - 1] != '/') && n < sizeof(tmp) - 1) {
             tmp[n] = '/'; tmp[n + 1] = '\0';
         }
-        if (path) strncat(tmp, path, sizeof(tmp) - 1 - strlen(tmp));
+        if (src[0]) strncat(tmp, src, sizeof(tmp) - 1 - strlen(tmp));
     }
 
     /* Normalize components into out. */
@@ -345,16 +356,25 @@ static bool vfs_resolve(const char *path, char *out, uint32_t outsz)
             o = last;
             *o = '\0';
         } else {
-            if ((uint32_t)(o - out) + len + 1U >= outsz) break; /* overflow guard */
+            if ((uint32_t)(o - out) + len + 1U >= outsz) return -VFS_ENAMETOOLONG;
             *o++ = '/';
             for (uint32_t i = 0; i < len; i++) *o++ = start[i];
             *o = '\0';
         }
     }
     if (out[0] == '\0') { out[0] = '/'; out[1] = '\0'; }
-    return true;
-}
 
+    /* The path had a trailing separator, or what is left once its trailing
+       separators are gone is "." or ends in "/.". */
+    if (as_dir) {
+        size_t n = strlen(src);
+        while (n > 0 && src[n - 1] == '/') n--;
+        *as_dir = n != strlen(src) ||                       /* trailing separators */
+                  (n == 1 && src[0] == '.') ||             /* "." */
+                  (n >= 2 && src[n - 1] == '.' && src[n - 2] == '/');   /* "/." */
+    }
+    return 0;
+}
 /* ---- refcounting ------------------------------------------------------------ */
 
 vfs_node_t *vfs_node_get(vfs_node_t *n)
@@ -398,10 +418,14 @@ void vfs_node_put(vfs_node_t *n)
 vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino)
 {
     if (!sb || !sb->ops || !sb->ops->alloc_node) return NULL;
+    /* A dead node is skipped wherever the cache is searched by number: it is
+       a deleted inode that some descriptor still holds, and its number may
+       already belong to a new file, which needs a node of its own.  It stays
+       in its chain until that last reference goes, and is evicted then. */
     spinlock_acquire(&cache_lock);
     for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
          n = n->hnext_cache) {
-        if (n->ino == ino) {
+        if (n->ino == ino && !n->dead) {
             /* Take the reference while holding the cache lock so the node
                cannot be evicted between find and pin. */
             spinlock_acquire(&refs_lock);
@@ -419,7 +443,7 @@ vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino)
     /* Another CPU may have inserted the same inode meanwhile. */
     for (vfs_node_t *c = sb->node_cache[ino % VFS_NODE_BUCKETS]; c;
          c = c->hnext_cache) {
-        if (c->ino == ino) {
+        if (c->ino == ino && !c->dead) {
             spinlock_acquire(&refs_lock);
             c->ref++;
             spinlock_release(&refs_lock);
@@ -439,9 +463,10 @@ void vfs_node_forget(vfs_sb_t *sb, uint32_t ino)
 {
     if (!sb) return;
     spinlock_acquire(&cache_lock);
+    /* Only the live node: one that is already dead may share the number. */
     for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
          n = n->hnext_cache) {
-        if (n->ino == ino) {
+        if (n->ino == ino && !n->dead) {
             if (n->ref > 0) {
                 /* Still held by an open descriptor: retire it at the final
                    put so the holder's node never disappears underneath it. */
@@ -493,84 +518,198 @@ vfs_file_t *vfs_file_alloc(const vfs_file_ops_t *fops, void *priv)
     return f;
 }
 
+/* ---- the name cache ---------------------------------------------------------
+   A name that has been resolved is remembered: (directory, name) maps to
+   the node it names, or to the fact that it names nothing.  This is the
+   small version of Linux's dcache.  What it buys is what dcache buys -- a
+   path is not searched for in its directory again -- and what makes a miss
+   cheap is the negative entry: before, looking up a name that did not exist
+   scanned the whole directory, every time.
+
+   Entries are keyed by the parent NODE rather than arranged as a tree, so
+   when a directory is renamed nothing below it has to be found and fixed:
+   its entries are as true as they were.  Each entry holds a reference on
+   its parent and, when positive, on its node.  Dropping an entry only
+   forgets a name; the next lookup resolves it again.  Entries are capped
+   per superblock, and the least recently used are the ones dropped.
+
+   A negative entry is true only while nothing creates the name behind the
+   cache's back, and a positive one only while nothing removes it, so every
+   operation that changes a name updates the cache here, in the core, once
+   it has succeeded.  Nothing else calls those operations.  Two things keep
+   a missed update from becoming a dangling pointer: the search check on a
+   directory is made before its entries are consulted, and an entry found
+   holding a dead node is dropped, not returned.
+
+   All of it runs under the VFS mutex, as the walk does. */
+
+struct vfs_dent {
+    vfs_node_t      *parent;   /* the directory the name is in; one reference */
+    vfs_node_t      *node;     /* what it names, NULL for a negative entry */
+    uint16_t         name_len;
+    char             name[256];
+    struct vfs_dent *hnext;    /* hash chain */
+    struct vfs_dent *lru_prev, *lru_next;
+};
+typedef struct vfs_dent vfs_dent_t;
+
+static uint32_t dent_hash(vfs_node_t *parent, const char *name, uint8_t len)
+{
+    uint32_t h = 2166136261u ^ parent->ino;             /* FNV-1a */
+    for (uint8_t i = 0; i < len; i++) {
+        h ^= (uint8_t)name[i];
+        h *= 16777619u;
+    }
+    return h % VFS_DENT_BUCKETS;
+}
+
+static void dent_lru_unlink(vfs_sb_t *sb, vfs_dent_t *d)
+{
+    if (d->lru_prev) d->lru_prev->lru_next = d->lru_next;
+    else             sb->dent_lru_head = d->lru_next;
+    if (d->lru_next) d->lru_next->lru_prev = d->lru_prev;
+    else             sb->dent_lru_tail = d->lru_prev;
+}
+
+static void dent_lru_push(vfs_sb_t *sb, vfs_dent_t *d)
+{
+    d->lru_prev = NULL;
+    d->lru_next = sb->dent_lru_head;
+    if (sb->dent_lru_head) sb->dent_lru_head->lru_prev = d;
+    sb->dent_lru_head = d;
+    if (!sb->dent_lru_tail) sb->dent_lru_tail = d;
+}
+
+/* The entry for `name` in `parent`, or NULL.  One that is found becomes the
+   most recently used. */
+static vfs_dent_t *dent_find(vfs_node_t *parent, const char *name, uint8_t len)
+{
+    vfs_sb_t *sb = parent->sb;
+    for (vfs_dent_t *d = sb->dent_cache[dent_hash(parent, name, len)]; d;
+         d = d->hnext) {
+        if (d->parent == parent && d->name_len == len &&
+            memcmp(d->name, name, len) == 0) {
+            dent_lru_unlink(sb, d);
+            dent_lru_push(sb, d);
+            return d;
+        }
+    }
+    return NULL;
+}
+
+/* Forget an entry: out of both lists, its references dropped. */
+static void dent_unlink(vfs_dent_t *d)
+{
+    vfs_sb_t *sb = d->parent->sb;
+    vfs_dent_t **pp =
+        &sb->dent_cache[dent_hash(d->parent, d->name, (uint8_t)d->name_len)];
+    while (*pp && *pp != d) pp = &(*pp)->hnext;
+    if (*pp) *pp = d->hnext;
+    dent_lru_unlink(sb, d);
+    sb->dent_count--;
+    vfs_node_put(d->node);
+    vfs_node_put(d->parent);
+    kfree(d);
+}
+
+/* Remember that `name` in `parent` is `node`, or names nothing when `node`
+   is NULL.  Takes its own references; the caller's are untouched.  Whatever
+   was remembered for the name before is out of date and goes first.  A
+   memory short only leaves the name uncached. */
+static void dent_add(vfs_node_t *parent, const char *name, uint8_t len,
+                     vfs_node_t *node)
+{
+    vfs_sb_t *sb = parent->sb;
+    vfs_dent_t *old = dent_find(parent, name, len);
+    if (old) dent_unlink(old);
+
+    vfs_dent_t *d = kmalloc(sizeof(*d));
+    if (!d) return;
+    d->parent   = vfs_node_get(parent);
+    d->node     = node ? vfs_node_get(node) : NULL;
+    d->name_len = len;
+    memcpy(d->name, name, len);
+    d->hnext = sb->dent_cache[dent_hash(parent, name, len)];
+    sb->dent_cache[dent_hash(parent, name, len)] = d;
+    dent_lru_push(sb, d);
+    sb->dent_count++;
+
+    while (sb->dent_count > VFS_DENT_MAX) dent_unlink(sb->dent_lru_tail);
+}
+
+/* The node an entry resolved to is gone: remember the name as a miss. */
+static void dent_make_negative(vfs_dent_t *d)
+{
+    vfs_node_put(d->node);
+    d->node = NULL;
+}
+
+/* Nothing is remembered for `name` in `parent` any more. */
+static void dent_forget(vfs_node_t *parent, const char *name, uint8_t len)
+{
+    vfs_dent_t *d = dent_find(parent, name, len);
+    if (d) dent_unlink(d);
+}
+
+/* `name` has been removed from `parent`: a positive entry becomes a miss,
+   and no entry needs adding. */
+static void dent_flip_negative(vfs_node_t *parent, const char *name, uint8_t len)
+{
+    vfs_dent_t *d = dent_find(parent, name, len);
+    if (d && d->node) dent_make_negative(d);
+}
+
+/* Every name cached under `dir`.  A directory that is going away must have
+   this called while it is still a node: its entries hold references on it. */
+static void dent_forget_children(vfs_node_t *dir)
+{
+    vfs_sb_t *sb = dir->sb;
+    for (uint32_t i = 0; i < VFS_DENT_BUCKETS; i++) {
+        vfs_dent_t *d = sb->dent_cache[i];
+        while (d) {
+            vfs_dent_t *next = d->hnext;
+            if (d->parent == dir) dent_unlink(d);
+            d = next;
+        }
+    }
+}
+
+/* Drop the whole cache, for an unmount: before the nodes go, since entries
+   hold references on them. */
+static void dent_flush(vfs_sb_t *sb)
+{
+    for (uint32_t i = 0; i < VFS_DENT_BUCKETS; i++) {
+        while (sb->dent_cache[i]) dent_unlink(sb->dent_cache[i]);
+    }
+}
+
 /* ---- the walk -----------------------------------------------------------------
-   Single-pass resolution of a normalized absolute path.  Each directory whose
-   contents are searched must grant the caller search (x) permission, which
-   folds the old may_traverse() re-walk into the same pass.  With want_parent,
-   the walk stops one component short and hands back the containing directory
-   plus the final name, so create/unlink/rename never resolve a path twice.
+   Resolving a path is two steps around one position.  vfs_walk_start walks
+   down to the directory the path's final name lives in and stops there; the
+   walk then holds that directory, the final name, and the caller's
+   credentials; vfs_walk_name resolves the name in it.  An operation that
+   creates a name therefore resolves its path once: the lookup that found the
+   name missing was made in the very directory it will be created in.  It
+   used to walk the whole path a second time to find that directory again.
+
+   Each directory whose contents are consulted must grant the caller search
+   (x) permission, whatever the target's own mode says, and that check is
+   made before the directory's cached names are looked at -- a remembered
+   name never answers for a caller who may not search the directory.
 
    Must be called with vfs_lock held. */
-static int vfs_walk(const char *abs, const cred_t *cred, bool want_parent,
-                    vfs_node_t **out, vfs_node_t **parent_out,
-                    char *lastname, size_t lastsz)
+
+/* Where a path's resolution stands. */
+typedef struct {
+    vfs_node_t   *dir;     /* the directory of the final name; one reference */
+    char          name[256]; /* the final name, empty when the path is the root */
+    bool          as_dir;  /* the path ended in a separator or "/." */
+    const cred_t *cred;    /* who is resolving; NULL is kernel context */
+} vfs_walk_t;
+
+static inline bool node_is_dir(vfs_node_t *n)
 {
-    if (!s_root) return -VFS_ENOENT;
-
-    vfs_node_t *cur = vfs_node_get(s_root);
-    const char *p = abs;
-    while (*p == '/') p++;
-
-    /* The root itself. */
-    if (!*p) {
-        if (want_parent) {
-            vfs_node_put(cur);
-            if (parent_out) *parent_out = NULL;    /* "/" has no parent */
-            if (lastname) lastname[0] = '\0';
-            return -VFS_EINVAL;                    /* nothing to create/unlink */
-        }
-        *out = cur;
-        return 0;
-    }
-
-    while (*p) {
-        const char *start = p;
-        while (*p && *p != '/') p++;
-        uint8_t len = (uint8_t)(p - start);
-        while (*p == '/') p++;                     /* collapse trailing runs */
-        bool is_final = (*p == '\0');
-
-        if (is_final && want_parent) {
-            if ((cur->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
-                vfs_node_put(cur);
-                return -VFS_ENOTDIR;
-            }
-            if (lastname) {
-                if (len >= lastsz) {
-                    vfs_node_put(cur);
-                    return -VFS_ENAMETOOLONG;
-                }
-                for (uint8_t i = 0; i < len; i++) lastname[i] = start[i];
-                lastname[len] = '\0';
-            }
-            if (parent_out) *parent_out = cur;     /* reference transfers */
-            return 0;
-        }
-
-        if ((cur->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
-            vfs_node_put(cur);
-            return -VFS_ENOTDIR;
-        }
-        /* POSIX path resolution: searching a name inside a directory requires
-           search (x) permission on that directory, whatever the target's own
-           mode says. */
-        if (cred && !cred_check(cred, cur->uid, cur->gid, cur->mode, 1u /* X */)) {
-            vfs_node_put(cur);
-            return -VFS_EACCES;
-        }
-
-        vfs_node_t *next = NULL;
-        int r = cur->ops->lookup(cur, start, len, &next);
-        vfs_node_put(cur);
-        if (r) return r;
-        cur = next;
-
-        if (is_final) {
-            *out = cur;
-            return 0;
-        }
-    }
-    return -VFS_ENOENT;   /* unreachable for normalized input */
+    return (n->mode & VFS_S_IFMT) == VFS_S_IFDIR;
 }
 
 /* Does `n` permit `access` to `cred`?  NULL cred (kernel) is unrestricted. */
@@ -580,6 +719,158 @@ static bool node_permits(vfs_node_t *n, const cred_t *cred, uint8_t access)
     return cred_check(cred, n->uid, n->gid, n->mode, access);
 }
 
+/* Resolve `name` (length `len`, at most 255) inside directory `dir`.
+   Success hands back the node with a reference for the caller. */
+static int walk_component(vfs_node_t *dir, const char *name, uint8_t len,
+                          const cred_t *cred, vfs_node_t **out)
+{
+    if (!node_is_dir(dir)) return -VFS_ENOTDIR;
+    if (cred && !cred_check(cred, dir->uid, dir->gid, dir->mode, 1u /* X */)) {
+        return -VFS_EACCES;
+    }
+
+    vfs_dent_t *d = dent_find(dir, name, len);
+    if (d) {
+        if (d->node == NULL) {                        /* a remembered miss */
+            dir->sb->stat_dent_hits++;
+            return -VFS_ENOENT;
+        }
+        if (!d->node->dead) {
+            *out = vfs_node_get(d->node);
+            dir->sb->stat_dent_hits++;
+            return 0;
+        }
+        /* An update was missed somewhere.  Forget the entry and ask the
+           filesystem rather than hand out a node that was deleted. */
+        dent_unlink(d);
+    }
+
+    vfs_node_t *next = NULL;
+    dir->sb->stat_lookups++;
+    int r = dir->ops->lookup(dir, name, len, &next);
+    if (r == 0) {
+        dent_add(dir, name, len, next);
+        *out = next;
+    } else if (r == -VFS_ENOENT) {
+        dent_add(dir, name, len, NULL);               /* remember the miss */
+    }
+    return r;
+}
+
+/* Walk `path` down to the directory of its final name.  On success the walk
+   holds that directory; release it with vfs_walk_end. */
+static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
+{
+    char abuf[VFS_PATH_MAX];
+    bool as_dir = false;
+    int r = vfs_resolve(path, abuf, sizeof(abuf), &as_dir);
+    if (r) return r;
+    if (!s_root) return -VFS_ENOENT;
+
+    w->cred = cred;
+    w->as_dir = as_dir;
+    w->name[0] = '\0';
+
+    vfs_node_t *cur = vfs_node_get(s_root);
+    const char *p = abuf;
+    while (*p == '/') p++;
+    if (!*p) {                                        /* the root itself */
+        w->dir = cur;
+        return 0;
+    }
+
+    for (;;) {
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        uint32_t len = (uint32_t)(p - start);
+        while (*p == '/') p++;                        /* collapse runs */
+
+        if (*p == '\0') {
+            /* The final component is looked up in what the walk reached,
+               which has to be a directory. */
+            if (!node_is_dir(cur)) {
+                vfs_node_put(cur);
+                return -VFS_ENOTDIR;
+            }
+            if (len >= sizeof(w->name)) {
+                vfs_node_put(cur);
+                return -VFS_ENAMETOOLONG;
+            }
+            memcpy(w->name, start, len);
+            w->name[len] = '\0';
+            w->dir = cur;                             /* reference transfers */
+            return 0;
+        }
+
+        if (len > 255u) {                             /* not a name anyone can have */
+            vfs_node_put(cur);
+            return -VFS_ENAMETOOLONG;
+        }
+        vfs_node_t *next = NULL;
+        r = walk_component(cur, start, (uint8_t)len, cred, &next);
+        vfs_node_put(cur);
+        if (r) return r;
+        cur = next;
+    }
+}
+
+/* Resolve the final name of a walk.  The root names itself.  Success hands
+   back the node with a reference for the caller.  A path that ended in a
+   separator or in "/." has to name a directory: "file/" and "file/." are
+   ENOTDIR, not other spellings of "file", as they used to be. */
+static int vfs_walk_name(vfs_walk_t *w, vfs_node_t **out)
+{
+    if (w->name[0] == '\0') {
+        *out = vfs_node_get(w->dir);
+        return 0;
+    }
+    int r = walk_component(w->dir, w->name, (uint8_t)strlen(w->name),
+                           w->cred, out);
+    if (r == 0 && w->as_dir && !node_is_dir(*out)) {
+        vfs_node_put(*out);
+        *out = NULL;
+        return -VFS_ENOTDIR;
+    }
+    return r;
+}
+
+static void vfs_walk_end(vfs_walk_t *w)
+{
+    vfs_node_put(w->dir);
+    w->dir = NULL;
+}
+
+/* Resolve a path all the way to its node: the two steps above. */
+static int vfs_resolve_node(const char *path, const cred_t *cred,
+                            vfs_node_t **out)
+{
+    vfs_walk_t w;
+    int r = vfs_walk_start(&w, path, cred);
+    if (r) return r;
+    r = vfs_walk_name(&w, out);
+    vfs_walk_end(&w);
+    return r;
+}
+
+/* Walk to where a name is to be created, removed or renamed, and check that
+   `cred` may write and search that directory: the beginning of every change
+   to the namespace.  The root is refused, since nothing can be created in,
+   removed from, or renamed at "/". */
+static int vfs_walk_for_change(vfs_walk_t *w, const char *path,
+                               const cred_t *cred)
+{
+    int r = vfs_walk_start(w, path, cred);
+    if (r) return r;
+    if (w->name[0] == '\0') {
+        vfs_walk_end(w);
+        return -VFS_EINVAL;
+    }
+    if (!node_permits(w->dir, cred, 2u /* W */ | 1u /* X */)) {
+        vfs_walk_end(w);
+        return -VFS_EACCES;
+    }
+    return 0;
+}
 /* ---- inode-backed file ops -------------------------------------------------- */
 
 static int64_t node_file_read(vfs_file_t *f, void *buf, uint32_t size)
@@ -636,41 +927,44 @@ static const vfs_file_ops_t node_file_ops = {
 
 /* ---- open -------------------------------------------------------------------- */
 
+/* Create a regular file as the final name of a walk, and tell the name
+   cache.  Success hands back the node with a reference for the caller. */
+static int create_at(vfs_walk_t *w, uint32_t uid, uint32_t gid,
+                     vfs_node_t **node)
+{
+    uint8_t len = (uint8_t)strlen(w->name);
+    int r = w->dir->ops->create(w->dir, w->name, len, uid, gid, node);
+    if (r == 0) dent_add(w->dir, w->name, len, *node);
+    return r;
+}
+
 int vfs_open_file(const char *path, int flags, const cred_t *cred,
                   vfs_file_t **out)
 {
     if (!path || !out) return -VFS_EINVAL;
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
 
     VFS_LOCK();
-    vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    vfs_walk_t w;
+    int r = vfs_walk_start(&w, path, cred);
+    if (r) return r;
 
+    vfs_node_t *node = NULL;
+    r = vfs_walk_name(&w, &node);
     if (r == -VFS_ENOENT && (flags & VFS_O_CREAT)) {
-        /* Create through the same single walk: resolve the parent directory,
-           require write+search on it, then let the filesystem make the name. */
-        vfs_node_t *parent = NULL;
-        char name[256];
-        r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
-        if (r == 0) {
-            if (!parent) {
-                r = -VFS_EINVAL;            /* creating "/" is meaningless */
-            } else if (!node_permits(parent, cred, 2u /* W */ | 1u /* X */)) {
-                vfs_node_put(parent);
-                r = -VFS_EACCES;
-            } else {
-                uint32_t uid = cred ? cred->euid : 0;
-                uint32_t gid = cred ? cred->egid : 0;
-                r = parent->ops->create(parent, name, (uint8_t)strlen(name),
-                                        uid, gid, &node);
-                vfs_node_put(parent);
-            }
+        /* Created through the same resolution: the lookup that just failed
+           was made in the directory the name belongs in, so the path is not
+           walked a second time to find it. */
+        if (w.as_dir) {
+            r = -VFS_EISDIR;                 /* "name/" is not a file to create */
+        } else if (!node_permits(w.dir, cred, 2u /* W */ | 1u /* X */)) {
+            r = -VFS_EACCES;
+        } else {
+            r = create_at(&w, cred ? cred->euid : 0, cred ? cred->egid : 0,
+                          &node);
         }
-        if (r) return r;
-    } else if (r) {
-        return r;
     }
+    vfs_walk_end(&w);
+    if (r) return r;
 
     /* Access check on the final node per the requested mode. */
     uint32_t rw = (uint32_t)flags & 3u;
@@ -740,139 +1034,150 @@ int vfs_file_chmod(vfs_file_t *f, uint16_t mode)
     return f->node->ops->chmod(f->node, mode);
 }
 
-/* ---- path operations ---------------------------------------------------------- */
+/* ---- path operations ----------------------------------------------------------
+   Every change to a name passes through here, and each one tells the name
+   cache what it did once it has succeeded. */
 
 int vfs_lookup(const char *path, const cred_t *cred, vfs_node_t **out)
 {
     if (!path || !out) return -VFS_EINVAL;
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
-    return vfs_walk(abuf, cred, false, out, NULL, NULL, 0);
+    return vfs_resolve_node(path, cred, out);
 }
 
 int vfs_create(const char *path, const cred_t *cred)
 {
-    uint32_t uid = cred ? cred->euid : 0;
-    uint32_t gid = cred ? cred->egid : 0;
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
-    vfs_node_t *parent = NULL;
-    char name[256];
-    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    vfs_walk_t w;
+    int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
-    if (!parent) return -VFS_EINVAL;
-    if (!node_permits(parent, cred, 2u | 1u)) {
-        vfs_node_put(parent);
-        return -VFS_EACCES;
+    if (w.as_dir) {                         /* "name/" is not a file to create */
+        vfs_walk_end(&w);
+        return -VFS_EISDIR;
     }
     vfs_node_t *node = NULL;
-    r = parent->ops->create(parent, name, (uint8_t)strlen(name), uid, gid, &node);
+    r = create_at(&w, cred ? cred->euid : 0, cred ? cred->egid : 0, &node);
     if (r == 0) vfs_node_put(node);
-    vfs_node_put(parent);
+    vfs_walk_end(&w);
     return r;
 }
 
 int vfs_mkdir(const char *path, const cred_t *cred)
 {
-    uint32_t uid = cred ? cred->euid : 0;
-    uint32_t gid = cred ? cred->egid : 0;
-
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
-    vfs_node_t *parent = NULL;
-    char name[256];
-    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    vfs_walk_t w;
+    int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
-    if (!parent) return -VFS_EINVAL;
-    if (!node_permits(parent, cred, 2u | 1u)) {
-        vfs_node_put(parent);
-        return -VFS_EACCES;
-    }
-    r = parent->ops->mkdir(parent, name, (uint8_t)strlen(name), uid, gid);
-    vfs_node_put(parent);
+    uint8_t len = (uint8_t)strlen(w.name);
+    r = w.dir->ops->mkdir(w.dir, w.name, len, cred ? cred->euid : 0,
+                          cred ? cred->egid : 0);
+    if (r == 0) dent_forget(w.dir, w.name, len);   /* a remembered miss is out of date */
+    vfs_walk_end(&w);
     return r;
 }
 
 int vfs_unlink(const char *path, const cred_t *cred)
 {
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
-    vfs_node_t *parent = NULL;
-    char name[256];
-    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    vfs_walk_t w;
+    int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
-    if (!parent) return -VFS_EINVAL;
-    if (!node_permits(parent, cred, 2u | 1u)) {
-        vfs_node_put(parent);
-        return -VFS_EACCES;
+
+    /* "name/" and "name/." name a directory, which unlink never removes. */
+    if (w.as_dir) {
+        vfs_node_t *target = NULL;
+        r = vfs_walk_name(&w, &target);     /* ENOTDIR for a file, ENOENT for nothing */
+        if (r == 0) vfs_node_put(target);   /* a directory: the filesystem refuses it */
+        if (r) {
+            vfs_walk_end(&w);
+            return r;
+        }
     }
-    r = parent->ops->unlink(parent, name, (uint8_t)strlen(name));
-    vfs_node_put(parent);
+
+    uint8_t len = (uint8_t)strlen(w.name);
+    r = w.dir->ops->unlink(w.dir, w.name, len);
+    if (r == 0) dent_flip_negative(w.dir, w.name, len);
+    vfs_walk_end(&w);
     return r;
 }
 
 int vfs_rmdir(const char *path, const cred_t *cred)
 {
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
-    vfs_node_t *parent = NULL;
-    char name[256];
-    int r = vfs_walk(abuf, cred, true, NULL, &parent, name, sizeof(name));
+    vfs_walk_t w;
+    int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
-    if (!parent) return -VFS_EINVAL;
-    if (!node_permits(parent, cred, 2u | 1u)) {
-        vfs_node_put(parent);
-        return -VFS_EACCES;
+
+    /* The directory is resolved before it goes, so that the names cached
+       under it can be released afterwards: they hold a reference on it.
+       Nothing is cached under a directory that is empty enough to remove
+       except misses, but they would keep its node alive for nothing. */
+    vfs_node_t *victim = NULL;
+    (void)vfs_walk_name(&w, &victim);       /* a missing one: the filesystem says so */
+
+    uint8_t len = (uint8_t)strlen(w.name);
+    r = w.dir->ops->rmdir(w.dir, w.name, len);
+    if (r == 0) {
+        if (victim) dent_forget_children(victim);
+        dent_flip_negative(w.dir, w.name, len);
     }
-    r = parent->ops->rmdir(parent, name, (uint8_t)strlen(name));
-    vfs_node_put(parent);
+    vfs_node_put(victim);
+    vfs_walk_end(&w);
     return r;
 }
 
 int vfs_rename(const char *oldpath, const char *newpath, const cred_t *cred)
 {
-    char oabuf[VFS_PATH_MAX], nabuf[VFS_PATH_MAX];
-    vfs_resolve(oldpath, oabuf, sizeof(oabuf));
-    vfs_resolve(newpath, nabuf, sizeof(nabuf));
     VFS_LOCK();
 
     /* A rename removes a name from one directory and adds one to another, so
        both containing directories must be writable by the caller. */
-    vfs_node_t *oparent = NULL, *nparent = NULL;
-    char oname[256], nname[256];
-    int r = vfs_walk(oabuf, cred, true, NULL, &oparent, oname, sizeof(oname));
+    vfs_walk_t ow, nw;
+    int r = vfs_walk_for_change(&ow, oldpath, cred);
     if (r) return r;
-    if (!oparent) { vfs_node_put(oparent); return -VFS_EINVAL; }
-    r = vfs_walk(nabuf, cred, true, NULL, &nparent, nname, sizeof(nname));
-    if (r) { vfs_node_put(oparent); return r; }
-    if (!nparent) { vfs_node_put(oparent); vfs_node_put(nparent); return -VFS_EINVAL; }
-
-    if (!node_permits(oparent, cred, 2u | 1u) ||
-        !node_permits(nparent, cred, 2u | 1u)) {
-        vfs_node_put(oparent);
-        vfs_node_put(nparent);
-        return -VFS_EACCES;
+    r = vfs_walk_for_change(&nw, newpath, cred);
+    if (r) {
+        vfs_walk_end(&ow);
+        return r;
     }
 
-    r = oparent->ops->rename(oparent, oname, (uint8_t)strlen(oname),
-                             nparent, nname, (uint8_t)strlen(nname));
-    vfs_node_put(oparent);
-    vfs_node_put(nparent);
+    /* A trailing separator says the name is a directory's: the source's,
+       when the old path has one, and, when the new path has one, a
+       directory is the only thing that may be moved onto it. */
+    if (ow.as_dir || nw.as_dir) {
+        vfs_node_t *src = NULL;
+        r = vfs_walk_name(&ow, &src);       /* ENOTDIR for a file, ENOENT for nothing */
+        if (r == 0) {
+            bool is_dir = node_is_dir(src);
+            vfs_node_put(src);
+            if (!is_dir) r = -VFS_ENOTDIR;
+        }
+        if (r) {
+            vfs_walk_end(&ow);
+            vfs_walk_end(&nw);
+            return r;
+        }
+    }
+
+    uint8_t olen = (uint8_t)strlen(ow.name), nlen = (uint8_t)strlen(nw.name);
+    r = ow.dir->ops->rename(ow.dir, ow.name, olen, nw.dir, nw.name, nlen);
+    if (r == 0) {
+        /* The old name is gone and the new one means something else now.
+           Neither is remembered, which needs no care over a rename onto
+           itself: the next lookup resolves the name again. */
+        dent_forget(ow.dir, ow.name, olen);
+        dent_forget(nw.dir, nw.name, nlen);
+    }
+    vfs_walk_end(&ow);
+    vfs_walk_end(&nw);
     return r;
 }
 
 int vfs_chown(const char *path, uint32_t uid, uint32_t gid, const cred_t *cred)
 {
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
     vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    int r = vfs_resolve_node(path, cred, &node);
     if (r) return r;
     r = node->ops->chown(node, uid, gid);
     vfs_node_put(node);
@@ -881,11 +1186,9 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid, const cred_t *cred)
 
 int vfs_chmod(const char *path, uint16_t mode, const cred_t *cred)
 {
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
     vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    int r = vfs_resolve_node(path, cred, &node);
     if (r) return r;
     r = node->ops->chmod(node, mode);
     vfs_node_put(node);
@@ -895,11 +1198,9 @@ int vfs_chmod(const char *path, uint16_t mode, const cred_t *cred)
 int vfs_stat(const char *path, vfs_stat_t *out, const cred_t *cred)
 {
     if (!out) return -VFS_EINVAL;
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
     vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    int r = vfs_resolve_node(path, cred, &node);
     if (r) return r;
     r = node->ops->stat(node, out);
     vfs_node_put(node);
@@ -917,11 +1218,9 @@ uint32_t vfs_listdir(const char *path, const cred_t *cred,
                      char *buf, uint32_t bufsz, uint32_t flags)
 {
     if (!buf || bufsz == 0) return 0;
-    char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
     VFS_LOCK();
     vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    int r = vfs_resolve_node(path, cred, &node);
     if (r) return 0;
     if ((node->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
         vfs_node_put(node);
@@ -936,18 +1235,17 @@ uint32_t vfs_listdir(const char *path, const cred_t *cred,
     vfs_node_put(node);
     return n;
 }
-
 /* ---- working directory -------------------------------------------------------- */
 
 int vfs_chdir(const char *path, const cred_t *cred)
 {
     if (!path) return -VFS_EINVAL;
     char abuf[VFS_PATH_MAX];
-    vfs_resolve(path, abuf, sizeof(abuf));
+    bool as_dir = false;
 
     VFS_LOCK();
     vfs_node_t *node = NULL;
-    int r = vfs_walk(abuf, cred, false, &node, NULL, NULL, 0);
+    int r = vfs_resolve_node(path, cred, &node);
     if (r) return r;
     /* Entering a directory requires it to be one, and to grant search —
        otherwise cwd-relative paths would sidestep the traversal checks the
@@ -962,11 +1260,26 @@ int vfs_chdir(const char *path, const cred_t *cred)
     }
     vfs_node_put(node);
 
+    /* The cwd is kept as a path, so the resolved one has to fit it. */
+    r = vfs_resolve(path, abuf, sizeof(abuf), &as_dir);
+    if (r == 0 && strlen(abuf) >= sizeof(s_kernel_cwd)) r = -VFS_ENAMETOOLONG;
+    if (r) return r;
+
     struct process *proc = sched_current_process();
     char *cwd = proc ? proc->cwd : s_kernel_cwd;
-    strncpy(cwd, abuf, 255);
-    cwd[255] = '\0';
+    strncpy(cwd, abuf, sizeof(s_kernel_cwd) - 1);
+    cwd[sizeof(s_kernel_cwd) - 1] = '\0';
     return 0;
+}
+
+void vfs_dcache_stats(uint32_t *entries, uint64_t *lookups, uint64_t *hits,
+                      uint32_t *nodes)
+{
+    vfs_sb_t *sb = s_root ? s_root->sb : NULL;
+    if (entries) *entries = sb ? sb->dent_count : 0;
+    if (lookups) *lookups = sb ? sb->stat_lookups : 0;
+    if (hits)    *hits    = sb ? sb->stat_dent_hits : 0;
+    if (nodes)   *nodes   = sb ? sb->node_count : 0;
 }
 
 int vfs_getcwd(char *buf, uint32_t size)
@@ -1003,5 +1316,14 @@ void vfs_report_boot_io(void)
         serial_write(" sectors read, ");
         serial_write_dec(s_blkdevs[i].stat_writes);
         serial_write(" written\n");
+    }
+    /* The same yardstick for names: how many had to be searched for in
+       their directory, and how many were already known. */
+    if (s_root && s_root->sb) {
+        serial_write("kernel: boot names: ");
+        serial_write_dec(s_root->sb->stat_lookups);
+        serial_write(" looked up, ");
+        serial_write_dec(s_root->sb->stat_dent_hits);
+        serial_write(" remembered\n");
     }
 }

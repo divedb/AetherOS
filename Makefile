@@ -89,6 +89,7 @@ KERNEL_C_SRCS := \
 	kernel/test/test_userspace.c \
 	kernel/test/test_proc.c \
 	kernel/test/test_cache.c \
+	kernel/test/test_dcache.c \
 	kernel/test/test_vfs.c \
 	kernel/test/test_vfsperm.c \
 	kernel/test/test_pipe.c \

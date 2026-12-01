@@ -10,7 +10,7 @@
 /// \file kernel/fs/vfs.h
 ///
 /// \brief Virtual filesystem core: refcounted inodes, open file descriptions,
-/// and single-pass credential-checked path resolution.
+/// and single-pass credential-checked path resolution over a name cache.
 ///
 /// The design separates three concerns that used to be tangled together in a
 /// single path-string API over ext2:
@@ -27,10 +27,16 @@
 /// Errors are negative `VFS_E*` throughout. NULL credentials mean kernel
 /// context, which is unrestricted (boot, ktests, the login loader).
 ///
+/// Resolved names are remembered per superblock -- (directory, name) maps to
+/// its node, or to a miss -- and every operation in this file that changes a
+/// name updates that memory once it has succeeded.  Nothing else may call
+/// the create, mkdir, unlink, rmdir and rename node operations on a mounted
+/// filesystem, or the memory goes stale.
+///
 /// \note Locking: node operations (walk, lookup, read, write, ...) serialize
-/// on one global mutex: every block driver polls, and ext2's metadata cache
-/// is edited in place with no locking of its own. Stream file ops (pipes,
-/// sockets, console) take no VFS
+/// on one global mutex: every block driver polls, and the name cache and
+/// ext2's metadata cache are edited in place with no locking of their own.
+/// Stream file ops (pipes, sockets, console) take no VFS
 /// lock; they manage their own synchronization and may block or yield. File
 /// and node refcounts are guarded by a spinlock so descriptors can be shared
 /// across CPUs without the mutex.
@@ -40,6 +46,16 @@
 
 /// \brief Buckets in each superblock's inode-number hash.
 #define VFS_NODE_BUCKETS 32
+
+/// \brief Buckets in each superblock's name cache: (parent, name) to node.
+#define VFS_DENT_BUCKETS 256
+
+/// \brief Name-cache entries kept per superblock; beyond it the least
+/// recently used entry is dropped.
+#define VFS_DENT_MAX 512
+
+/// \brief One entry of the name cache (see vfs_dcache_stats).
+struct vfs_dent;
 
 /// \brief Negative errno values, mirroring the ABI the syscall layer reports.
 ///
@@ -297,6 +313,12 @@ struct vfs_sb {
     vfs_node_t *root;                      ///< Root node; mount holds the ref.
     vfs_node_t *node_cache[VFS_NODE_BUCKETS]; ///< Inode-number hash chains.
     uint32_t node_count;                   ///< Cached nodes, for stats.
+    struct vfs_dent *dent_cache[VFS_DENT_BUCKETS]; ///< Name cache, by hash of (parent, name).
+    struct vfs_dent *dent_lru_head;        ///< Most recently used name-cache entry.
+    struct vfs_dent *dent_lru_tail;        ///< Least recently used; the first to go.
+    uint32_t dent_count;                   ///< Name-cache entries held.
+    uint64_t stat_lookups;                 ///< Names handed to the filesystem: cache misses.
+    uint64_t stat_dent_hits;               ///< Names answered from the name cache.
 };
 
 /// \brief A refcounted inode.
@@ -609,10 +631,23 @@ int  vfs_getcwd(char *buf, uint32_t size);
 /// \param[out] free_bytes   receives free space in bytes.
 void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes);
 
-/// \brief Log how much each block device read and wrote during boot.
+/// \brief Report how the root filesystem's caches are doing.
+///
+/// Telemetry for the cache tests, and for telling a name that was resolved
+/// again from one that was remembered.
+/// \param[out] entries  name-cache entries currently held.
+/// \param[out] lookups  lookups handed to the filesystem so far.
+/// \param[out] hits     names answered from the name cache so far.
+/// \param[out] nodes    inodes currently held in the inode cache.
+void vfs_dcache_stats(uint32_t *entries, uint64_t *lookups, uint64_t *hits,
+                      uint32_t *nodes);
+
+/// \brief Log what the boot cost the disks, and how names were resolved.
 ///
 /// The standing yardstick for the filesystem's I/O path (docs/fs.md 8.3.3):
-/// a cache in the driver shows up here as a drop in sectors read.
+/// a cache in the driver shows up here as a drop in sectors read.  The name
+/// counts are the same kind of measure for the name cache: how many names
+/// had to be looked up in their directory, how many were already known.
 void vfs_report_boot_io(void);
 
 #endif

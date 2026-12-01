@@ -2167,8 +2167,11 @@ valid across refactors.
   coherence), `test_ramblk` (bounds, counters, write journal, fault
   injection), `test_gpt` (label parsing and both GPT checksums),
   `test_ext2oracle` (every ext2 mutation re-verified on disk by an
-  independent checker, through full-disk and full-inode-table exhaustion).
-  Total 20632 assertions per boot.
+  independent checker, through full-disk and full-inode-table exhaustion),
+  `test_dcache` (the name cache and every hook that keeps it true, the
+  single resolution for `O_CREAT`, trailing separators, names too long,
+  and a new file that takes the inode number of a deleted file still open).
+  Total 21300 assertions per boot.
 - **Boot + userland tests in CI**: QEMU scripts drive a real login session
   and `/bin` programs over serial (Makefile `boot-test`,
   `userland-test`).
@@ -2687,7 +2690,7 @@ see the order note under the table.
 |---|---|---|---|
 | 0 | Prerequisites | — | **done:** mutex bug root-caused+fixed, ramblk + fault injection + write journal, ktrace failure diagnostics, ext2 oracle in ktest (crash-*cut* replay itself lands with phase-6 writeback, where cuts become meaningful) |
 | 1 | ext2 correctness hardening | 0 | **done:** feature-flag gate, rename link counts, size-high word + 32-bit owner ids, GPT CRCs, errno fidelity — oracle-verified |
-| 2 | Path resolution + dentry cache | 0 (taken after 3) | walk cursor (single-pass, single resolve for O_CREAT), positive+negative dent cache with LRU cap |
+| 2 | Path resolution + dentry cache | 0 (taken after 3) | **done:** the walk as a position with a single resolution for O_CREAT, a (parent, name) cache with negative entries and an LRU cap, and the hooks that keep it true |
 | 3 | Metadata through the page cache | 0 | **done:** metadata and pointer blocks in a per-mount page cache, one write-back per operation; boot reads 30,345 → 453 sectors |
 | 4 | Locking split | 3 | global VFS mutex → per-sb mutex + directory single-flight + documented order; torture test |
 | 5 | Block layer rebuild | 0 (parallel to 2-4) | bio/request/complete contract, IRQ drivers, flush op, capacity, SG; blocking façade for old callers |
@@ -2864,6 +2867,78 @@ Tests: repeated-path lookup issues zero `lookup` ops (counter assert like
 under the per-directory mutex. Risks: cache coherence bugs surface as
 stale names — the invalidation hooks are the review focus; keep the cache
 correct-but-small rather than clever.
+
+*Status: **implemented** (2026-12-02).*
+
+- **What it is.** A name cache per superblock: (directory, name) maps to
+  the node it names, or to a remembered miss.  Entries hold a reference
+  on the directory and, when positive, on the node; at most 512 per
+  superblock, the least recently used dropped first.  They are keyed by
+  the parent NODE, not arranged as a tree of dentries the way 10.2
+  sketches: when a directory is renamed, nothing below it has to be found
+  and fixed, and dropping an entry is no tree surgery.  No RCU and no
+  lockless walk; the VFS mutex covers all of it, which is phase 4's
+  problem to change.
+- **The walk is a position.** `vfs_walk_start` walks down to the
+  directory of the path's final name and holds it, with the name and the
+  caller's credentials; `vfs_walk_name` resolves the name in it.  So
+  `open(O_CREAT)` resolves a path once: the lookup that found the name
+  missing was made in the directory it is created in.  It used to walk the
+  path a second time — three lookups handed to the filesystem where there
+  is one.  The five operations that change a name each began with the same
+  "walk to the parent, refuse the root, require write and search"; that is
+  one helper now.
+- **The hooks.** Each operation that changes a name updates the cache
+  once it has succeeded, in the core, which is the only caller of those
+  operations: create and `open(O_CREAT)` remember the node; mkdir forgets
+  a remembered miss; unlink turns the name into a miss; rmdir does that
+  and drops every name cached under the directory, since they hold a
+  reference on it; rename forgets both names, which needs no special case
+  for a rename onto itself.  Two guards stand behind the hooks: the search
+  check on a directory is made before its entries are consulted, and an
+  entry found holding a dead node is dropped, not returned.  A run with
+  the unlink and rename hooks deliberately disabled fails the [vfs],
+  [cache] and [dcache] suites.
+- **Two resolution defects fixed**, both on this phase's test list:
+  - `file/` and `file/.` resolved to the file, and `unlink("file/")`
+    deleted it.  A trailing separator now means a directory: ENOTDIR for a
+    file in lookups, stat, unlink and rename; a directory keeps its
+    separators; creating `name/` is EISDIR.
+  - A path too long to resolve was cut to fit, and a component's length
+    wrapped at 256, so a 257-character name was searched for under its
+    first character.  Both are ENAMETOOLONG.  (The "overflow guard" meant
+    to catch the first could never fire: a cut path always fit.)
+- **A bug the hooks exposed, older than this phase.** The inode cache
+  handed out dead nodes.  Unlink a file while a descriptor holds it open
+  and its node stays in the cache, dead, until the last close.  The next
+  file created takes the same inode number, and `vfs_node_iget` returned
+  the old node for it: the new file was the old one, with its size and its
+  cached pages — one byte written to it read back as four, `bAAA`.  The
+  cache is now searched by number for live nodes only.  Nothing about
+  names was involved; what surfaced it was the mutation run above.
+- **Measured.** A boot hands the filesystem 569 names to look up in their
+  directory and answers 602 from memory (printed at the end of every boot).
+  The misses are mostly names seen once — the suites create hundreds of
+  distinct files — and the hits repeated paths.  This phase removes no
+  device I/O, since after phase 3 a lookup no longer reached the device;
+  what it removes is the directory scan, which was CPU.  Boot I/O reads
+  453 → 465 sectors and writes 4,324 → 4,832 only because the new suite
+  creates and deletes files of its own.
+- **Tests.** Boot count 20632 → 21300.  `test_dcache` covers names
+  answered from memory with zero filesystem lookups, remembered misses,
+  every hook, the search check before the cache, the single resolution,
+  the cap and eviction, trailing separators, names too long, and the
+  still-open deleted file.  The hooks are judged by the reference an entry
+  holds — whether the dead node left the inode cache — because the walk
+  refuses a dead node whether or not a hook ran.
+- **Not in this phase.**  The plan's torture test, unlink against walk
+  under the per-directory mutex, waits for phase 4: under one mutex there
+  is no race to run.  `..` is still collapsed in the string before the
+  walk, so `/file/..` resolves to the parent where POSIX would say
+  ENOTDIR.  And a descriptor left open on a deleted file is still a
+  hazard of its own: unlink frees the file's blocks at once, so a write
+  through that descriptor lands in blocks that may already belong to
+  someone else (10.3 defers the last-put work that would fix it).
 
 **Phase 3 — metadata via page cache.** Map inode-table blocks, bitmaps,
 BGD blocks, and the superblock through the directory-mapping pattern that

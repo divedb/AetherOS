@@ -28,6 +28,9 @@ void test_proc_run(void);
 void test_vfs_run(void);
 /// \brief Run the inode/page-cache coherence suite.
 void test_cache_run(void);
+/// \brief Run the name-cache suite: resolution, the (parent, name) cache,
+/// and the hooks that keep it true.
+void test_dcache_run(void);
 /// \brief Run the VFS permission suite.
 void test_vfsperm_run(void);
 /// \brief Run the pipe suite.
