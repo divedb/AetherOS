@@ -28,8 +28,9 @@
 /// context, which is unrestricted (boot, ktests, the login loader).
 ///
 /// \note Locking: node operations (walk, lookup, read, write, ...) serialize
-/// on one global mutex because ext2 shares a single scratch buffer and every
-/// block driver polls. Stream file ops (pipes, sockets, console) take no VFS
+/// on one global mutex: every block driver polls, and ext2's metadata cache
+/// is edited in place with no locking of its own. Stream file ops (pipes,
+/// sockets, console) take no VFS
 /// lock; they manage their own synchronization and may block or yield. File
 /// and node refcounts are guarded by a spinlock so descriptors can be shared
 /// across CPUs without the mutex.
@@ -607,5 +608,11 @@ int  vfs_getcwd(char *buf, uint32_t size);
 /// \param[out] total_bytes  receives total capacity in bytes.
 /// \param[out] free_bytes   receives free space in bytes.
 void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes);
+
+/// \brief Log how much each block device read and wrote during boot.
+///
+/// The standing yardstick for the filesystem's I/O path (docs/fs.md 8.3.3):
+/// a cache in the driver shows up here as a drop in sectors read.
+void vfs_report_boot_io(void);
 
 #endif

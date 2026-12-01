@@ -243,6 +243,10 @@ void kernel_main(const struct os_boot_info *boot_info)
 		serial_write("kernel: no memory for the GUI thread; desktop disabled\n");
 	}
 
+	/* The roadmap's yardstick for the I/O path: what the boot actually cost
+	   the disk, before any user session adds to it. */
+	vfs_report_boot_io();
+
 	serial_write("kernel: initialization complete\n");
 
 	/* Enable interrupts so the scheduler can run the user process,

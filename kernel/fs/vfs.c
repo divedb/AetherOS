@@ -40,6 +40,7 @@ static bool ahci_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void 
 
 static bool ahci_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const void *buf)
 {
+    self->stat_writes += count;
     ahci_blkdev_priv_t *priv = (ahci_blkdev_priv_t *)self->priv;
     const uint8_t *p = (const uint8_t *)buf;
     while (count > 0) {
@@ -69,7 +70,7 @@ static bool nvme_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void 
 
 static bool nvme_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const void *buf)
 {
-    (void)self;
+    self->stat_writes += count;
     const uint8_t *p = (const uint8_t *)buf;
     while (count > 0) {
         uint16_t batch = (count > 8) ? 8 : (uint16_t)count;
@@ -98,7 +99,7 @@ static bool usb_blkdev_read(blkdev_t *self, uint64_t lba, uint32_t count, void *
 
 static bool usb_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const void *buf)
 {
-    (void)self;
+    self->stat_writes += count;
     const uint8_t *p = (const uint8_t *)buf;
     while (count > 0) {
         uint16_t batch = (count > 8) ? 8 : (uint16_t)count;
@@ -123,9 +124,10 @@ static vfs_fs_type_t *s_fs_types;
 static blkdev_t        s_blkdevs[3];
 static ahci_blkdev_priv_t s_blkpriv;
 
-/* One global FS lock. ext2 shares a single `scratch` buffer, so all inode
-   operations must serialize — user threads can run concurrently on multiple
-   CPUs. The cleanup-attribute guard releases on every return path.
+/* One global FS lock. ext2's metadata cache is edited in place and has no
+   locking of its own, so all inode operations must serialize — user threads
+   can run concurrently on multiple CPUs. The cleanup-attribute guard
+   releases on every return path.
 
    A mutex, not a spinlock: every operation here polls a block device for
    milliseconds (reads reach AHCI, NVMe or USB), and a spinlock made every
@@ -985,5 +987,21 @@ void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes)
     } else {
         *total_bytes = 0;
         *free_bytes = 0;
+    }
+}
+
+void vfs_report_boot_io(void)
+{
+    /* Slot indices as vfs_init assigns them. */
+    static const char *const names[3] = { "ahci", "nvme", "usb" };
+    for (int i = 0; i < 3; i++) {
+        if (!s_blkdevs[i].read) continue;          /* no such device */
+        serial_write("kernel: boot I/O on ");
+        serial_write(names[i]);
+        serial_write(": ");
+        serial_write_dec(s_blkdevs[i].stat_reads);
+        serial_write(" sectors read, ");
+        serial_write_dec(s_blkdevs[i].stat_writes);
+        serial_write(" written\n");
     }
 }
