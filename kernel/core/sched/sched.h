@@ -98,6 +98,17 @@ uint64_t sched_ticks(void);
 ///         taken a timer interrupt.
 uint64_t sched_cpu_quiet_ms(uint32_t cpu);
 
+/// \brief Print per-CPU timer health, probing CPUs that went quiet.
+///
+/// Failure diagnostics for the class docs/audit-2026-08-14.md describes:
+/// one CPU stopping taking timer interrupts entirely.  Prints each CPU's
+/// quiet time, and for any CPU quiet past 200 ms (or that never ticked)
+/// fires the NMI watchdog probe (kernel/arch/x86_64/nmi_probe.c), whose
+/// report names the cause: interrupts disabled, stuck inside a handler,
+/// the timer LVT masked, the timer stopped firing, or no answer at all.
+/// Call it from the healthy CPU in a failing-test path.
+void sched_report_timer_state(void);
+
 /// \brief Timer-interrupt entry point called from apic_timer_isr (assembly).
 /// \param old_rsp  RSP after the stub saved the GP registers on the
 ///                 current stack.

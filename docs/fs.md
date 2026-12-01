@@ -2171,7 +2171,7 @@ valid across refactors.
   `test_dcache` (the name cache and every hook that keeps it true, the
   single resolution for `O_CREAT`, trailing separators, names too long,
   and a new file that takes the inode number of a deleted file still open).
-  Total 21301 assertions per boot.
+  Total 21309 assertions per boot.
 - **Boot + userland tests in CI**: QEMU scripts drive a real login session
   and `/bin` programs over serial (Makefile `boot-test`,
   `userland-test`).
@@ -2760,14 +2760,40 @@ escalate rather than work around.
   `first_data_block`, so a full group's last bit maps one block past the
   image (the exhaustion leg stops one block short and documents why).
 - Boot count 8602 → 14576 assertions; AHCI and USB legs both green.
-- **Residual follow-up (not phase 0, not the fixed bug):** soaks show ~2
-  failures per 100 boots of a different class — one CPU occasionally stops
-  taking timer interrupts entirely (`sched_cpu_quiet_ms` captured
+- **Residual follow-up (not phase 0, not the fixed bug) — classified.** Soaks
+  showed ~2 failures per 100 boots of a distinct class: one CPU occasionally
+  stopped taking timer interrupts entirely (`sched_cpu_quiet_ms` captured
   `cpu0=241ms, cpu1=0ms` at a failure), stranding whatever it was running
   (heap-stress threads, smp-distribution probes, and one full-suite hang).
-  Distinct mechanism from the fixed mutex deadlock; classify with an
-  NMI-watchdog probe ("stuck in a handler with IF clear" vs "timer
-  stopped") before phase 4 raises cross-CPU exposure.
+  The NMI-watchdog probe this note asked for now exists
+  (`kernel/arch/x86_64/nmi_probe.c`): the healthy CPU sends an NMI — which
+  lands even with IF clear — and the handler records the interrupted
+  RIP/flags and the LAPIC's in-service/request bitmaps, which the report
+  prints as a named verdict.  The three quiet-CPU diagnostic sites in the
+  [sched] and [vfs] suites fire it automatically, and a [sched] self-test
+  section proves it lands (with IF clear, with a pending timer tick in
+  IRR, and cross-CPU).
+
+  It caught the failure on its first 30-boot soak (boot 2, AHCI leg):
+  quiet_ms=5000, and the probe's verdict — **timer pending undelivered,
+  executing with interrupts disabled** — with in-service empty, the timer
+  alive and counting in the background.  Neither of the two suspected
+  classes was right: the timer never stops, and the CPU is not stuck in a
+  handler.  It was parked at the same RIP 5 seconds apart, symbolized to
+  the "Never reached" park loop of `thread_exit` — a dead thread was
+  re-dispatched after its exit yield, fell into `hlt` with IF clear, and
+  silenced its CPU for good.  (An `hlt` with IF clear never wakes, so one
+  mistake there is a dead CPU rather than a loud failure.)
+
+  What remains is the root cause of that re-dispatch, and the suspects are
+  named: `thread_exit` stores `THREAD_DEAD` without `rq_lock` — the only
+  state writer outside it; a corpse that is also still linked in the run
+  queue (a timer preempting `thread_exit` before its `cli`) is
+  double-tracked by `reap_pending[cpu]` and the dispatch path's DEAD
+  filter, and freed twice; and the park loop should `sti` before halting
+  so the failure is diagnosable in any future occurrence.  Phase 4's
+  cross-CPU exposure makes all three worse, so the fix belongs in front
+  of it.
 
 **Phase 1 — ext2 hardening.** Reject unknown `s_feature_incompat` flags
 (ext2.c:705); fix rename parent link counts (ext2.c:1391-1457); honor

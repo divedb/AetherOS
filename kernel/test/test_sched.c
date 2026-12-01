@@ -9,6 +9,7 @@
 #include "arch/x86_64/smp.h"
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
+#include "arch/x86_64/nmi_probe.h"
 #include "core/sched/sched.h"
 #include "core/sched/thread.h"
 #include "core/mutex.h"
@@ -252,13 +253,7 @@ static void test_smp_threads_run_on_all_cpus(void)
 		   the probe window: the ktrace tail's cpu fields answer whether
 		   the AP ever entered schedule() at all, and the per-CPU quiet
 		   time says whether its timer is even firing. */
-		for (uint32_t c = 0; c < cpus && c < 64u; c++) {
-			serial_write("ktest:   cpu");
-			serial_write_dec(c);
-			serial_write(" quiet_ms=");
-			serial_write_dec(sched_cpu_quiet_ms(c));
-			serial_write("\n");
-		}
+		sched_report_timer_state();
 		ktrace_dump_tail(96);
 	}
 	if (cpus > 1U) {
@@ -369,13 +364,7 @@ void test_sched_run(void)
 	KTEST_WAIT_MS(heap_stress_done >= HEAP_STRESS_THREADS, KTEST_WAIT_WW);
 	__asm__ volatile("cli" ::: "memory");
 	if (heap_stress_done != HEAP_STRESS_THREADS) {
-		for (uint32_t c = 0; c < smp_cpus_online() && c < 64u; c++) {
-			serial_write("ktest:   cpu");
-			serial_write_dec(c);
-			serial_write(" quiet_ms=");
-			serial_write_dec(sched_cpu_quiet_ms(c));
-			serial_write("\n");
-		}
+		sched_report_timer_state();
 	}
 	KTEST_ASSERT(heap_stress_done == HEAP_STRESS_THREADS);
 	KTEST_ASSERT(heap_stress_bad == 0U);
@@ -405,8 +394,7 @@ void test_sched_run(void)
 	   sched_sleep_ms refuses a dead thread and it never runs again.  A real
 	   resurrection manages ~5 cycles in this window; 1 is the price of
 	   shooting a running thread, 0 is the parked case. */
-	KTEST_ASSERT(sleeper_cycles - snap <= 1U);
-
+KTEST_ASSERT(sleeper_cycles - snap <= 1U);
 	/* --- A voluntary yield is not a timer interrupt ---
 	   Both used to arrive on vector 0x20, so g_ticks counted yields as ticks (and
 	   every yield sent the LAPIC an end-of-interrupt for something it had never
@@ -421,7 +409,65 @@ void test_sched_run(void)
 	__asm__ volatile("cli" ::: "memory");
 	/* Real interrupts in that window are on the order of tens per CPU at ~1 kHz;
 	   the bound is loose, but it fails hard (delta >= 2000) if yields are counted. */
-	KTEST_ASSERT(ticks_delta < 500U);
+KTEST_ASSERT(ticks_delta < 500U);
+	/* --- The NMI watchdog probe lands, and reports what it landed on ---
+	   The probe (nmi_probe.c) exists to classify the ~2-in-100-boots failure
+	   where one CPU stops taking timer interrupts; it is only as trustworthy
+	   as its record.  Fire it at this CPU with interrupts disabled — where the
+	   timer tick must show up pending in IRR, the exact signature it must
+	   read off a stuck CPU — then with interrupts enabled, then at every
+	   other CPU, which are the ones it will actually be diagnosing. */
+	{
+		nmi_probe_record_t rec;
+		bool landed = false;
+		uint64_t deadline;
+		uint64_t before;
+		uint32_t me = lapic_id();
+
+		__asm__ volatile("cli" ::: "memory");
+		/* Latch a pending tick: burn 2 ms with IF clear, longer than the
+		   ~1 kHz period. */
+		deadline = apic_now_tsc() + 2U * apic_tsc_per_ms();
+		while (apic_now_tsc() < deadline) { }
+		before = nmi_probe_seq(me);
+		nmi_probe_send(me);
+		deadline = apic_now_tsc() + 3U * apic_tsc_per_ms();
+		while (apic_now_tsc() < deadline &&
+		       !(landed = nmi_probe_read(me, before, &rec))) { }
+		KTEST_ASSERT(landed);
+		KTEST_ASSERT(rec.rip != 0);
+		/* The NMI landed despite IF clear, and the frame says so. */
+		KTEST_ASSERT((rec.rflags & (1U << 9U)) == 0U);
+		/* The tick the burn latched is pending but undelivered. */
+		KTEST_ASSERT(rec.irr[APIC_TIMER_VECTOR / 32U] &
+		             (1U << (APIC_TIMER_VECTOR % 32U)));
+
+		/* With interrupts enabled the probe must land too.  Where exactly
+		   the NMI finds this CPU is timing (a timer ISR may be running),
+		   so only the landing itself is asserted. */
+		__asm__ volatile("sti" ::: "memory");
+		before = nmi_probe_seq(me);
+		nmi_probe_send(me);
+		deadline = apic_now_tsc() + 3U * apic_tsc_per_ms();
+		landed = false;
+		while (apic_now_tsc() < deadline &&
+		       !(landed = nmi_probe_read(me, before, &rec))) { }
+		KTEST_ASSERT(landed);
+		KTEST_ASSERT(rec.rip != 0);
+
+		/* And every other CPU must answer, whatever it is running. */
+		for (uint32_t c = 0; c < smp_cpus_online() && c < 64u; c++) {
+			if (c == me) continue;
+			before = nmi_probe_seq(c);
+			nmi_probe_send(c);
+			deadline = apic_now_tsc() + 3U * apic_tsc_per_ms();
+			landed = false;
+			while (apic_now_tsc() < deadline &&
+			       !(landed = nmi_probe_read(c, before, &rec))) { }
+			KTEST_ASSERT(landed);
+			KTEST_ASSERT(rec.rip != 0);
+		}
+	}
 
 	/* --- Killing a lock holder is deferred, not immediate ---
 	   Stopping a thread dead while it holds a mutex left that mutex locked

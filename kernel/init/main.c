@@ -8,6 +8,7 @@
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/ioapic.h"
+#include "arch/x86_64/nmi_probe.h"
 #include "arch/x86_64/smp.h"
 #include "arch/x86_64/tlb.h"
 #include "arch/x86_64/tss.h"
@@ -153,6 +154,9 @@ void kernel_main(const struct os_boot_info *boot_info)
 	/* Shootdown IPI gate.  Harmless before the APs exist: with one CPU online
 	   tlb_shootdown_page is a no-op. */
 	tlb_init();
+	/* NMI watchdog probe gate, on IST2.  Also harmless until fired: nothing in
+	   the kernel receives NMI except this probe. */
+	nmi_probe_init();
 	serial_write("kernel: idt installed\n");
 
 	fb_init(&boot_info->framebuffer, boot_info->direct_map_base);

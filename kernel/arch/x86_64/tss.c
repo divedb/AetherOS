@@ -18,6 +18,11 @@ extern char kernel_stack_top[];
    interrupt from user mode. */
 static struct tss64 tss_pool[MAX_CPUS];
 static uint8_t df_stacks[MAX_CPUS][4096] __attribute__((aligned(16)));
+/* IST2: the NMI watchdog probe's stack.  An NMI must not run on whatever stack
+   the interrupted context was on -- it can interrupt a corrupted one, or the
+   double-fault handler on IST1 -- and must not clobber IST1, so it gets its
+   own per-CPU stack, same discipline as #DF. */
+static uint8_t nmi_stacks[MAX_CPUS][4096] __attribute__((aligned(16)));
 
 /* LAPIC id -> that CPU's TSS.  tss_set_rsp0 runs from the scheduler on whichever
    CPU is switching, and must reach its own TSS, not the BSP's. */
@@ -58,6 +63,7 @@ static void tss_setup(uint32_t slot, uint64_t rsp0, bool bind_lapic)
 	struct tss64 *t = &tss_pool[slot];
 	t->rsp[0] = rsp0;
 	t->ist[0] = (uint64_t)(uintptr_t)(df_stacks[slot] + sizeof(df_stacks[slot]));
+	t->ist[1] = (uint64_t)(uintptr_t)(nmi_stacks[slot] + sizeof(nmi_stacks[slot]));
 	t->iopb = (uint16_t)sizeof(*t);
 
 	load_tr(gdt_install_tss(slot, t, (uint32_t)sizeof(*t)));

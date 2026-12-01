@@ -73,13 +73,15 @@ uint64_t apic_now_tsc(void)
 static volatile uint32_t *lapic_regs;
 
 /* ---- Register helpers ------------------------------------------------- */
+/* Not static: the NMI watchdog probe reads the ISR/IRR bitmaps from NMI
+   context through the same accessors (see apic.h). */
 
-static uint32_t lapic_read(uint32_t reg)
+uint32_t lapic_read(uint32_t reg)
 {
 	return lapic_regs[reg / 4U];
 }
 
-static void lapic_write(uint32_t reg, uint32_t val)
+void lapic_write(uint32_t reg, uint32_t val)
 {
 	lapic_regs[reg / 4U] = val;
 }

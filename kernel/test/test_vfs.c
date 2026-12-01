@@ -82,14 +82,9 @@ static void test_vfs_concurrency(void)
     if (finished != VFS_STRESS_THREADS) {
         /* Same evidence discipline as the mutex test: participant state plus
            the scheduler/mutex event tail, not just a count.  Per-CPU quiet
-           time distinguishes a dead CPU from a lost wakeup. */
-        for (uint32_t c = 0; c < 2u; c++) {
-            serial_write("ktest:   cpu");
-            serial_write_dec(c);
-            serial_write(" quiet_ms=");
-            serial_write_dec(sched_cpu_quiet_ms(c));
-            serial_write("\n");
-        }
+           time distinguishes a dead CPU from a lost wakeup, and any CPU that
+           went quiet gets the NMI probe to say why. */
+        sched_report_timer_state();
         for (int i = 0; i < VFS_STRESS_THREADS; ++i) {
             struct thread *t = s_stress_thr[i];
             serial_write("ktest:   stress thr");

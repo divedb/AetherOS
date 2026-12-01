@@ -27,6 +27,7 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/gdt.c \
 	kernel/arch/x86_64/idt.c \
 	kernel/arch/x86_64/ioapic.c \
+	kernel/arch/x86_64/nmi_probe.c \
 	kernel/arch/x86_64/smp.c \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \

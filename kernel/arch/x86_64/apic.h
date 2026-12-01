@@ -11,6 +11,18 @@ void lapic_ap_init(void);     /* called by each AP to enable its own LAPIC */
 void lapic_eoi(void);
 uint32_t lapic_id(void);
 
+/* Raw LAPIC MMIO access, exported for the NMI watchdog probe (kernel/arch/
+   x86_64/nmi_probe.c), which reads the interrupt-request and in-service
+   registers from NMI context to classify a CPU that stopped scheduling.
+   `reg` is the register's byte offset (e.g. 0x100 + 0x10*n for ISRn). */
+uint32_t lapic_read(uint32_t reg);
+void lapic_write(uint32_t reg, uint32_t val);
+
+/* In-service and interrupt-request bitmaps: 256 bits as eight 32-bit
+   registers at 0x10 spacing.  ISRn/IRRn cover vectors [32n, 32n+31]. */
+#define LAPIC_ISR_BASE 0x100U
+#define LAPIC_IRR_BASE 0x200U
+
 /* Calibrate and arm the APIC timer in periodic mode.
    Returns the measured frequency in Hz. */
 uint64_t apic_timer_init(void);

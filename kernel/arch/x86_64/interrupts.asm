@@ -90,6 +90,58 @@ isr_common:
 	add rsp, 16
 	iretq
 
+extern nmi_probe_handler
+
+; ---- NMI watchdog probe (vector 2, IST2) --------------------------------
+;
+; An NMI delivered by nmi_probe_send lands here no matter what the interrupted
+; context was doing -- IF clear, another exception's handler, hlt -- because
+; nothing in the kernel masks or uses NMI otherwise.  The handler records where
+; and with what flags the CPU was, plus its LAPIC interrupt state, and returns:
+; the healthy CPU that sent the probe reads the record afterwards.
+;
+; Only the caller-saved registers are pushed: the C handler preserves the
+; callee-saved ones, and every caller-saved register is live at the arbitrary
+; instruction boundary an NMI can interrupt.  Stack layout after the pushes:
+;   [rsp+  0] rax
+;   [rsp+  8] rcx
+;   [rsp+ 16] rdx
+;   [rsp+ 24] rsi
+;   [rsp+ 32] rdi
+;   [rsp+ 40] r8
+;   [rsp+ 48] r9
+;   [rsp+ 56] r10
+;   [rsp+ 64] r11
+;   [rsp+ 72] RIP   (hardware)
+;   [rsp+ 80] CS
+;   [rsp+ 88] RFLAGS
+;   [rsp+ 96] RSP   (interrupted stack pointer)
+;   [rsp+104] SS
+;
+global nmi_probe_isr
+nmi_probe_isr:
+	push rax
+	push rcx
+	push rdx
+	push rsi
+	push rdi
+	push r8
+	push r9
+	push r10
+	push r11
+	mov rdi, rsp        ; frame: handler reads RIP/CS/RFLAGS/RSP/SS at +72..+104
+	call nmi_probe_handler
+	pop r11
+	pop r10
+	pop r9
+	pop r8
+	pop rdi
+	pop rsi
+	pop rdx
+	pop rcx
+	pop rax
+	iretq               ; restores the interrupted IF from the hardware frame
+
 section .rodata
 global x86_64_isr_stub_table
 x86_64_isr_stub_table:

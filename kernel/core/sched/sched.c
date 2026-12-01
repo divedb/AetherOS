@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #include "arch/x86_64/apic.h"
+#include "arch/x86_64/nmi_probe.h"
+#include "arch/x86_64/smp.h"
 #include "core/process.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
@@ -467,6 +469,34 @@ uint64_t sched_cpu_quiet_ms(uint32_t cpu)
 	if (per_ms == 0) return UINT64_MAX;
 	uint64_t delta = apic_now_tsc() - cpu_last_tick_tsc[cpu];
 	return delta / per_ms;
+}
+
+/* Print per-CPU timer health for the failure diagnostics, and for any CPU quiet
+   past the threshold fire the NMI watchdog probe from this (healthy) one.  The
+   ~2-in-100-boots class this exists for is described in
+   docs/audit-2026-08-14.md: one CPU stops taking timer interrupts entirely and
+   every thread it was running strands.  Quiet time alone cannot say why -- a
+   CPU spinning with interrupts disabled, a CPU stuck inside a handler that
+   never EOIs, and a dead LAPIC timer all look identical from here -- but an
+   NMI lands no matter which it is, and its report names the cause.  The
+   threshold is generous: a healthy CPU's quiet time is its tick interval, one
+   millisecond. */
+void sched_report_timer_state(void)
+{
+	uint32_t cpus = smp_cpus_online();
+	for (uint32_t c = 0; c < cpus && c < MAX_CPUS; ++c) {
+		uint64_t q = sched_cpu_quiet_ms(c);
+		serial_write("ktest:   cpu");
+		serial_write_dec(c);
+		serial_write(" quiet_ms=");
+		serial_write_dec(q);
+		serial_write("\n");
+		/* UINT64_MAX means the CPU has never taken a tick, which past early
+		   boot is the failure in its purest form -- probe it too. */
+		if (q == UINT64_MAX || q > 200U) {
+			nmi_probe_report(c);
+		}
+	}
 }
 
 uint64_t sched_tick(uint64_t old_rsp)
