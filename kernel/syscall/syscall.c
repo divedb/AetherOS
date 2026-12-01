@@ -139,21 +139,40 @@ static bool fd_in_range(uint64_t fd)
     return fd < (uint64_t)MAX_FDS;
 }
 
-/* Map a VFS errno to the syscall ABI's negative errno. */
+/* Map a VFS errno to the syscall ABI's negative errno.
+ *
+ * The VFS_E* values are the ABI's errno numbers by construction (vfs.h), so
+ * every known code passes through unchanged.  This used to be a table that
+ * listed eight codes and folded the rest into EPERM, which told a caller that
+ * a full disk (-ENOSPC), a broken pipe (-EPIPE) or a device fault (-EIO) was
+ * a permission problem.  The switch is over the enum itself with no default,
+ * so adding a VFS errno without passing it on here fails the build; anything
+ * outside the enum is a code nothing should ever produce, reported as the
+ * I/O failure it most plausibly is. */
 static int64_t sys_err(int r)
 {
     if (r >= 0) return r;
-    switch (r) {
-    case -VFS_ENOENT:   return -2;
-    case -VFS_EACCES:   return -13;
-    case -VFS_EEXIST:   return -17;
-    case -VFS_ENOTDIR:  return -20;
-    case -VFS_EISDIR:   return -21;
-    case -VFS_ENOMEM:   return -12;
-    case -VFS_EMFILE:   return -24;
-    case -VFS_ENAMETOOLONG: return -36;
-    default:            return -1;
+    switch ((vfs_errno_t)(-r)) {
+    case VFS_EPERM:
+    case VFS_ENOENT:
+    case VFS_EIO:
+    case VFS_EBADF:
+    case VFS_EAGAIN:
+    case VFS_ENOMEM:
+    case VFS_EACCES:
+    case VFS_EEXIST:
+    case VFS_ENOTDIR:
+    case VFS_EISDIR:
+    case VFS_EINVAL:
+    case VFS_EMFILE:
+    case VFS_EFBIG:
+    case VFS_ENOSPC:
+    case VFS_EPIPE:
+    case VFS_ENAMETOOLONG:
+    case VFS_ENOTEMPTY:
+        return r;
     }
+    return -VFS_EIO;
 }
 
 static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
@@ -184,16 +203,26 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
 
     /* Stream user data through a kernel bounce buffer so no file op ever
        dereferences user memory directly (which would fault the kernel -- and
-       the pipe op yields while holding its lock). */
+       the pipe op yields while holding its lock).  fd_get took a reference to
+       `f`: every exit path below releases it.  The error paths used not to,
+       so a description that hit EFAULT or EPIPE was never released: its
+       memory, and the pipe end or inode reference it holds, leaked for good. */
     char kbuf[512];
     uint64_t done = 0;
     while (done < count) {
         uint64_t chunk = count - done;
         if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
-        if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk))
+        if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk)) {
+            vfs_file_put(f);
             return done ? (int64_t)done : -14;
+        }
         int64_t n = vfs_file_write(f, kbuf, (uint32_t)chunk);
-        if (n < 0) return done ? (int64_t)done : n;
+        if (n < 0) {
+            vfs_file_put(f);
+            /* The error code itself is reported: a full disk is ENOSPC, a
+               pipe with no reader is EPIPE. */
+            return done ? (int64_t)done : sys_err((int)n);
+        }
         done += (uint64_t)n;
         /* A file that took less than it was offered is full -- a disk with no
            free blocks, a socket buffer that would not take the rest, or a pipe
@@ -285,8 +314,11 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
                                                       : (uint32_t)(count - done);
         int64_t n = vfs_file_read(f, kbuf, part);
         if (n <= 0) break;
-        if (!copy_to_user((void *)(uintptr_t)buf_virt + done, kbuf, (uint64_t)n))
+        if (!copy_to_user((void *)(uintptr_t)buf_virt + done, kbuf, (uint64_t)n)) {
+            /* Same discipline as sys_write: the fd_get reference goes back. */
+            vfs_file_put(f);
             return done ? (int64_t)done : -14;
+        }
         done += (uint64_t)n;
         if ((uint32_t)n < part) break; /* EOF / short read */
     }
@@ -733,7 +765,11 @@ static int64_t sys_stat(uint64_t path_virt, uint64_t buf_virt)
         uint32_t mtime;
     } __attribute__((packed)) kbuf;
     vfs_stat_t st;
-    if (vfs_stat(path, &st, vfs_cred_current()) < 0) return -2; /* ENOENT */
+    /* Whatever went wrong is what is reported.  Every failure used to come
+       back as ENOENT, hiding a permission denial or a device fault behind
+       "no such file". */
+    int r = vfs_stat(path, &st, vfs_cred_current());
+    if (r) return sys_err(r);
     kbuf.mode  = st.mode;
     kbuf.nlink = st.nlink;
     kbuf.uid   = st.uid;
@@ -945,7 +981,8 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         struct process *p = sched_current_process();
         if (!p) return -1;
         vfs_stat_t st;
-        if (vfs_stat(path, &st, vfs_cred_current()) < 0) return -2;
+        int r = vfs_stat(path, &st, vfs_cred_current());
+        if (r) return sys_err(r);      /* not every failure is ENOENT */
         if (p->cred.euid != 0 && p->cred.euid != st.uid) return -1; /* EPERM */
         uint16_t newmode = (uint16_t)(a1 & 0xfffU);
         /* An unprivileged chmod may not leave setgid on a file whose group the
