@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/serial.h"
 #include "fs/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
@@ -16,6 +17,34 @@
 #define EXT2_ROOT_INO     2U
 #define EXT2_FT_REG_FILE  1U
 #define EXT2_FT_DIR       2U
+
+/* Superblock feature bits (v6.12 fs/ext2/ext2.h). */
+#define EXT2_FEAT_COMPAT_EXT_ATTR        0x0008U
+#define EXT2_FEAT_COMPAT_RESIZE_INODE    0x0010U
+#define EXT2_FEAT_COMPAT_DIR_INDEX       0x0020U
+#define EXT2_FEAT_INCOMPAT_FILETYPE      0x0002U
+#define EXT2_FEAT_RO_COMPAT_SPARSE_SUPER 0x0001U
+#define EXT2_FEAT_RO_COMPAT_LARGE_FILE   0x0002U
+
+/* The only feature bits this driver may mount on.  Linux refuses unknown
+   incompat bits outright and unknown ro_compat bits for a read-write mount,
+   but ignores every compat bit.  Here all three sets are explicit allowlists
+   instead, because "ext2 supports it" does not mean this driver can safely
+   ignore it: a journal (HAS_JOURNAL) or an extent tree (EXTENTS) belongs to a
+   volume that another kernel keeps consistent, and writing past either
+   corrupts it.  What is listed is either honored (FILETYPE, LARGE_FILE) or
+   unused by every path this driver takes: RESIZE_INODE's blocks stay owned by
+   their reserved inode, and attributes are never created nor inherited by a
+   reused inode.  DIR_INDEX is the one caveat: directories are read and
+   written linearly, which is valid for hashed directories too, but growing a
+   directory another kernel has hashed leaves its index stale (e2fsck
+   rebuilds it; no entry is lost). */
+#define EXT2_COMPAT_SUPP \
+    (EXT2_FEAT_COMPAT_EXT_ATTR | EXT2_FEAT_COMPAT_RESIZE_INODE | \
+     EXT2_FEAT_COMPAT_DIR_INDEX)
+#define EXT2_INCOMPAT_SUPP  (EXT2_FEAT_INCOMPAT_FILETYPE)
+#define EXT2_RO_COMPAT_SUPP \
+    (EXT2_FEAT_RO_COMPAT_SPARSE_SUPER | EXT2_FEAT_RO_COMPAT_LARGE_FILE)
 
 /* Size of the parent/name buffers every path_split caller declares.  path_split
    bounds both of its outputs against this, so the two must stay in step. */
@@ -50,8 +79,12 @@ typedef struct {
     /* EXT2_DYNAMIC_REV fields: */
     uint32_t s_first_ino;
     uint16_t s_inode_size;
+    uint16_t s_block_group_nr;
+    uint32_t s_feature_compat;
+    uint32_t s_feature_incompat;
+    uint32_t s_feature_ro_compat;
     /* (rest ignored) */
-    uint8_t  _pad[1024 - 88];
+    uint8_t  _pad[1024 - 104];
 } __attribute__((packed)) ext2_super_t;
 
 typedef struct {
@@ -83,7 +116,17 @@ typedef struct {
     uint32_t i_file_acl;
     uint32_t i_dir_acl; /* high 32 bits of size for regular files rev>=1 */
     uint32_t i_faddr;
-    uint8_t  i_osd2[12];
+    union {
+        struct {                 /* Linux layout (v6.12 fs/ext2/ext2.h) */
+            uint8_t  l_i_frag;
+            uint8_t  l_i_fsize;
+            uint16_t i_pad1;
+            uint16_t l_i_uid_high; /* high 16 bits of i_uid, rev >= 1 */
+            uint16_t l_i_gid_high; /* high 16 bits of i_gid, rev >= 1 */
+            uint32_t l_i_reserved2;
+        } linux2;
+        uint8_t  raw[12];
+    } i_osd2;
 } __attribute__((packed)) ext2_inode_t;
 
 typedef struct {
@@ -181,6 +224,47 @@ static uint32_t count_inode_blocks(ext2_fs_t *fs, const ext2_inode_t *inode);
 #define EXT2_IMODE_REG  0x8000U
 #define EXT2_IMODE_DIR  0x4000U
 
+/* Owner ids are 32 bits wide, split between the inode's low halves and the
+   high halves in osd2.  v6.12 reads and writes both halves unconditionally
+   (fs/ext2/inode.c, short of a `nouid32` mount option).  Reading only the low
+   halves mis-reported every owner at or above 65536, and writing only them
+   turned a chown to such an id into a grant to the wrong user. */
+static uint32_t inode_uid(const ext2_inode_t *inode)
+{
+    return (uint32_t)inode->i_uid |
+           ((uint32_t)inode->i_osd2.linux2.l_i_uid_high << 16);
+}
+
+static uint32_t inode_gid(const ext2_inode_t *inode)
+{
+    return (uint32_t)inode->i_gid |
+           ((uint32_t)inode->i_osd2.linux2.l_i_gid_high << 16);
+}
+
+static void inode_set_owner(ext2_inode_t *inode, uint32_t uid, uint32_t gid)
+{
+    inode->i_uid = (uint16_t)(uid & 0xffffU);
+    inode->i_gid = (uint16_t)(gid & 0xffffU);
+    inode->i_osd2.linux2.l_i_uid_high = (uint16_t)(uid >> 16);
+    inode->i_osd2.linux2.l_i_gid_high = (uint16_t)(gid >> 16);
+}
+
+/* File size in bytes.  For a regular file i_dir_acl holds the high 32 bits of
+   i_size (v6.12 fs/ext2/ext2.h: `#define i_size_high i_dir_acl`); for every
+   other file type the field is a directory ACL, so it must not be read as
+   size.  The high word is honored on read only: this driver's block mapping
+   stops at the doubly-indirect tree, short of 4 GiB even at 4 KiB blocks, so
+   a size that needs it can only have come from another kernel, and nothing
+   here writes the field except to clear it with the rest of the inode. */
+static uint64_t inode_size_get(const ext2_inode_t *inode)
+{
+    uint64_t size = inode->i_size;
+    if ((inode->i_mode & 0xf000U) == EXT2_IMODE_REG) {
+        size |= (uint64_t)inode->i_dir_acl << 32;
+    }
+    return size;
+}
+
 /* Write `block_no` from `in_buf` (block_size bytes) to disk. */
 static bool write_block(ext2_fs_t *fs, uint32_t block_no, const void *in_buf)
 {
@@ -219,7 +303,8 @@ static bool write_super(ext2_fs_t *fs)
     return ok;
 }
 
-/* Write inode `ino` from `in` back to the inode table. */
+/* Write inode `ino` from `in` back to the inode table.  A NULL `in` zeroes the
+   inode's whole slot instead; see clear_inode. */
 static bool write_inode(ext2_fs_t *fs, uint32_t ino, const ext2_inode_t *in)
 {
     if (ino == 0) return false;
@@ -244,10 +329,23 @@ static bool write_inode(ext2_fs_t *fs, uint32_t ino, const ext2_inode_t *in)
     uint32_t inode_slot       = index % inodes_per_block;
 
     if (!read_block(fs, inode_block, tmp)) { kfree(tmp); return false; }
-    memcpy(tmp + inode_slot * fs->inode_size, in, sizeof(ext2_inode_t));
+    uint8_t *slot = tmp + inode_slot * fs->inode_size;
+    if (in) memcpy(slot, in, sizeof(ext2_inode_t));
+    else    memset(slot, 0, fs->inode_size);
     bool ok = write_block(fs, inode_block, tmp);
     kfree(tmp);
     return ok;
+}
+
+/* Make inode `ino` read as unused on disk: an all-zero slot, the state mkfs
+   leaves and both Linux and e2fsck accept as deleted (v6.12 fs/ext2/inode.c
+   reads a zero link count with a zero mode as deleted, no deletion time
+   needed).  The whole slot is cleared, not just the 128 bytes this driver
+   interprets, so a reused inode number inherits nothing -- in particular no
+   in-inode extended attributes -- from its predecessor. */
+static bool clear_inode(ext2_fs_t *fs, uint32_t ino)
+{
+    return write_inode(fs, ino, NULL);
 }
 
 /* Read BGD for group `g` into `bgd_out`. */
@@ -295,9 +393,17 @@ static uint32_t alloc_block(ext2_fs_t *fs)
         if (!bmap) return 0;
         if (!read_block(fs, bgd.bg_block_bitmap, bmap)) { kfree(bmap); continue; }
 
-        uint32_t blocks_in_group = fs->blocks_per_group;
-        if ((g + 1) * fs->blocks_per_group > fs->cached_sb.s_blocks_count)
-            blocks_in_group = fs->cached_sb.s_blocks_count - g * fs->blocks_per_group;
+        /* Bit i of the group's bitmap is block first_data_block + i -- the same
+           arithmetic the return below uses -- so the last group holds only
+           s_blocks_count - first_data_block bits in total.  Leaving
+           first_data_block out let the final bit name one block past the
+           image. */
+        uint32_t blocks_in_group = fs->cached_sb.s_blocks_count -
+                                   fs->first_data_block -
+                                   g * fs->blocks_per_group;
+        if (blocks_in_group > fs->blocks_per_group) {
+            blocks_in_group = fs->blocks_per_group;
+        }
 
         uint32_t bit = UINT32_MAX;
         for (uint32_t i = 0; i < blocks_in_group; i++) {
@@ -411,6 +517,15 @@ static void free_inode(ext2_fs_t *fs, uint32_t ino)
     write_super(fs);
 }
 
+/* Return an inode that was allocated but never linked: its slot is cleared
+   first, so it does not linger on disk as an allocated-looking file that no
+   directory names. */
+static void discard_inode(ext2_fs_t *fs, uint32_t ino)
+{
+    clear_inode(fs, ino);
+    free_inode(fs, ino);
+}
+
 /* ---- Filesystem handle helpers --------------------------------------------- */
 
 /* vfs_sb is the first member of ext2_fs, so the containing filesystem is
@@ -467,45 +582,62 @@ static uint32_t dir_block_at(ext2_fs_t *fs, const ext2_inode_t *dir, uint32_t id
 }
 
 /* Attach `bno` as the directory's next block, allocating the indirect block on
-   the transition past the twelfth.  Does not write the inode; the caller does. */
-static bool dir_block_append(ext2_fs_t *fs, ext2_inode_t *dir, uint32_t bno)
+   the transition past the twelfth.  Does not write the inode; the caller does.
+   Returns 0, -VFS_ENOSPC when the indirect block is needed and none is left,
+   or -VFS_EIO on a device or memory failure.  Either way the inode is left as
+   it was found: an indirect block allocated here is released again. */
+static int dir_block_append(ext2_fs_t *fs, ext2_inode_t *dir, uint32_t bno)
 {
     for (int b = 0; b < 12; b++) {
         if (dir->i_block[b] == 0) {
             dir->i_block[b] = bno;
-            return true;
+            return 0;
         }
     }
 
     bool fresh = false;
     if (dir->i_block[12] == 0) {
         uint32_t ind_bno = alloc_block(fs);
-        if (!ind_bno) return false;
+        if (!ind_bno) return -VFS_ENOSPC;
         dir->i_block[12] = ind_bno;
         fresh = true;
     }
+    uint32_t ind_bno = dir->i_block[12];
 
+    /* An indirect block allocated here belongs to this call until it succeeds:
+       on any failure it goes back, so the caller's inode copy is left exactly
+       as it was found. */
+    int r = -VFS_EIO;
     uint8_t *ind = kmalloc(fs->block_size);
-    if (!ind) return false;
-
-    if (fresh) {
-        memset(ind, 0, fs->block_size);
-    } else if (!read_block(fs, dir->i_block[12], ind)) {
-        kfree(ind);
-        return false;
-    }
-
-    bool ok = false;
-    uint32_t ptrs = fs->block_size / 4;
-    for (uint32_t i = 0; i < ptrs; i++) {
-        if (((uint32_t *)ind)[i] == 0) {
-            ((uint32_t *)ind)[i] = bno;
-            ok = write_block(fs, dir->i_block[12], ind);
-            break;
+    if (ind) {
+        bool ok = fresh;
+        if (fresh) {
+            memset(ind, 0, fs->block_size);
+        } else {
+            ok = read_block(fs, ind_bno, ind);
         }
+        if (ok) {
+            uint32_t ptrs = fs->block_size / 4;
+            bool full = true;
+            for (uint32_t i = 0; i < ptrs; i++) {
+                if (((uint32_t *)ind)[i] == 0) {
+                    ((uint32_t *)ind)[i] = bno;
+                    if (write_block(fs, ind_bno, ind)) r = 0;
+                    full = false;
+                    break;
+                }
+            }
+            /* The singly-indirect block is as far as this driver grows a
+               directory: full means too big, not broken. */
+            if (full) r = -VFS_EFBIG;
+        }
+        kfree(ind);
     }
-    kfree(ind);
-    return ok;
+    if (r != 0 && fresh) {
+        free_block(fs, ind_bno);
+        dir->i_block[12] = 0;
+    }
+    return r;
 }
 
 /* Validate an on-disk directory entry at p within a block ending at end.
@@ -523,11 +655,13 @@ static bool dirent_valid(const uint8_t *p, const uint8_t *end)
     return true;
 }
 
-/* Add a directory entry to dir_ino.  Returns true on success. */
-/* Adds through the raw block path; the directory's cached pages are dropped
+/* Add a directory entry to dir_ino.  Returns 0, -VFS_ENOSPC when the entry
+   needs a new directory block and the filesystem has none left, or -VFS_EIO
+   on a device error.
+   Adds through the raw block path; the directory's cached pages are dropped
    afterwards (vfs_mapping_invalidate) so no stale copy outlives the write. */
-static bool dir_add_entry(vfs_node_t *dir_node,
-                          const char *name, uint32_t child_ino, uint8_t ftype)
+static int dir_add_entry(vfs_node_t *dir_node,
+                         const char *name, uint32_t child_ino, uint8_t ftype)
 {
     ext2_fs_t *fs = fs_of(dir_node);
     uint32_t dir_ino = dir_node->ino;
@@ -535,10 +669,10 @@ static bool dir_add_entry(vfs_node_t *dir_node,
     uint32_t needed   = (uint32_t)(8 + ((name_len + 3) & ~3U));
 
     ext2_inode_t dir_inode;
-    if (!read_inode(fs, dir_ino, &dir_inode)) return false;
+    if (!read_inode(fs, dir_ino, &dir_inode)) return -VFS_EIO;
 
     uint8_t *blk = kmalloc(fs->block_size);
-    if (!blk) return false;
+    if (!blk) return -VFS_ENOMEM;
 
     /* Search existing blocks for slack space. */
     uint32_t nblocks = dir_block_count(fs, &dir_inode);
@@ -559,10 +693,10 @@ static bool dir_add_entry(vfs_node_t *dir_node,
                 de->name_len  = name_len;
                 de->file_type = ftype;
                 memcpy(de->name, name, name_len);
-                write_block(fs, bno, blk);
+                bool ok = write_block(fs, bno, blk);
                 kfree(blk);
                 vfs_mapping_invalidate(dir_node);
-                return true;
+                return ok ? 0 : -VFS_EIO;
             }
             /* Check if last entry has enough slack. */
             uint8_t *next = p + de->rec_len;
@@ -577,10 +711,10 @@ static bool dir_add_entry(vfs_node_t *dir_node,
                     ne->name_len  = name_len;
                     ne->file_type = ftype;
                     memcpy(ne->name, name, name_len);
-                    write_block(fs, bno, blk);
+                    bool ok = write_block(fs, bno, blk);
                     kfree(blk);
                     vfs_mapping_invalidate(dir_node);
-                    return true;
+                    return ok ? 0 : -VFS_EIO;
                 }
             }
             p += de->rec_len;
@@ -589,7 +723,7 @@ static bool dir_add_entry(vfs_node_t *dir_node,
 
     /* Need a new block for the directory. */
     uint32_t new_bno = alloc_block(fs);
-    if (!new_bno) { kfree(blk); return false; }
+    if (!new_bno) { kfree(blk); return -VFS_ENOSPC; }
 
     memset(blk, 0, fs->block_size);
     ext2_dirent_t *ne = (ext2_dirent_t *)blk;
@@ -598,23 +732,23 @@ static bool dir_add_entry(vfs_node_t *dir_node,
     ne->name_len  = name_len;
     ne->file_type = ftype;
     memcpy(ne->name, name, name_len);
-    write_block(fs, new_bno, blk);
+    bool ok = write_block(fs, new_bno, blk);
     kfree(blk);
+    if (!ok) { free_block(fs, new_bno); return -VFS_EIO; }
 
     /* Attach new block to the directory inode.  dir_block_append grows into the
-       indirect block once the twelve direct slots are used. */
-    if (!dir_block_append(fs, &dir_inode, new_bno)) {
-        free_block(fs, new_bno);
-        return false;
-    }
+       indirect block once the twelve direct slots are used, and puts back
+       anything it allocated if it fails. */
+    int r = dir_block_append(fs, &dir_inode, new_bno);
+    if (r) { free_block(fs, new_bno); return r; }
     dir_inode.i_size += fs->block_size;
     /* Recomputed rather than incremented: appending may also have allocated the
        indirect block, which counts toward i_blocks too. */
     dir_inode.i_blocks = count_inode_blocks(fs, &dir_inode) *
                          (fs->block_size / 512);
-    write_inode(fs, dir_ino, &dir_inode);
+    ok = write_inode(fs, dir_ino, &dir_inode);
     vfs_mapping_invalidate(dir_node);
-    return true;
+    return ok ? 0 : -VFS_EIO;
 }
 
 /* Remove a directory entry by name.  Sets inode=0 (soft delete). */
@@ -704,6 +838,21 @@ static ext2_fs_t *ext2_mount(blkdev_t *dev, uint64_t part_offset_lba)
 
     if (sb.s_magic != EXT2_SUPER_MAGIC) return NULL;
 
+    /* A volume carrying a feature this driver does not know is refused before
+       a single block of it is written: ext4 shares the 0xEF53 magic, and
+       writing an extents volume through classic block pointers destroys it
+       (audit P19).  Checked whatever the revision level says, as Linux does,
+       because feature flags were backported to revision-0 images. */
+    uint32_t unsupported = (sb.s_feature_compat & ~EXT2_COMPAT_SUPP) |
+                           (sb.s_feature_incompat & ~EXT2_INCOMPAT_SUPP) |
+                           (sb.s_feature_ro_compat & ~EXT2_RO_COMPAT_SUPP);
+    if (unsupported) {
+        serial_write("ext2: refusing volume with unsupported features ");
+        serial_write_hex(unsupported);
+        serial_write("\n");
+        return NULL;
+    }
+
     /* read_block/write_block bounce through a single 4 KiB PMM page, so a block
        size larger than a page would DMA/memcpy past it into adjacent physical
        memory.  Reject anything outside the supported 1024..4096 range (the rest
@@ -711,6 +860,17 @@ static ext2_fs_t *ext2_mount(blkdev_t *dev, uint64_t part_offset_lba)
        so the shift cannot overflow. */
     if (sb.s_log_block_size > 2U) return NULL;   /* >4096-byte blocks */
     uint32_t block_size = 1024U << sb.s_log_block_size;
+
+    /* Geometry the rest of the driver divides by or indexes with.  A zero
+       per-group count or inode size would otherwise fault the kernel on the
+       first inode or block it looks up; an inode larger than a block or not a
+       power of two mis-places every entry of the inode table. */
+    uint32_t inode_size = (sb.s_rev_level >= 1) ? sb.s_inode_size : 128U;
+    if (sb.s_blocks_per_group == 0 || sb.s_inodes_per_group == 0 ||
+        inode_size < sizeof(ext2_inode_t) || inode_size > block_size ||
+        (inode_size & (inode_size - 1U)) != 0U) {
+        return NULL;
+    }
 
     ext2_fs_t *fs = kmalloc(sizeof(ext2_fs_t));
     if (!fs) return NULL;
@@ -723,7 +883,7 @@ static ext2_fs_t *ext2_mount(blkdev_t *dev, uint64_t part_offset_lba)
     fs->block_size       = block_size;
     fs->inodes_per_group = sb.s_inodes_per_group;
     fs->blocks_per_group = sb.s_blocks_per_group;
-    fs->inode_size       = (sb.s_rev_level >= 1) ? sb.s_inode_size : 128U;
+    fs->inode_size       = inode_size;
     fs->first_data_block = sb.s_first_data_block;
     fs->bgd_block        = (block_size == 1024) ? 2U : 1U;
     memcpy(&fs->cached_sb, &sb, sizeof(ext2_super_t));
@@ -966,8 +1126,10 @@ static int ext2_readpage(vfs_mapping_t *m, vfs_page_t *page)
     return block_read_full_page(m, page, &inode, ext2_get_block);
 }
 
-/* Write the page's dirty range back, allocating blocks as needed, and
- * persist a grown size exactly as the old synchronous write did. */
+/* Write the page's dirty range back, allocating blocks as needed, and leave
+   the inode describing exactly what the write put on disk.  On failure the
+   page's dirty_to reports how much of the span was persisted, so the caller
+   can return an honest short count. */
 static int ext2_writepage(vfs_mapping_t *m, vfs_page_t *page)
 {
     ext2_fs_t *fs = (ext2_fs_t *)m->node->sb;
@@ -977,30 +1139,70 @@ static int ext2_writepage(vfs_mapping_t *m, vfs_page_t *page)
 
     uint32_t bs = fs->block_size;
     uint32_t secs = bs / 512u;
+    uint32_t ptrs = bs / 4u;
+    uint32_t free_before = fs->cached_sb.s_free_blocks_count;
 
-    for (uint32_t off = 0; off < VFS_PAGE_SIZE; off += bs) {
+    /* End, relative to the page, of the last block written to the device. */
+    uint32_t written_end = 0;
+    int err = 0;
+    for (uint32_t off = 0; off < VFS_PAGE_SIZE && err == 0; off += bs) {
         /* Only the dirtied spans allocate blocks or hit the device. */
         if (off + bs <= page->dirty_from || off >= page->dirty_to) continue;
 
+        /* Past the doubly-indirect tree this driver maps nothing at all
+           (ext2_get_block reads such a file as a hole): a file-size limit,
+           not a full disk. */
         uint32_t file_blk = (uint32_t)(page->index * (VFS_PAGE_SIZE / bs)) +
                             off / bs;
+        if (file_blk >= 12u + ptrs + ptrs * ptrs) { err = -VFS_EFBIG; break; }
+
         uint32_t bno = 0;
-        if (!ext2_get_block(m, &inode, file_blk, &bno, true))
-            return -VFS_ENOSPC;
-        if (bno == 0) return -VFS_ENOSPC;
+        if (!ext2_get_block(m, &inode, file_blk, &bno, true)) {
+            err = -VFS_ENOSPC;
+            break;
+        }
+        if (bno == 0) { err = -VFS_ENOSPC; break; }
         if (!blkdev_write(fs->dev, fs->part_lba + (uint64_t)bno * secs,
-                          secs, page->addr + off))
-            return -VFS_EIO;
+                          secs, page->addr + off)) {
+            err = -VFS_EIO;
+            break;
+        }
+        written_end = off + bs;
     }
 
-    /* Mirrors the old write tail: grow i_size, recompute i_blocks (the
-       allocation may have added indirect blocks), persist the inode. */
-    if (m->node->size > inode.i_size) {
-        inode.i_size = (uint32_t)m->node->size;
-        inode.i_blocks = count_inode_blocks(fs, &inode) * (bs / 512);
-        if (!write_inode(fs, ino, &inode)) return -VFS_EIO;
+    /* The file now holds this page up to the end of the last block really
+       written, and never beyond the span it was asked to persist.  A write
+       whose very first block failed grows it by nothing, however far into the
+       file the page sits: a sparse write that failed must not leave a hole
+       behind. */
+    uint64_t page_start = (uint64_t)page->index << VFS_PAGE_SHIFT;
+    uint64_t size = inode_size_get(&inode);
+    uint32_t span = page->dirty_to;
+    if (err != 0 && written_end < span) span = written_end;
+    uint64_t new_size = page_start + span;
+    if (err != 0 && written_end == 0) new_size = size;
+
+    /* Persist whenever the write changed the inode.  i_blocks is recomputed
+       rather than incremented: allocation may have added indirect blocks, and
+       blocks claimed inside a hole change it without moving the size at all.
+       Persisting on failure too is what keeps the blocks a part-full write did
+       allocate referenced instead of leaked. */
+    if (new_size > size || fs->cached_sb.s_free_blocks_count != free_before) {
+        if (new_size > size) inode.i_size = (uint32_t)new_size;
+        inode.i_blocks = count_inode_blocks(fs, &inode) * secs;
+        if (!write_inode(fs, ino, &inode)) {
+            if (err == 0) err = -VFS_EIO;
+            /* The blocks reached the device, but nothing on disk counts them
+               as part of the file beyond its previous size. */
+            if (size > page_start && size - page_start < span) {
+                span = (uint32_t)(size - page_start);
+            } else if (size <= page_start) {
+                span = 0;
+            }
+        }
     }
-    return 0;
+    page->dirty_to = span;
+    return err;
 }
 
 static const vfs_as_ops_t ext2_a_ops = {
@@ -1123,6 +1325,9 @@ static bool ext2_truncate(ext2_fs_t *fs, uint32_t ino)
 
     free_inode_blocks(fs, &inode);
     inode.i_size   = 0;
+    /* A regular file's size-high word goes with the rest of its size
+       (inode_size_get); anything that small has none. */
+    if ((inode.i_mode & 0xf000U) == EXT2_IMODE_REG) inode.i_dir_acl = 0;
     inode.i_blocks = 0;
     return write_inode(fs, ino, &inode);
 }
@@ -1140,8 +1345,10 @@ static bool ext2_stat_full(ext2_fs_t *fs, uint32_t ino, vfs_stat_t *out)
     if (!read_inode(fs, ino, &inode)) return false;
     out->mode  = inode.i_mode;
     out->nlink = inode.i_links_count;
-    out->uid   = inode.i_uid;
-    out->gid   = inode.i_gid;
+    out->uid   = inode_uid(&inode);
+    out->gid   = inode_gid(&inode);
+    /* The stat ABI carries 32 bits of size; a larger file is reported by its
+       low word here and at full width through the node (inode_size_get). */
     out->size  = inode.i_size;
     out->mtime = inode.i_mtime;
     return true;
@@ -1171,9 +1378,9 @@ static vfs_node_t *ext2_alloc_node(vfs_sb_t *sb, uint32_t ino)
     n->ino        = ino;
     n->ref        = 1;             /* the caller's reference */
     n->mode       = raw.i_mode;
-    n->uid        = raw.i_uid;
-    n->gid        = raw.i_gid;
-    n->size       = raw.i_size;
+    n->uid        = inode_uid(&raw);
+    n->gid        = inode_gid(&raw);
+    n->size       = inode_size_get(&raw);
     n->dead       = false;
     n->mapping    = m;
     n->hnext_cache = NULL;
@@ -1205,6 +1412,47 @@ static void name_copy(char *dst, const char *src, uint8_t len)
     dst[len] = '\0';
 }
 
+/* Release an inode whose last link is gone: retire its cached node (dropping
+   its pages) before the blocks are freed so no stale copy outlives the inode,
+   free its blocks, and return both to their pools. */
+static void release_inode(ext2_fs_t *fs, uint32_t ino, ext2_inode_t *inode)
+{
+    vfs_node_forget(&fs->vfs_sb, ino);
+    free_inode_blocks(fs, inode);
+    clear_inode(fs, ino);
+    free_inode(fs, ino);
+}
+
+/* Drop one link to `inode`, releasing it outright when that was the last. */
+static void drop_link(ext2_fs_t *fs, uint32_t ino, ext2_inode_t *inode)
+{
+    if (inode->i_links_count > 0) inode->i_links_count--;
+    if (inode->i_links_count > 0) { write_inode(fs, ino, inode); return; }
+    release_inode(fs, ino, inode);
+}
+
+/* Is directory `dir` the directory `anc` itself, or somewhere below it?
+   Follows the ".." chain, so it needs no parent cache.  The depth bound ends
+   the walk on a filesystem that already has a cycle.  Anything the walk
+   cannot decide counts as "within": the caller refuses the move it could not
+   prove safe. */
+static bool dir_is_within(vfs_node_t *dir, uint32_t anc)
+{
+    vfs_node_t *cur = vfs_node_get(dir);
+    bool within = true;
+    for (int depth = 0; depth < 256; depth++) {
+        if (cur->ino == anc) break;
+        uint32_t parent = dir_search(cur, "..", 2);
+        if (parent == cur->ino) { within = false; break; }   /* the root */
+        vfs_node_t *next = parent ? vfs_node_iget(cur->sb, parent) : NULL;
+        vfs_node_put(cur);
+        if (!next) return true;
+        cur = next;
+    }
+    vfs_node_put(cur);
+    return within;
+}
+
 static int node_lookup(vfs_node_t *dir, const char *name, uint8_t len,
                        vfs_node_t **out)
 {
@@ -1225,21 +1473,28 @@ static int node_create(vfs_node_t *dir, const char *name, uint8_t len,
     name_copy(nm, name, len);
     if (dir_search(dir, nm, len)) return -VFS_EEXIST;
 
+    /* No free inode is a full filesystem, not a failed kernel allocation. */
     uint32_t ino = alloc_inode(fs);
-    if (!ino) return -VFS_ENOMEM;
+    if (!ino) return -VFS_ENOSPC;
 
     ext2_inode_t inode;
     memset(&inode, 0, sizeof(inode));
     inode.i_mode        = EXT2_IMODE_REG | 0644U;
-    inode.i_uid         = (uint16_t)uid;
-    inode.i_gid         = (uint16_t)gid;
+    inode_set_owner(&inode, uid, gid);
     inode.i_links_count = 1;
     inode.i_size        = 0;
-    if (!write_inode(fs, ino, &inode)) { free_inode(fs, ino); return -VFS_EIO; }
-
-    if (!dir_add_entry(dir, nm, ino, 1 /* EXT2_FT_REG_FILE */)) {
-        free_inode(fs, ino);
+    /* A fresh inode starts from an all-zero slot, so nothing of the inode
+       number's previous occupant -- in-inode attributes, for one -- carries
+       over to the new file. */
+    if (!clear_inode(fs, ino) || !write_inode(fs, ino, &inode)) {
+        discard_inode(fs, ino);
         return -VFS_EIO;
+    }
+
+    int r = dir_add_entry(dir, nm, ino, 1 /* EXT2_FT_REG_FILE */);
+    if (r) {
+        discard_inode(fs, ino);
+        return r;
     }
 
     vfs_node_t *n = vfs_node_iget(dir->sb, ino);
@@ -1256,34 +1511,38 @@ static int node_mkdir(vfs_node_t *dir, const char *name, uint8_t len,
     name_copy(nm, name, len);
     if (dir_search(dir, nm, len)) return -VFS_EEXIST;
 
+    /* No free inode is a full filesystem, not a failed kernel allocation. */
     uint32_t ino = alloc_inode(fs);
-    if (!ino) return -VFS_ENOMEM;
+    if (!ino) return -VFS_ENOSPC;
 
     ext2_inode_t inode;
     memset(&inode, 0, sizeof(inode));
     inode.i_mode        = EXT2_IMODE_DIR | 0755U;
-    inode.i_uid         = (uint16_t)uid;
-    inode.i_gid         = (uint16_t)gid;
+    inode_set_owner(&inode, uid, gid);
     inode.i_links_count = 2; /* . and parent */
-    if (!write_inode(fs, ino, &inode)) { free_inode(fs, ino); return -VFS_EIO; }
+    /* Start from an all-zero slot, exactly as node_create does. */
+    if (!clear_inode(fs, ino) || !write_inode(fs, ino, &inode)) {
+        discard_inode(fs, ino);
+        return -VFS_EIO;
+    }
 
     /* "." and ".." live in the new directory's own blocks; iget it so the
        dirent helper can target it (and invalidate its cached pages after). */
     vfs_node_t *child = vfs_node_iget(dir->sb, ino);
-    if (!child) { free_inode(fs, ino); return -VFS_EIO; }
+    if (!child) { discard_inode(fs, ino); return -VFS_EIO; }
 
-    if (!dir_add_entry(child, ".", ino, 2 /* EXT2_FT_DIR */) ||
-        !dir_add_entry(child, "..", dir->ino, 2)) {
+    /* The new directory's own two entries, then its name in the parent. */
+    int r = dir_add_entry(child, ".", ino, 2 /* EXT2_FT_DIR */);
+    if (r == 0) r = dir_add_entry(child, "..", dir->ino, 2);
+    if (r == 0) r = dir_add_entry(dir, nm, ino, 2);
+    if (r) {
+        /* Nothing names the new inode yet, so releasing it takes back every
+           block the dot entries have already claimed. */
+        ext2_inode_t half;
         vfs_node_put(child);
-        free_inode(fs, ino);
-        return -VFS_EIO;
-    }
-
-    /* Add entry in parent. */
-    if (!dir_add_entry(dir, nm, ino, 2)) {
-        vfs_node_put(child);
-        free_inode(fs, ino);
-        return -VFS_EIO;
+        if (read_inode(fs, ino, &half)) release_inode(fs, ino, &half);
+        else discard_inode(fs, ino);
+        return r;
     }
 
     /* Increment parent link count for the new subdir. */
@@ -1291,6 +1550,13 @@ static int node_mkdir(vfs_node_t *dir, const char *name, uint8_t len,
     if (read_inode(fs, dir->ino, &par)) {
         par.i_links_count++;
         write_inode(fs, dir->ino, &par);
+    }
+
+    /* Count this directory in its group, the way e2fsck recounts it. */
+    ext2_bgd_t bgd;
+    if (read_bgd(fs, (ino - 1) / fs->inodes_per_group, &bgd, NULL, NULL)) {
+        if (bgd.bg_used_dirs_count != UINT16_MAX) bgd.bg_used_dirs_count++;
+        write_bgd(fs, (ino - 1) / fs->inodes_per_group, &bgd);
     }
 
     vfs_node_put(child);
@@ -1314,20 +1580,7 @@ static int unlink_in(vfs_node_t *parent, const char *name, uint8_t len)
        owned was leaked.  Directories go through node_rmdir. */
     if ((inode.i_mode & 0xf000U) == EXT2_IMODE_DIR) return -VFS_EISDIR;
 
-    if (inode.i_links_count > 0) inode.i_links_count--;
-
-    if (inode.i_links_count == 0) {
-        /* Retire the cached node (dropping its pages) before the blocks are
-           freed, so no stale copy outlives the inode. */
-        vfs_node_forget(parent->sb, ino);
-        free_inode_blocks(fs, &inode);
-        inode.i_size   = 0;
-        inode.i_blocks = 0;
-        write_inode(fs, ino, &inode);
-        free_inode(fs, ino);
-    } else {
-        write_inode(fs, ino, &inode);
-    }
+    drop_link(fs, ino, &inode);
 
     if (!dir_remove_entry(parent, name)) return -VFS_EIO;
     return 0;
@@ -1369,13 +1622,15 @@ static int node_rmdir(vfs_node_t *dir, const char *name, uint8_t len)
         return -VFS_EIO;
     }
 
-    vfs_node_forget(dir->sb, ino);
-    free_inode_blocks(fs, &inode);
-    inode.i_size        = 0;
-    inode.i_blocks      = 0;
-    inode.i_links_count = 0;
-    write_inode(fs, ino, &inode);
-    free_inode(fs, ino);
+    release_inode(fs, ino, &inode);
+
+    /* One directory fewer in its group (see node_mkdir). */
+    ext2_bgd_t bgd;
+    uint32_t group = (ino - 1) / fs->inodes_per_group;
+    if (read_bgd(fs, group, &bgd, NULL, NULL)) {
+        if (bgd.bg_used_dirs_count > 0) bgd.bg_used_dirs_count--;
+        write_bgd(fs, group, &bgd);
+    }
 
     /* The child's ".." no longer references the parent. */
     ext2_inode_t pinode;
@@ -1407,19 +1662,32 @@ static int node_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
     if (!read_inode(fs, src_ino, &src_inode)) return -VFS_EIO;
     uint8_t ftype = ((src_inode.i_mode & 0xF000u) == 0x4000u) ? 2 : 1;
 
-    /* If dest exists, remove it (files only; refuse to overwrite a dir).
-       unlink_in also retires the destination's cached node. */
+    /* A directory cannot move into its own subtree: the move would detach it
+       from the root and close a loop of ".." links (mv /a /a/b/c). */
+    if (ftype == 2 && dir_is_within(newdir, src_ino)) return -VFS_EINVAL;
+
+    /* A destination that exists is replaced (files only; refuse to overwrite a
+       dir).  Its entry goes first, so the new entry can be added unambiguously
+       -- removing by name could not tell two same-named entries apart -- but
+       its inode is only released once the move has succeeded: a rename that
+       fails must leave the destination file as it was. */
+    ext2_inode_t victim;
+    bool have_victim = false;
     if (dst_ino) {
-        ext2_inode_t dst_inode;
-        if (!read_inode(fs, dst_ino, &dst_inode)) return -VFS_EIO;
-        if ((dst_inode.i_mode & 0xF000u) == 0x4000u) return -VFS_EISDIR;
-        int r = unlink_in(newdir, nnm, nlen);
-        if (r) return r;
+        if (!read_inode(fs, dst_ino, &victim)) return -VFS_EIO;
+        if ((victim.i_mode & 0xF000u) == 0x4000u) return -VFS_EISDIR;
+        if (!dir_remove_entry(newdir, nnm)) return -VFS_EIO;
+        have_victim = true;
     }
 
-    if (!dir_add_entry(newdir, nnm, src_ino, ftype)) return -VFS_EIO;
+    int r = dir_add_entry(newdir, nnm, src_ino, ftype);
+    if (r) {
+        if (have_victim) dir_add_entry(newdir, nnm, dst_ino, 1);
+        return r;
+    }
     if (!dir_remove_entry(olddir, onm)) {
         dir_remove_entry(newdir, nnm);
+        if (have_victim) dir_add_entry(newdir, nnm, dst_ino, 1);
         return -VFS_EIO;
     }
 
@@ -1451,7 +1719,25 @@ static int node_rename(vfs_node_t *olddir, const char *oname, uint8_t olen,
             vfs_mapping_invalidate(src);
             vfs_node_put(src);
         }
+
+        /* ".." is a link to the parent, so the move carries a link from the
+           old parent to the new one.  Without this the old parent's count
+           went stale on every cross-directory mv of a directory, which
+           e2fsck (and the oracle's link recount) both flag. */
+        ext2_inode_t parent;
+        if (read_inode(fs, olddir->ino, &parent) && parent.i_links_count > 0) {
+            parent.i_links_count--;
+            write_inode(fs, olddir->ino, &parent);
+        }
+        if (read_inode(fs, newdir->ino, &parent) &&
+            parent.i_links_count != UINT16_MAX) {
+            parent.i_links_count++;
+            write_inode(fs, newdir->ino, &parent);
+        }
     }
+
+    /* Now that the name has moved, the file it replaced can go. */
+    if (have_victim) drop_link(fs, dst_ino, &victim);
 
     return 0;
 }
@@ -1488,8 +1774,7 @@ static int node_chown(vfs_node_t *n, uint32_t uid, uint32_t gid)
     ext2_fs_t *fs = fs_of(n);
     ext2_inode_t inode;
     if (!read_inode(fs, n->ino, &inode)) return -VFS_EIO;
-    inode.i_uid = (uint16_t)uid;
-    inode.i_gid = (uint16_t)gid;
+    inode_set_owner(&inode, uid, gid);
     if (!write_inode(fs, n->ino, &inode)) return -VFS_EIO;
     n->uid = uid;
     n->gid = gid;

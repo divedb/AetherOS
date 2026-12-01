@@ -185,6 +185,11 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
     vfs_mapping_t *m = node->mapping;
     const uint8_t *src = (const uint8_t *)buf;
     uint64_t done = 0;
+    /* The node's size after this write is the end of the last span the
+       filesystem persisted, never simply what was asked for: a write that
+       stops part-way (full disk) must not advertise bytes the disk never
+       took, in the returned count or in the node. */
+    uint64_t persisted = node->size;
 
     while (done < size) {
         uint64_t cur = off + done;
@@ -208,19 +213,31 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
             if (pin + n > p->dirty_to) p->dirty_to = pin + n;
         }
 
-        /* The writepage tail persists a grown size, so raise it first. */
-        if (off + done + n > node->size) node->size = off + done + n;
-
-        /* Write-through: persist before the next page_get can evict. */
-        if (m->a_ops->writepage(m, p) != 0) {
-            p->dirty_from = UINT32_MAX;
-            return done ? (int64_t)done : -VFS_ENOSPC;
-        }
+        /* Write-through: persist before the next page_get can evict.  On
+           failure writepage lowers dirty_to to what it kept of the span. */
+        int err = m->a_ops->writepage(m, p);
+        uint64_t end = ((uint64_t)idx << VFS_PAGE_SHIFT) + p->dirty_to;
         p->dirty_from = UINT32_MAX;
         p->dirty_to   = 0;
+        /* Only the part of the page inside this write's span counts, and only
+           ahead of where the span started: a page whose first block failed
+           contributes nothing, however far into the file it sits. */
+        if (end > cur) {
+            if (end - cur > n) end = cur + n;
+            if (end > persisted) persisted = end;
+        }
 
+        if (err != 0) {
+            /* Report what the filesystem actually kept: a short write must
+               not advertise bytes the disk never took, in the returned count
+               or in the node's size. */
+            node->size = persisted;
+            if (end > cur) done += end - cur;
+            return done ? (int64_t)done : err;
+        }
         done += n;
     }
+    node->size = persisted;
     return (int64_t)done;
 }
 

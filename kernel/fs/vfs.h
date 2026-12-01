@@ -43,7 +43,9 @@
 /// \brief Negative errno values, mirroring the ABI the syscall layer reports.
 ///
 /// Every function in this header that can fail returns one of these negated.
-enum {
+/// The values are Linux's errno numbers: the syscall layer passes them to
+/// userland unchanged, and userland compares them against the usual names.
+typedef enum {
     VFS_EPERM        = 1,   ///< Operation not permitted.
     VFS_ENOENT       = 2,   ///< No such file or directory.
     VFS_EIO          = 5,   ///< Physical I/O error.
@@ -56,11 +58,12 @@ enum {
     VFS_EISDIR       = 21,  ///< Target is a directory where a file is required.
     VFS_EINVAL       = 22,  ///< Malformed arguments or path.
     VFS_EMFILE       = 24,  ///< Descriptor/entry table is full.
-    VFS_ENOSPC       = 28,  ///< No free blocks left on the device.
+    VFS_EFBIG        = 27,  ///< File larger than the filesystem can map.
+    VFS_ENOSPC       = 28,  ///< No free blocks (or inodes) left on the device.
     VFS_EPIPE        = 32,  ///< Writing to a pipe whose readers are all gone.
     VFS_ENAMETOOLONG = 36,  ///< A path component exceeds the buffer bound.
     VFS_ENOTEMPTY    = 39,  ///< Directory still has entries.
-};
+} vfs_errno_t;
 
 /// \brief Inode type bits (ext2 layout, which is what the on-disk formats use).
 #define VFS_S_IFMT  0xf000u

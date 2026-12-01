@@ -54,9 +54,14 @@ typedef struct vfs_as_ops {
     int (*readpage)(vfs_mapping_t *m, vfs_page_t *page);
 
     /// \brief Write one page's dirty range back to the file.
+    ///
+    /// On failure the range must still tell the truth: leave `dirty_to` at
+    /// the end of the part of the span that was persisted, so the caller can
+    /// return a short count matching what the device took.
     /// \param m     the mapping owning the page.
     /// \param page  the page whose [dirty_from, dirty_to) range to persist.
-    /// \return 0 on success, -VFS_ENOSPC/-VFS_EIO on failure.
+    /// \return 0 on success, or a negative `VFS_E*` (-VFS_ENOSPC, -VFS_EFBIG,
+    ///         -VFS_EIO) on failure.
     int (*writepage)(vfs_mapping_t *m, vfs_page_t *page);
 } vfs_as_ops_t;
 
