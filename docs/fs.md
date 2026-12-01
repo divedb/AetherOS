@@ -2168,7 +2168,7 @@ valid across refactors.
   injection), `test_gpt` (label parsing and both GPT checksums),
   `test_ext2oracle` (every ext2 mutation re-verified on disk by an
   independent checker, through full-disk and full-inode-table exhaustion).
-  Total 15099 assertions per boot.
+  Total 20632 assertions per boot.
 - **Boot + userland tests in CI**: QEMU scripts drive a real login session
   and `/bin` programs over serial (Makefile `boot-test`,
   `userland-test`).
@@ -2679,14 +2679,16 @@ revisited — recorded in §12.
 ## 11. Implementation roadmap
 
 Dependency-ordered; each phase is independently testable and leaves the
-boot/userland CI green. Sizes are guesses for sequencing only.
+boot/userland CI green. Sizes are guesses for sequencing only. The rows keep
+their original numbers, but phases 2 and 3 are taken the other way round —
+see the order note under the table.
 
 | Phase | Name | Depends on | One-line outcome |
 |---|---|---|---|
 | 0 | Prerequisites | — | **done:** mutex bug root-caused+fixed, ramblk + fault injection + write journal, ktrace failure diagnostics, ext2 oracle in ktest (crash-*cut* replay itself lands with phase-6 writeback, where cuts become meaningful) |
 | 1 | ext2 correctness hardening | 0 | **done:** feature-flag gate, rename link counts, size-high word + 32-bit owner ids, GPT CRCs, errno fidelity — oracle-verified |
-| 2 | Path resolution + dentry cache | 0 | walk cursor (single-pass, single resolve for O_CREAT), positive+negative dent cache with LRU cap |
-| 3 | Metadata through the page cache | 2 | scratch buffer and raw metadata blocks gone; bitmap/BGD/inode blocks cached and batched-dirty |
+| 2 | Path resolution + dentry cache | 0 (taken after 3) | walk cursor (single-pass, single resolve for O_CREAT), positive+negative dent cache with LRU cap |
+| 3 | Metadata through the page cache | 0 | **done:** metadata and pointer blocks in a per-mount page cache, one write-back per operation; boot reads 30,345 → 453 sectors |
 | 4 | Locking split | 3 | global VFS mutex → per-sb mutex + directory single-flight + documented order; torture test |
 | 5 | Block layer rebuild | 0 (parallel to 2-4) | bio/request/complete contract, IRQ drivers, flush op, capacity, SG; blocking façade for old callers |
 | 6 | Writeback + fsync | 3,4,5 | dirty pages, writepages, flusher thread, fsync + error cursors; crash-cut suite green |
@@ -2694,6 +2696,20 @@ boot/userland CI green. Sizes are guesses for sequencing only.
 | 8 | Mount table + ramfs | 4,7 | runtime mount/unmount, tmpfs for /tmp via registry, root selection without content probe |
 | 9 | mmap (read-only, then shared) | 6,8 | file-backed VMAs over readpage; truncate/fault coherence |
 | 10 | Journal (optional) | 6 | minimal write-ahead log for metadata; power-loss suite |
+
+*Order note (2026-12-01).* Phase 3 is taken before phase 2. The table used
+to make 3 depend on 2, but nothing in phase 3's text uses the dentry cache,
+and after phase 1 the case for the order had reversed:
+
+- Phase 3 is the larger win and the contained one. Every inode read was two
+  raw device reads through the shared scratch buffer, at 22 call sites --
+  each path component, each `stat`, each create, unlink and write -- and
+  phase 1 added more of them. A dentry cache only removes lookups of names
+  already resolved.
+- Phase 2 is the riskier work: stale-name coherence, and invalidation
+  hooks in every mutator. Phase 3 touches one driver's I/O helpers.
+- Phase 4 needs phase 3 either way: the scratch buffer and the raw metadata
+  writes are what keep the global mutex in place.
 
 Details per phase (objectives, components, tests, acceptance, risks):
 
@@ -2859,6 +2875,86 @@ data hits disk). Tests: allocation counters (device-write count per
 create drops); crash-cut still green because ordering is unchanged in
 call order. Risks: medium — the subtle part is keeping write-through
 ordering while reads come from cache; the write journal verifies.
+
+*Status: **implemented** (2026-12-02).*
+
+- **What it is.** A per-mount cache of up to 64 partition pages — PMM
+  pages, which the device reads and writes in place — holding everything
+  on the volume that is not file or directory data: the superblock, the
+  group descriptors, both bitmaps, the inode table, and the blocks of
+  block pointers. `fs->scratch` is gone, and so is the PMM page allocated
+  for every raw block read and write; one bounce page per mount remains,
+  for a directory's new block. This is not the "directory-mapping pattern"
+  the paragraph above names: metadata got its own cache rather than
+  sharing the data pages' global LRU, because it should not compete with
+  file data for those 1024 pages and needs a dirty bitmap to put
+  neighbouring blocks of a page in one write.
+- **Write-back is per operation.** Mutators edit the cache and mark
+  blocks dirty; a wrapper around every entry point (`op_flush`) writes
+  each dirty run back before returning, so a returned call is still on
+  disk. The paragraph above is wrong where it says the phase "only
+  changes what is re-read, not when data hits disk" and that "ordering
+  is unchanged in call order". Within an operation, data blocks reach the
+  device as each page is written and all of the metadata at the end. A
+  cut inside an operation can therefore leave it partly applied — a file
+  whose newest data reads back as a hole, blocks allocated but
+  unreferenced — which is repairable, and the same class of state a cut
+  between two fields produced before. The crash-cut harness that would
+  measure it is phase 6's.
+- **Pointer blocks are cached too**, which the paragraph did not list.
+  They were the expensive part: every block of every page of a file past
+  its direct blocks re-read its pointer block, four device reads per
+  4 KiB page.
+- **Directory entries are edited in place**, in the directory's own
+  page-cache pages, instead of reading the block raw and dropping the
+  cached copy afterwards.
+- **Blocks are no longer zeroed at allocation.** Every caller writes the
+  block it takes, in full, before anything can read it: the write path
+  writes whole blocks and fills a partially written page with zeros
+  wherever it has no block; new directory blocks are written whole; new
+  pointer blocks are zeroed, and written to the device, before anything
+  can name them. A block's cached copy from an earlier role is never
+  consulted, since data is only read through the page cache and a block
+  is zeroed in the cache by the time it becomes a pointer block again.
+  No block is dropped from the cache when freed or allocated. The oracle
+  now walks a block through each of those changes of role.
+- **Measured**, on the AHCI and USB legs, identical across three boots:
+
+  | | before | after |
+  |---|---|---|
+  | sectors read during boot | 30,345 | 453 |
+  | sectors written during boot | 4,982 | 4,324 |
+
+  Per operation on a warm ramblk image (device calls, read / written):
+
+  | Operation | before | after |
+  |---|---|---|
+  | lookup, stat | 5 / 0 and 2 / 0 | 0 / 0 |
+  | create | 14 / 6 | 0 / 4 |
+  | write 4 KiB to a new file | 16 / 21 | 0 / 6 |
+  | write 20 KiB | 79 / 101 | 1 / 24 |
+  | unlink that file | 76 / 68 | 0 / 4 |
+
+  Under QEMU the boot itself is about a second faster, 9 s to 8 s at the
+  boot script's one-second granularity: the emulated disk answers in
+  microseconds, so most of the boot was never I/O. On real hardware, where
+  every read is a polled command, the gain should be larger; not measured.
+- **Tests.** Boot count 15099 → 20632. The oracle asserts each
+  operation's device cost; walks one block through its changes of role
+  (pointer block, data block behind a hole, directory block); and writes,
+  reads back and frees a file with 140 second-level pointer blocks — more
+  than the cache holds pages, so the walk evicts pages it is reading
+  through — with the oracle green at each step. `vfs_report_boot_io`
+  prints the yardstick at the end of every boot. `test_cache`'s delete
+  test compared node addresses across a free and read the freed node's
+  fields; it compares attributes now.
+- **What this leaves phase 4.** The cache has no locking of its own; the
+  global VFS mutex is what makes it safe, so the locking split has to
+  give it one before that mutex goes. Page 0 is pinned, because the
+  superblock lives in it; the rest is least-recently-used, and there are
+  no cache statistics. The split's stated precondition — the scratch
+  buffer and the raw metadata writes gone — is met; the lost-timer bug is
+  the remaining one.
 
 **Phase 4 — locking split.** Replace the global mutex with per-sb mutex
 (+ the directory single-flight from phase 2, + page/hash spinlocks
