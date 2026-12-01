@@ -93,6 +93,7 @@ KERNEL_C_SRCS := \
 	kernel/test/test_vfsperm.c \
 	kernel/test/test_pipe.c \
 	kernel/test/test_ramblk.c \
+	kernel/test/test_gpt.c \
 	kernel/test/test_ext2oracle.c \
 	kernel/test/test_cred.c \
 	kernel/test/tests.c

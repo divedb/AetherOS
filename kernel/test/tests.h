@@ -34,6 +34,8 @@ void test_vfsperm_run(void);
 void test_pipe_run(void);
 /// \brief Run the memory-backed block device suite.
 void test_ramblk_run(void);
+/// \brief Run the GPT partition-table suite (label parsing + checksums).
+void test_gpt_run(void);
 /// \brief Run the hermetic ext2 mutation + on-disk oracle suite.
 void test_ext2oracle_run(void);
 /// \brief Run the credential suite.

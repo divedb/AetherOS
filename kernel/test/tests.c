@@ -17,6 +17,7 @@ void ktest_run_all(void)
 	test_vfsperm_run();
 	test_pipe_run();
 	test_ramblk_run();
+	test_gpt_run();
 	test_ext2oracle_run();
 	test_cred_run();
 	ktest_report();

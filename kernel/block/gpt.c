@@ -1,5 +1,6 @@
 #include "block/gpt.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lib/string.h"
@@ -8,6 +9,9 @@
 
 /* GPT header magic: "EFI PART" */
 #define GPT_SIGNATURE  0x5452415020494645ULL
+
+/* The scratch page gpt_read reads through: eight 512-byte sectors per call. */
+#define GPT_IO_BYTES    4096u
 
 typedef struct {
     uint64_t signature;
@@ -37,28 +41,53 @@ typedef struct {
 
 static const uint8_t zero_guid[16] = {0};
 
+/* CRC-32 as the UEFI spec defines it for the GPT: the reflected IEEE 802.3
+   polynomial 0xedb88320, seeded and finalized with 0xffffffff -- the value
+   zlib's crc32(), parted and sgdisk all compute.  Bitwise rather than
+   table-driven: it runs once per boot, over a header and a few KiB of entries.
+   `crc` seeds the run, so an array can be checksummed a chunk at a time. */
+static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len)
+{
+    uint32_t c = ~crc;
+    while (len-- != 0) {
+        c ^= *data++;
+        for (int bit = 0; bit < 8; bit++) {
+            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        }
+    }
+    return ~c;
+}
+
 int gpt_read(blkdev_t *dev, gpt_partition_t *parts, int max)
 {
-    /* Allocate a scratch page for sector reads. */
     uint64_t buf_phys = pmm_alloc_page();
     if (buf_phys == PMM_ALLOC_FAILED) return 0;
     uint8_t *buf = (uint8_t *)(uintptr_t)(vmm_direct_map_base() + buf_phys);
 
-    /* Read LBA 1: GPT header. */
-    if (!blkdev_read(dev, 1, 1, buf)) {
-        pmm_free_page(buf_phys);
-        return 0;
-    }
-
+    int found = 0;
     gpt_header_t hdr;
+
+    /* Read LBA 1: the primary GPT header. */
+    if (!blkdev_read(dev, 1, 1, buf)) goto out;
     memcpy(&hdr, buf, sizeof(hdr));
 
-    if (hdr.signature != GPT_SIGNATURE) {
-        pmm_free_page(buf_phys);
-        return 0;
+    /* The header vouches for itself before it can vouch for anything else:
+       it is the primary one (MyLBA is the sector it was read from), it states
+       a sane size, and it carries the CRC of its first HeaderSize bytes with
+       the CRC field itself zeroed (UEFI 2.x, "GPT Header").  A header used to
+       be believed as far as its signature: one flipped bit in the entry
+       array's location or size was enough to send this walk anywhere. */
+    if (hdr.signature != GPT_SIGNATURE || hdr.my_lba != 1 ||
+        hdr.header_size < sizeof(gpt_header_t) || hdr.header_size > 512u) {
+        goto out;
     }
+    uint8_t *crc_field = buf + offsetof(gpt_header_t, header_crc32);
+    uint32_t crc_stored;
+    memcpy(&crc_stored, crc_field, sizeof(crc_stored));
+    memset(crc_field, 0, sizeof(crc_stored));
+    uint32_t crc = crc32_update(0, buf, hdr.header_size);
+    if (crc != crc_stored) goto out;
 
-    int found = 0;
     uint64_t entry_lba   = hdr.partition_entry_lba;
     uint32_t entry_size  = hdr.size_of_partition_entry;
     uint32_t entry_count = hdr.num_partition_entries;
@@ -69,31 +98,37 @@ int gpt_read(blkdev_t *dev, gpt_partition_t *parts, int max)
        sector. Also cap the entry count to a sane maximum. */
     if (entry_size < sizeof(gpt_entry_t) || entry_size > 512U ||
         (512U % entry_size) != 0U || entry_count > 4096U) {
-        pmm_free_page(buf_phys);
-        return 0;
+        goto out;
     }
 
-    /* Walk partition entries (one sector holds 512/entry_size entries). */
-    uint32_t per_sector = 512U / entry_size;
+    /* Walk the partition entry array.  Every byte of it is read however few
+       partitions are wanted, because its CRC -- over exactly NumberOfPartition-
+       Entries * SizeOfPartitionEntry bytes -- has to match before any entry in
+       it can be believed.  Entries are collected on the way and only count if
+       the checksum does in the end. */
+    uint32_t array_bytes = entry_count * entry_size;
+    uint32_t crc_entries = 0;
+    for (uint32_t off = 0; off < array_bytes; off += GPT_IO_BYTES) {
+        uint32_t want = array_bytes - off;
+        if (want > GPT_IO_BYTES) want = GPT_IO_BYTES;
+        uint32_t sectors = (want + 511u) / 512u;
+        if (!blkdev_read(dev, entry_lba + off / 512u, sectors, buf)) goto out;
 
-    for (uint32_t i = 0; i < entry_count && found < max; ++i) {
-        uint64_t lba = entry_lba + i / per_sector;
-        uint32_t slot = i % per_sector;
+        crc_entries = crc32_update(crc_entries, buf, want);
+        for (uint32_t pos = 0; pos < want && found < max; pos += entry_size) {
+            const gpt_entry_t *e = (const gpt_entry_t *)(buf + pos);
+            /* Skip empty entries (all-zero type GUID). */
+            if (memcmp(e->type_guid, zero_guid, 16) == 0) continue;
 
-        if (slot == 0) {
-            if (!blkdev_read(dev, lba, 1, buf)) break;
+            parts[found].first_lba = e->first_lba;
+            parts[found].last_lba  = e->last_lba;
+            memcpy(parts[found].type_guid, e->type_guid, 16);
+            ++found;
         }
-
-        gpt_entry_t *e = (gpt_entry_t *)(buf + slot * entry_size);
-        /* Skip empty entries (all-zero type GUID). */
-        if (memcmp(e->type_guid, zero_guid, 16) == 0) continue;
-
-        parts[found].first_lba = e->first_lba;
-        parts[found].last_lba  = e->last_lba;
-        memcpy(parts[found].type_guid, e->type_guid, 16);
-        ++found;
     }
+    if (crc_entries != hdr.partition_entry_crc32) found = 0;
 
+out:
     pmm_free_page(buf_phys);
     return found;
 }
