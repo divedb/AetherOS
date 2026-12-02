@@ -1,0 +1,18 @@
+{
+    // Ctrl+S runs clang-format over the file, using the repository's
+    // .clang-format at the root.  The formatter is the Microsoft C/C++
+    // extension's built-in clang-format driver; it finds clang-format on
+    // the PATH (in WSL: /usr/bin/clang-format).  If you use the clangd
+    // extension instead, change both defaultFormatter entries to
+    // "llvm-vs-code-extensions.vscode-clangd" -- it honours the same
+    // .clang-format file.
+    "[c]": {
+        "editor.defaultFormatter": "ms-vscode.cpptools",
+        "editor.formatOnSave": true
+    },
+    "[cpp]": {
+        "editor.defaultFormatter": "ms-vscode.cpptools",
+        "editor.formatOnSave": true
+    },
+    "C_Cpp.formatting": "clangFormat"
+}
