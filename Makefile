@@ -112,7 +112,11 @@ KERNEL_ASM_SRCS := \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm
 
-BOOT_C_SRCS := boot/x86_64/uefi/main.c
+BOOT_C_SRCS := \
+	boot/x86_64/uefi/main.c \
+	boot/x86_64/uefi/platform.c \
+	boot/x86_64/uefi/elf.c \
+	boot/x86_64/uefi/paging.c
 
 TRAMPOLINE_BIN := $(BUILD_DIR)/smp_trampoline.bin
 HELLO_ELF := $(BUILD_DIR)/hello.elf
