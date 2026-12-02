@@ -139,4 +139,44 @@ void test_vmm_run(void)
 
 		vmm_space_destroy(space);
 	}
+
+	/* --- kernel-half mappings reach spaces created earlier (audit P13) ---
+
+	   Address spaces snapshot the kernel half of the PML4 at creation.  A
+	   kernel-half PML4 slot that only filled in later would be missing from
+	   every space already running, so a post-boot mapping there would be
+	   invisible to them -- the reason all 256 slots are pre-populated with
+	   (empty) PDPTs at boot.  Exercise exactly that: snapshot first, map a
+	   slot that was empty at boot, then look the mapping up through the
+	   snapshot's own tables. */
+
+	/* PML4 slot 280: empty at boot (direct map 256, memmap 272, heap 288). */
+#define TEST_KVIRT 0xffff8c0000000000ULL
+
+	uint64_t kp = pmm_alloc_page();
+	uint64_t child = vmm_space_create();   /* snapshot BEFORE the mapping */
+	KTEST_ASSERT(kp != PMM_ALLOC_FAILED);
+	KTEST_ASSERT(child != 0U);
+	if (kp != PMM_ALLOC_FAILED && child != 0U) {
+		KTEST_ASSERT(vmm_map(TEST_KVIRT, kp, VMM_WRITABLE | VMM_NX));
+
+		volatile uint64_t *kptr = (volatile uint64_t *)(uintptr_t)TEST_KVIRT;
+		*kptr = 0x1234567890abcdefULL;
+		KTEST_ASSERT(*kptr == 0x1234567890abcdefULL);
+
+		uint64_t child_pte = 0;
+		KTEST_ASSERT(vmm_space_pte_peek(child, TEST_KVIRT, &child_pte));
+		KTEST_ASSERT((child_pte & 0x000ffffffffff000ULL) == kp);
+		KTEST_ASSERT((child_pte & VMM_NX) != 0);
+
+		/* Exactly one page: the neighbour is absent in both views. */
+		uint64_t absent = 1;
+		KTEST_ASSERT(!vmm_pte_peek(TEST_KVIRT + 0x1000ULL, &absent));
+		KTEST_ASSERT(!vmm_space_pte_peek(child, TEST_KVIRT + 0x1000ULL,
+						 &absent));
+
+		KTEST_ASSERT(vmm_unmap(TEST_KVIRT));
+		pmm_free_page(kp);
+		vmm_space_destroy(child);
+	}
 }

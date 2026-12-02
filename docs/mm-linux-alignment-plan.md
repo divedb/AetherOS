@@ -1,15 +1,26 @@
 # Design: aligning the MM subsystem with Linux
 
-Status: PLANNING — nothing implemented. Grounded in the tree as of the
-clang-format branch (after the P13 locking/shootdown fixes) and verified
-file by file: kernel/mm/{pmm,vmm,heap,uaccess}.*, arch/x86_64/tlb.*,
-fs/exec.c, fs/pagecache/, the #PF path in idt.c, the reaper in sched.c,
-the boot page-table build, and the audits in docs/. It extends — and keeps
-the ordering of — the roadmap already sketched in docs/audit-2026-08-14.md
-("a VMA list + a page-fault handler, in that order: demand paging → stack
-auto-growth → copy-on-write → fork → mmap") by adding the physical-layer
-work Linux does *underneath* those features, which the audit assumes but
-does not schedule.
+Status: Phase 0 IMPLEMENTED and verified (boot smoke test on both the AHCI
+and USB legs, 21330 ktest assertions, 0 failed; userland session test
+green).  Grounded in the tree as of the clang-format branch (after the P13
+locking/shootdown fixes) and verified file by file: kernel/mm/{pmm,vmm,
+heap,uaccess}.*, arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path
+in idt.c, the reaper in sched.c, the boot page-table build, and the audits
+in docs/. It extends — and keeps the ordering of — the roadmap already
+sketched in docs/audit-2026-08-14.md ("a VMA list + a page-fault handler,
+in that order: demand paging → stack auto-growth → copy-on-write → fork →
+mmap") by adding the physical-layer work Linux does *underneath* those
+features, which the audit assumes but does not schedule.
+
+Deviations from the plan as written, taken during Phase 0:
+
+- `pmm_free_page` drops one reference and pools the page at zero (Linux's
+  `put_page` semantics) rather than requiring the count to be pre-dropped
+  to zero.  More Linux-faithful, and every existing single-owner caller
+  behaves exactly as before.
+- "Count resident pages per mm" landed as a `resident_pages` counter on
+  `struct process`, seeded from the loader's new page count — there is no
+  mm to hang it from until Phase 3, which is when it becomes enforced.
 
 ## The one-sentence version
 

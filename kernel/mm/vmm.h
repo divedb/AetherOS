@@ -23,6 +23,8 @@ void vmm_harden_direct_map(void);
    hardware. _pte for 4 KiB leaves, _pde for large-page mappings (direct map). */
 bool vmm_pte_peek(uint64_t virt, uint64_t *out);
 bool vmm_pde_peek(uint64_t virt, uint64_t *out);
+/* Same as vmm_pte_peek, but against an explicit (not installed) space. */
+bool vmm_space_pte_peek(uint64_t pml4_phys, uint64_t virt, uint64_t *out);
 bool vmm_virt_to_phys(uint64_t virtual_address, uint64_t *physical_address);
 uint64_t vmm_direct_map_base(void);
 uint64_t vmm_pml4_phys(void);

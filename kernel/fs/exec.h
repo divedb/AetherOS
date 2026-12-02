@@ -8,6 +8,9 @@ typedef struct {
     uint64_t entry;    /* user-mode entry point (RIP) */
     uint64_t user_sp;  /* initial user stack pointer (RSP) */
     uint64_t cr3;      /* PML4 physical address for the new address space */
+    /* Data pages resident in the new space (segments + stack, no page-table
+       pages): the seed of the loader's page accounting. */
+    uint64_t pages;
 } elf_load_result_t;
 
 /* Load an ELF64 executable image into a fresh address space.

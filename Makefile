@@ -56,6 +56,7 @@ KERNEL_C_SRCS := \
 	kernel/gui/window.c \
 	kernel/lib/string.c \
 	kernel/mm/heap.c \
+	kernel/mm/page.c \
 	kernel/mm/pmm.c \
 	kernel/mm/uaccess.c \
 	kernel/mm/vmm.c \

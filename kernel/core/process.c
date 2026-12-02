@@ -234,6 +234,7 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     }
 
     proc->cr3         = r->cr3;
+    proc->resident_pages = r->pages;
     proc->exited      = false;
     proc->refs        = 0;
     proc->reaped      = false;

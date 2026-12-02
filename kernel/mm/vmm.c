@@ -54,6 +54,8 @@ static uint64_t *phys_to_virt(uint64_t physical_address)
 	return (uint64_t *)(uintptr_t)(direct_map + physical_address);
 }
 
+static void prepopulate_kernel_half(void);
+
 void vmm_init(const struct os_boot_info *boot_info)
 {
 	direct_map = boot_info->direct_map_base;
@@ -69,6 +71,52 @@ void vmm_init(const struct os_boot_info *boot_info)
 	if (active_pml4_phys != boot_info->page_table_root) {
 		panic("bootloader page-table handoff mismatch");
 	}
+
+	prepopulate_kernel_half();
+}
+
+/* Fill every empty kernel-half PML4 slot with a present-but-empty PDPT
+ * (audit P13).  Address spaces snapshot these 256 entries at creation, so a
+ * slot that only becomes present later would be missing from every space
+ * already running -- a kernel-half mapping made post-boot would be invisible
+ * to them.  With all slots present from the start, the whole kernel half is
+ * one shared, mutable hierarchy: every space's PML4 points at the same PDPTs,
+ * and a later vmm_map descends through and edits tables they all share.
+ *
+ * Costs up to 254 pages (1 MiB): every kernel-half slot except the direct
+ * map's (256) and the kernel text's (511), which the loader filled.  No TLB
+ * flush is needed: the slots were absent, so nothing can hold a translation
+ * through them.  The empty PDPTs carry no NX: on an intermediate entry that
+ * bit would disable execution for the entire subtree, and kernel code lives
+ * in slot 511; leaf PTEs decide executability, as in ensure_table.
+ *
+ * Must run after pmm_init (it allocates) and before the first address space
+ * is created, which vmm_init's place in the boot order guarantees. */
+static void prepopulate_kernel_half(void)
+{
+	uint64_t populated = 0;
+
+	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
+	uint64_t *pml4 = phys_to_virt(active_pml4_phys);
+	for (uint64_t i = 256U; i < 512U; ++i) {
+		if ((pml4[i] & PAGE_PRESENT) != 0) {
+			continue;
+		}
+		uint64_t page = pmm_alloc_page();
+		if (page == PMM_ALLOC_FAILED) {
+			spinlock_release_irqrestore(&vmm_lock, f);
+			panic("vmm: kernel-half pre-population out of memory");
+		}
+		uint64_t *pdpt = phys_to_virt(page);
+		memset(pdpt, 0, OS_PAGE_SIZE);
+		pml4[i] = (page & PAGE_MASK) | PAGE_PRESENT | PAGE_WRITABLE;
+		++populated;
+	}
+	spinlock_release_irqrestore(&vmm_lock, f);
+
+	serial_write("vmm: kernel half pre-populated (");
+	serial_write_dec(populated);
+	serial_write(" pdpts)\n");
 }
 
 /* Mark the whole direct map non-executable.  It aliases every byte of physical
@@ -220,17 +268,18 @@ static uint64_t *ensure_table(uint64_t *table, uint64_t index)
 	return phys_to_virt(table[index] & PAGE_MASK);
 }
 
-/* Walks existing page tables to the PTE for virt (4K granularity).
-   Returns a pointer to the PTE slot, or NULL if any intermediate table
-   is absent or is a large page. The returned PTE may itself be 0. */
-static uint64_t *pte_for(uint64_t virt)
+/* Walks existing page tables to the PTE for virt (4K granularity), starting
+   from an explicit PML4. Returns a pointer to the PTE slot, or NULL if any
+   intermediate table is absent or is a large page. The returned PTE may
+   itself be 0. */
+static uint64_t *pte_for_in(uint64_t pml4_phys, uint64_t virt)
 {
 	uint64_t pml4i = (virt >> 39U) & INDEX_MASK;
 	uint64_t pdpti = (virt >> 30U) & INDEX_MASK;
 	uint64_t pdi   = (virt >> 21U) & INDEX_MASK;
 	uint64_t pti   = (virt >> 12U) & INDEX_MASK;
 
-	uint64_t *pml4 = phys_to_virt(active_pml4_phys);
+	uint64_t *pml4 = phys_to_virt(pml4_phys);
 	uint64_t pml4e = pml4[pml4i];
 	if ((pml4e & PAGE_PRESENT) == 0 || (pml4e & PAGE_LARGE) != 0) {
 		return NULL;
@@ -250,6 +299,11 @@ static uint64_t *pte_for(uint64_t virt)
 
 	uint64_t *pt = phys_to_virt(pde & PAGE_MASK);
 	return &pt[pti];
+}
+
+static uint64_t *pte_for(uint64_t virt)
+{
+	return pte_for_in(active_pml4_phys, virt);
 }
 
 /* Read back the raw leaf PTE for `virt`. Lets callers (and the tests) verify
@@ -291,6 +345,21 @@ bool vmm_pde_peek(uint64_t virt, uint64_t *out)
 		return false;
 	}
 	*out = pd[pdi];
+	return true;
+}
+
+/* vmm_pte_peek for an address space that is not installed: walks that
+   space's own tables.  Used to verify what a space can see -- chiefly the
+   tests, which check that kernel-half mappings propagate to spaces created
+   before the mapping was made (the audit P13 property).  4K granularity
+   only, like vmm_pte_peek. */
+bool vmm_space_pte_peek(uint64_t pml4_phys, uint64_t virt, uint64_t *out)
+{
+	uint64_t *pte = pte_for_in(pml4_phys, virt);
+	if (pte == NULL || (*pte & PAGE_PRESENT) == 0) {
+		return false;
+	}
+	*out = *pte;
 	return true;
 }
 
@@ -391,7 +460,10 @@ uint64_t vmm_space_create(void)
 {
 	/* Reads the kernel half of the live PML4, which vmm_map may be extending on
 	   another CPU: without the lock a new address space could capture a
-	   half-installed entry. */
+	   half-installed entry.  Every kernel-half PML4 slot has been present since
+	   boot (prepopulate_kernel_half), so what is copied is the complete set of
+	   top-level entries and they all point at tables shared with the kernel --
+	   later kernel-half mappings reach existing spaces through those tables. */
 	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
 	uint64_t pml4_page = pmm_alloc_page();
 	if (pml4_page == PMM_ALLOC_FAILED) {

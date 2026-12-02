@@ -6,6 +6,7 @@
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
 #include "core/spinlock.h"
+#include "mm/page.h"
 
 /* IRQ-safe: reached from the heap's expand() which can run in the timer ISR. */
 static spinlock_t pmm_lock = SPINLOCK_INIT;
@@ -14,10 +15,22 @@ static spinlock_t pmm_lock = SPINLOCK_INIT;
 #define PMM_MAX_PAGES (PMM_MAX_PHYS_BYTES / OS_PAGE_SIZE)
 #define BITMAP_WORD_BITS 64ULL
 #define PMM_BITMAP_WORDS (PMM_MAX_PAGES / BITMAP_WORD_BITS)
+/* Firmware maps on real UEFI machines stay well under this; overflowing it
+   would mean silently dropping a usable range from the memmap derive. */
+#define PMM_MAX_USABLE_RANGES 128U
 
 static uint64_t pmm_bitmap[PMM_BITMAP_WORDS];
 static uint64_t pmm_total;
 static uint64_t pmm_free;
+
+/* The usable ranges the bitmap was built from, and the highest byte they
+   reach: the memmap's span and derive source (read at boot, before SMP). */
+static struct {
+	uint64_t start;
+	uint64_t end;
+} pmm_usable[PMM_MAX_USABLE_RANGES];
+static uint32_t pmm_usable_count;
+static uint64_t pmm_span_top;
 
 static void bitmap_set(uint64_t page)
 {
@@ -99,6 +112,19 @@ void pmm_init(const struct os_boot_info *boot_info)
 			desc->type == OS_EFI_BOOT_SERVICES_DATA) {
 			uint64_t start = desc->physical_start;
 			uint64_t end = start + desc->number_of_pages * OS_PAGE_SIZE;
+			if (start < PMM_MAX_PHYS_BYTES) {
+				uint64_t clip = (end < PMM_MAX_PHYS_BYTES)
+					? end : PMM_MAX_PHYS_BYTES;
+				if (pmm_usable_count >= PMM_MAX_USABLE_RANGES) {
+					panic("PMM: too many usable memory ranges");
+				}
+				pmm_usable[pmm_usable_count].start = start;
+				pmm_usable[pmm_usable_count].end = clip;
+				++pmm_usable_count;
+				if (clip > pmm_span_top) {
+					pmm_span_top = clip;
+				}
+			}
 			mark_range_free(start, end);
 		}
 	}
@@ -137,6 +163,9 @@ uint64_t pmm_alloc_page(void)
 		uint64_t page = word * BITMAP_WORD_BITS + bit;
 		pmm_bitmap[word] |= 1ULL << bit;
 		--pmm_free;
+		/* Stamps refcount 1 (once the memmap exists): the allocation's own
+		   reference, dropped by a matching pmm_free_page. */
+		page_note_alloc(page * OS_PAGE_SIZE);
 		spinlock_release_irqrestore(&pmm_lock, flags);
 		return page * OS_PAGE_SIZE;
 	}
@@ -144,6 +173,11 @@ uint64_t pmm_alloc_page(void)
 	return PMM_ALLOC_FAILED;
 }
 
+/* Drops one reference.  A page only returns to the pool when its last
+   reference goes: page_ref_get'd pages survive their allocator's free,
+   which is the hook copy-on-write and shared mappings later hang from.
+   Single-referenced pages -- every allocation today -- free exactly as
+   before, and a free of an already-pooled page still panics. */
 void pmm_free_page(uint64_t physical_address)
 {
 	if ((physical_address % OS_PAGE_SIZE) != 0 ||
@@ -157,8 +191,10 @@ void pmm_free_page(uint64_t physical_address)
 		spinlock_release_irqrestore(&pmm_lock, flags);
 		panic("double PMM free");
 	}
-	bitmap_clear(page);
-	++pmm_free;
+	if (page_note_free(physical_address)) {
+		bitmap_clear(page);
+		++pmm_free;
+	}
 	spinlock_release_irqrestore(&pmm_lock, flags);
 }
 
@@ -175,5 +211,33 @@ uint64_t pmm_free_pages(void)
 bool pmm_address_in_range(uint64_t physical_address)
 {
 	return physical_address < PMM_MAX_PHYS_BYTES;
+}
+
+/* ---- Firmware-range bookkeeping, consumed by the memmap (mm/page.c) ----
+   Boot-time, single-CPU, unlocked by construction: page_init runs well
+   before smp_init brings the APs up. */
+
+uint64_t pmm_managed_top(void)
+{
+	return pmm_span_top;
+}
+
+uint64_t pmm_usable_range_count(void)
+{
+	return pmm_usable_count;
+}
+
+void pmm_usable_range(uint64_t index, uint64_t *start, uint64_t *end)
+{
+	if (index >= pmm_usable_count) {
+		panic("PMM: usable range index out of bounds");
+	}
+	*start = pmm_usable[index].start;
+	*end = pmm_usable[index].end;
+}
+
+bool pmm_page_is_used(uint64_t physical_address)
+{
+	return bitmap_test(physical_address / OS_PAGE_SIZE);
 }
 

@@ -179,6 +179,7 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
     out->entry   = eh->e_entry;
     out->user_sp = USER_STACK_TOP - 16ULL;  /* 16-byte aligned below top */
     out->cr3     = cr3;
+    out->pages   = total_pages + USER_STACK_PAGES;
     return true;
 
 fail:

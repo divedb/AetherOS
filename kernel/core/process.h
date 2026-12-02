@@ -19,6 +19,11 @@ struct process {
     uint32_t      ppid;
     struct thread *thread;
     uint64_t      cr3;
+    /* Data pages resident in this process's address space (seeded from the
+       ELF load; page-table pages excluded).  Per-process page accounting,
+       audit P6's "no page budget" -- the enforced cap comes with the VMA
+       layer, which can refuse a mapping; this is the count it will police. */
+    uint64_t      resident_pages;
     fd_table_t    fds;
     cred_t        cred;
     volatile bool    exited;

@@ -31,6 +31,7 @@
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
+#include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "os/bootinfo.h"
@@ -169,6 +170,9 @@ void kernel_main(const struct os_boot_info *boot_info)
 		panic("failed to install stack guard page");
 	}
 	serial_write("kernel: stack guard page installed\n");
+	/* Per-page metadata + refcounts, before the first post-boot allocation
+	   (heap_init) so nothing allocates its way past the memmap derive. */
+	page_init(boot_info);
 	heap_init();
 
 	acpi_init(boot_info->rsdp, boot_info->direct_map_base);

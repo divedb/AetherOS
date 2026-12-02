@@ -36,6 +36,11 @@ void test_userspace_run(void)
         KTEST_ASSERT(r.cr3 != 0);
         /* elf_load must have consumed pages. */
         KTEST_ASSERT(pmm_free_pages() < pages_before);
+        /* The reported page count is the data+stack resident seed: it must
+           be positive and no larger than everything the load consumed (the
+           difference is page-table pages). */
+        KTEST_ASSERT(r.pages > 0);
+        KTEST_ASSERT(r.pages <= pages_before - pmm_free_pages());
         /* vmm_space_destroy must recover all allocated pages. */
         vmm_space_destroy(r.cr3);
         KTEST_ASSERT(pmm_free_pages() == pages_before);
