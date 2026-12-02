@@ -62,4 +62,41 @@ void test_pmm_run(void)
 	   (realmode trampoline home) and the boot PML4 the loader handed over. */
 	KTEST_ASSERT((page_flags(0x0ULL) & PAGE_FLAG_RESERVED) != 0);
 	KTEST_ASSERT((page_flags(vmm_pml4_phys()) & PAGE_FLAG_RESERVED) != 0);
+	/* Descriptor identity and mixed pointer/physical-address ownership. */
+	rp = pmm_alloc_page();
+	KTEST_ASSERT(rp != PMM_ALLOC_FAILED);
+	if (rp == PMM_ALLOC_FAILED) {
+		return;
+	}
+	struct page *desc = pfn_to_page(rp / OS_PAGE_SIZE);
+	KTEST_ASSERT(page_to_pfn(desc) * OS_PAGE_SIZE == rp);
+	KTEST_ASSERT(!page_is_reserved(desc));
+	KTEST_ASSERT(page_count(desc) == 1U);
+	get_page(desc);
+	KTEST_ASSERT(page_get_unless_zero(desc));
+	KTEST_ASSERT(page_count(desc) == 3U);
+	refs_free = pmm_free_pages();
+	put_page(desc);
+	pmm_free_page(rp);
+	KTEST_ASSERT(page_count(desc) == 1U);
+	KTEST_ASSERT(pmm_free_pages() == refs_free);
+	put_page(desc);
+	KTEST_ASSERT(page_count(desc) == 0U);
+	KTEST_ASSERT(pmm_free_pages() == refs_free + 1U);
+
+	/* No intervening allocation: the freed descriptor still identifies
+	   this free page. A failed speculative get must not resurrect it. */
+	KTEST_ASSERT(!page_get_unless_zero(desc));
+	KTEST_ASSERT(page_count(desc) == 0U);
+	KTEST_ASSERT(pmm_free_pages() == refs_free + 1U);
+
+	struct page *reserved = pfn_to_page(0);
+	uint32_t reserved_refs = page_count(reserved);
+	KTEST_ASSERT(page_is_reserved(reserved));
+	KTEST_ASSERT(!page_get_unless_zero(reserved));
+	KTEST_ASSERT(page_count(reserved) == reserved_refs);
+	KTEST_ASSERT(page_to_pfn(pfn_to_page(page_managed_top() /
+					  OS_PAGE_SIZE - 1U)) ==
+		     page_managed_top() / OS_PAGE_SIZE - 1U);
+
 }

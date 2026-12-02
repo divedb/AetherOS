@@ -9,12 +9,30 @@
 #include "arch/x86_64/smp.h"
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
+#include "mm/page.h"
+#include "mm/pmm.h"
 #include "arch/x86_64/nmi_probe.h"
 #include "core/sched/sched.h"
 #include "core/sched/thread.h"
 #include "core/mutex.h"
 #include "core/spinlock.h"
 #include "test/ktrace.h"
+
+/* Each worker owns a reference supplied before publication to the scheduler.
+   Temporary gets/puts contend on one descriptor while that owner stays live. */
+static uint32_t page_refs_done;
+
+static void page_refs_worker(void *arg)
+{
+	struct page *page = arg;
+	for (uint32_t i = 0; i < 128U; ++i) {
+		get_page(page);
+		thread_yield();
+		put_page(page);
+	}
+	put_page(page);
+	__atomic_fetch_add(&page_refs_done, 1U, __ATOMIC_RELEASE);
+}
 
 /* ---- Basic thread completion test ------------------------------------- */
 
@@ -492,6 +510,36 @@ KTEST_ASSERT(ticks_delta < 500U);
 	   the assertion the filesystem wedge would have failed. */
 	KTEST_ASSERT(mutex_try_lock(&defer_mutex));
 	mutex_unlock(&defer_mutex);
+
+	/* Concurrent get/put must preserve the main thread's final reference. */
+	uint64_t ref_phys = pmm_alloc_page();
+	KTEST_ASSERT(ref_phys != PMM_ALLOC_FAILED);
+	if (ref_phys != PMM_ALLOC_FAILED) {
+		struct page *ref_page = pfn_to_page(ref_phys / OS_PAGE_SIZE);
+		uint32_t launched = 0;
+		__atomic_store_n(&page_refs_done, 0U, __ATOMIC_RELAXED);
+		__asm__ volatile("sti" ::: "memory");
+		for (uint32_t i = 0; i < 4U; ++i) {
+			get_page(ref_page);
+			struct thread *worker = thread_create(page_refs_worker, ref_page);
+			KTEST_ASSERT(worker != NULL);
+			if (worker != NULL) {
+				++launched;
+			} else {
+				put_page(ref_page);
+			}
+		}
+		KTEST_WAIT_MS(__atomic_load_n(&page_refs_done, __ATOMIC_ACQUIRE) ==
+			      launched, KTEST_WAIT_WW);
+		bool finished = __atomic_load_n(&page_refs_done, __ATOMIC_ACQUIRE) ==
+				launched;
+		KTEST_ASSERT(finished);
+		if (finished) {
+			KTEST_ASSERT(page_count(ref_page) == 1U);
+		}
+		/* Worker-owned references also make the timeout path safe. */
+		put_page(ref_page);
+	}
 
 	test_smp_threads_run_on_all_cpus();
 	ktrace_set_sched(0);

@@ -12,7 +12,9 @@ void pmm_init(const struct os_boot_info *boot_info);
 uint64_t pmm_alloc_page(void);
 /* Drops one reference on the page; it returns to the pool only when the
    last reference goes (allocations arrive with refcount 1, so a plain
-   alloc/free pair behaves exactly as before). */
+   alloc/free pair behaves exactly as before). Reserved pages are rejected
+   once the memmap is ready; mappings/TLB users must be retired before the
+   last release. This is the physical-address counterpart of put_page(). */
 void pmm_free_page(uint64_t physical_address);
 uint64_t pmm_total_pages(void);
 uint64_t pmm_free_pages(void);

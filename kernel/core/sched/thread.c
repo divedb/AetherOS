@@ -232,8 +232,11 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_
 
 void thread_exit(void)
 {
-	struct thread *t = sched_current();
+	/* Stabilize the CPU before reading its current-thread slot. Migration
+	   between the CPU lookup and slot load can otherwise mark another
+	   thread dead and leave this one halted with interrupts disabled. */
 	__asm__ volatile("cli" ::: "memory");
+	struct thread *t = sched_current();
 	if (t) ktrace(KTRACE_TEXIT, t->tid, 0);
 	t->state = THREAD_DEAD;
 	SCHED_YIELD();

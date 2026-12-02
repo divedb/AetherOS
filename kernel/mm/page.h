@@ -17,8 +17,8 @@
 #define PAGE_FLAG_RESERVED 0x00000001u
 
 struct page {
-	uint32_t refcount;   /* references holding this page live */
-	uint32_t flags;      /* PAGE_FLAG_* */
+	uint32_t refcount;   /* private: use get/put/count helpers */
+	uint32_t flags;      /* private: boot-initialized PAGE_FLAG_* */
 };
 
 /* Build the memmap over everything the PMM manages.  Runs after vmm_init
@@ -31,12 +31,31 @@ void page_init(const struct os_boot_info *boot_info);
 /* True once page_init has finished; the page_note_* hooks no-op before. */
 bool page_ready(void);
 
-/* Take an extra reference on a page, for a caller that did not allocate it
-   (a future sharer: CoW parent, page-cache mapping).  Panics on a zero or
-   saturated refcount -- a reference to a freed page is a use-after-free in
-   the making.  Dropping a reference is pmm_free_page: it decrements and
-   returns the page to the pool only at zero, so every existing owner
-   calling it once keeps working unchanged. */
+/* Descriptor conversions validate readiness, bounds and alignment. A PFN
+   inside the span can describe a reserved hole; conversion does not acquire
+   ownership or imply that the page is allocatable. */
+struct page *pfn_to_page(uint64_t pfn);
+uint64_t page_to_pfn(const struct page *page);
+
+/* Each allocated page starts with one reference. get_page requires an
+   existing reference or an external lock protecting the owner's lookup.
+   put_page drops one reference and returns the page to the PMM at zero.
+   Reserved pages cannot be acquired or released through these APIs.
+   Remove mappings and finish required TLB invalidation before the last put. */
+void get_page(struct page *page);
+void put_page(struct page *page);
+
+/* Returns false for a zero-ref or reserved page, without changing it.
+   Saturation panics before modification. This does NOT make stale pointers
+   safe: memmap descriptors persist across page reuse, so callers must still
+   stabilize the identity of the owner they looked up (e.g. with its lock). */
+bool page_get_unless_zero(struct page *page);
+
+/* Atomic snapshots, not ownership or synchronization for page contents. */
+uint32_t page_count(const struct page *page);
+bool page_is_reserved(const struct page *page);
+
+/* Compatibility wrapper for callers holding physical addresses. */
 void page_ref_get(uint64_t physical_address);
 
 /* Debug/test accessors. */
@@ -49,8 +68,8 @@ uint32_t page_flags(uint64_t physical_address);
 uint64_t page_managed_top(void);
 
 /* PMM-internal: stamp a fresh allocation (refcount 1) and observe a free
-   (decrement).  Both no-op until page_init has run, so boot-time
-   allocations before the memmap exists need no special casing. */
+   (decrement). Caller must hold the PMM lock. Both no-op until page_init
+   has run, so boot-time allocations need no special casing. */
 void page_note_alloc(uint64_t physical_address);
 bool page_note_free(uint64_t physical_address);
 

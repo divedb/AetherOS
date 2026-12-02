@@ -1,8 +1,8 @@
 # Design: aligning the MM subsystem with Linux
 
 Status: Phase 0 IMPLEMENTED and verified (boot smoke test on both the AHCI
-and USB legs, 21330 ktest assertions, 0 failed; userland session test
-green).  Grounded in the tree as of the clang-format branch (after the P13
+and USB legs; see the follow-up validation below for current assertion
+counts and the userland session result).  Grounded in the tree as of the clang-format branch (after the P13
 locking/shootdown fixes) and verified file by file: kernel/mm/{pmm,vmm,
 heap,uaccess}.*, arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path
 in idt.c, the reaper in sched.c, the boot page-table build, and the audits
@@ -85,7 +85,11 @@ the default (demand paging, zero page, lazy TLB, deferred frees); per-page
 work gets batched (pcp refill, mmu_gather); allocation context is an
 explicit contract, not ambient state; every layer exports counters.**
 
-## Where AetherOS is today (verified inventory)
+## Baseline inventory and implemented foundations
+
+Except for explicitly updated Phase 0 entries, this inventory records the
+pre-Phase-0 baseline; it is not a claim that implemented foundations are
+still missing.
 
 Solid, and worth keeping as the foundation:
 
@@ -110,7 +114,7 @@ The gaps, mapped layer by layer against the tour above:
 
 | Linux layer | AetherOS today | Gap |
 |---|---|---|
-| struct page | bitmap bit is the *only* per-page state (pmm.c:18) | no refcounts → CoW, shared/file mappings, zero page pinning, cache-page pinning, reclaim all impossible |
+| struct page | Phase 0 implemented: 8-byte descriptor per PFN, atomic references, reserved-page guards, pointer-based get/put and checked PFN conversions | mapcount, buddy metadata and cache ownership integration remain future phases |
 | zones/buddy/pcp | flat bitmap, order-0 only, first-fit scan restarts at word 0 every alloc (pmm.c:132-141), 64 GiB ceiling (pmm.c:13-14, bootinfo.h:12) | no contiguous allocations (drivers hand-roll PRD/PRP pages), no DMA32 awareness, no fast path, no watermarks/OOM |
 | SLUB | one first-fit heap for everything (heap.c:131-134), in-band headers, page-at-a-time growth (heap.c:72-102) | no size classes, no typed caches, one global lock for all allocations |
 | vmalloc/ioremap | heap doubles as quasi-vmalloc at a fixed VA (heap.c:18); MMIO via direct-map alias; xHCI hand-maps its BAR at a hardcoded VA (xhci.c:25-26,720) with PCD only | no vmalloc API, no PAT/ioremap; and no kernel-half PML4 slot propagation (the open half of audit P13, :528) — new kernel VA regions post-boot are invisible to running processes |
@@ -122,14 +126,14 @@ The gaps, mapped layer by layer against the tour above:
 | reclaim/OOM | none; page-cache eviction = global cap, clean pages, global LRU | no watermarks, no per-process budget (audit P6 :147-165), no OOM policy |
 | user API | SYS_MEMINFO only (syscall.c:109,1026-1032); user heap = static 256 KiB libc arena (user/libc/src/stdlib.c:4-13); fixed 16 KiB stack (exec.c:14-16) | no brk/mmap/munmap/mprotect, no ASLR, heap capped at compile time |
 
-Three of these gate everything else, in this order:
+The original three prerequisites, with current status:
 
-1. **No kernel-half PML4 propagation** (P13 remainder) — no new kernel VA
+1. **Kernel-half PML4 propagation — implemented in Phase 0** (P13 remainder) — no new kernel VA
    region (vmalloc, ioremap) can exist post-boot until all 256 kernel
    PML4 entries are pre-populated at boot, as the audit already prescribes.
-2. **No `struct page` refcounts** — fork/CoW, file mappings, and
-   page-cache pinning are all refcount manipulations; without them the
-   fault path gets written twice.
+2. **`struct page` references — implemented in Phase 0**. The lifecycle
+   APIs now support shared ownership; mapping and fault paths still need
+   to adopt them when sharing is introduced.
 3. **No VMA layer** — every user-visible memory feature (brk, mmap, lazy
    stack, ASLR, mprotect) is a VMA operation plus a fault-path decision.
 
@@ -179,7 +183,8 @@ listed as a directional Phase 7 item, not a commitment.
 - Introduce `struct page` (a `memmap` array over managed PFNs): refcount,
   flags (reserved), space for mapcount/LRU later. The bitmap remains the
   allocator; `pmm_alloc/free_page` become refcount-aware wrappers (alloc
-  → ref 1, free requires 0) with underflow/double-free panics kept.
+  → ref 1, free drops one reference and pools at zero) with
+  underflow/double-free panics kept.
 - Per-process page accounting starts here (audit P6's "no page budget"):
   count resident pages per mm from day one.
 - Design `struct page` and the memmap indexing without the 64 GiB cap in
@@ -188,6 +193,97 @@ listed as a directional Phase 7 item, not a commitment.
 Verification: existing pmm/vmm/userspace suites unmodified and green; new
 ktests for refcount abuse and kernel-half inheritance (map a kernel page
 post-boot, read it through a process's kernel half).
+
+### Phase 0 follow-up — page lifecycle contract (implemented)
+
+The descriptor stays at 8 bytes (`uint32_t refcount`, `uint32_t flags`).
+Fields are private by convention: consumers use helpers, while boot-time
+initialization derives the state from firmware ranges and the PMM bitmap.
+Adding inert mapcount/LRU fields would not implement their ownership rules.
+
+Implemented interfaces and invariants:
+
+- `pfn_to_page` / `page_to_pfn` check readiness, range and descriptor
+  alignment. A descriptor can represent a reserved hole: conversion alone
+  grants neither ownership nor permission to allocate it.
+- `get_page` takes one reference; `put_page` drops one through the PMM.
+  `page_ref_get(phys)` and `pmm_free_page(phys)` remain compatibility APIs.
+  The PMM lock covers the last decrement and bitmap reuse; `put_page` must
+  not decrement once itself and then call the physical-address wrapper.
+- `page_get_unless_zero` uses compare-and-exchange and returns false without
+  modification for zero-reference or reserved pages. Saturation, underflow
+  and allocation of a live page panic before changing the reference count.
+- Reference count and flag accessors use atomic loads. `ready` is published
+  with release and consumed with acquire; flags are immutable after init
+  for now. A count snapshot is not a reference and does not synchronize
+  access to the page's contents.
+- Reserved pages cannot be acquired or returned to the allocator through
+  these APIs. Firmware holes, low memory, the kernel image and boot PML4
+  retain their existing protection; memmap backing pages are now reserved
+  too, because destroying their metadata would invalidate all descriptors.
+- Callers must already own a reference or stabilize the owner's lookup
+  with its lock before acquiring another. A descriptor persists across
+  reuse, so `page_get_unless_zero` does not solve stale-pointer/ABA races.
+- Mapping teardown must clear PTEs and complete required TLB invalidation
+  before releasing its final ownership reference. These helpers do not
+  edit page tables or send IPIs; existing VMM teardown remains responsible.
+
+The PMM hooks retain their pre-memmap boot behavior. Reserved-page enforcement
+starts when `page_init` publishes the initialized memmap. Initialization is
+single-threaded and a second call is rejected.
+
+Tests added: PFN/descriptor round trips including the last covered PFN,
+interoperability of pointer and physical-address APIs, multiple-reference
+release, zero-reference non-resurrection, reserved-page acquisition refusal,
+and four scheduler workers contending on one page's reference count. Each
+worker owns a reference before it becomes runnable, including on timeout.
+The normal boot suite does not deliberately trigger fatal panic paths;
+overflow, underflow and invalid-descriptor panics are not fault-injection
+coverage claims.
+
+The first follow-up userland boot exposed a scheduler race: the page
+reference workers timed out, and the NMI diagnostic found a CPU stopped in
+`thread_exit` with interrupts disabled. `thread_exit` read `sched_current()`
+before disabling interrupts; migration between the CPU-ID lookup and the
+per-CPU slot load can return another thread's pointer. It now disables
+interrupts before that lookup. This small lifecycle fix accompanies the
+page tests; successful reruns do not constitute proof against every
+scheduler timing failure.
+
+Validation after the exit-path fix (2026-12-03):
+
+- `make test`: AHCI boot passed, **21354 assertions, 0 failed**.
+- `BOOT_TEST_USB=1 BOOT_TEST_LOG=build/qemu-page-usb.log make test`:
+  USB/xHCI boot passed, **21354 assertions, 0 failed**.
+- `make userland-test`: passed the login, file operations and pipeline checks.
+- All commands used
+  `OVMF_CODE=/tmp/aether-ovmf/usr/share/OVMF/OVMF_CODE_4M.fd` in this
+  environment. Logs: `build/qemu-boot.log`, `build/qemu-page-usb.log`,
+  `build/qemu-userland.log`. No real-hardware validation was performed.
+
+#### Next descriptor changes (planned, not yet implemented)
+
+1. With buddy/zones: add zone identity, a page-use discriminator and a
+   union containing the free-list node and block order. Define which
+   fields belong to the free block head, how tails are represented and
+   when a higher-order allocation can be returned as a whole.
+2. With user mapping ownership: add mapcount and update every PTE
+   insertion/removal path. Use logical zero for no user mappings; exclude
+   the kernel direct map. Initially each user mapping owns a reference
+   independently of cache ownership. Finish TLB invalidation before reuse.
+3. With file mappings: integrate `vfs_page_t`'s LRU, mapping and index with
+   the page descriptor. Migrate each field's authoritative owner instead
+   of retaining two independently updated copies. Keep filesystem-specific
+   dirty-byte ranges in cache-specific metadata as needed.
+
+A possible later layout is 64-bit flags, 32-bit refcount/mapcount, explicit
+zone/use fields and a union for buddy versus cache metadata (about 56 bytes
+on x86-64 for the discussed layout). This is a design target, not a Linux
+ABI or a size commitment. Measure `sizeof(struct page)` when adding fields:
+a complete 4 GiB PFN span costs 8 MiB with today's descriptors, versus
+56 MiB at 56 bytes each. The current dense memmap also backs holes inside
+the span. Sparse backing and compound-page/folio designs remain separate
+work rather than implicit features of a larger struct.
 
 ### Phase 1 — Buddy, zones, per-CPU pages (replace the bitmap)
 

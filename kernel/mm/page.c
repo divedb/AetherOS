@@ -12,7 +12,7 @@
 /* The memmap lives in its own kernel-half region (PML4 slot 272, clear of
    the direct map at 256, the heap at 288, and xHCI's MMIO at 320), mapped
    page by page at boot -- Linux's vmemmap arrangement.  sizeof(struct page)
-   entries per managed page: 8 MiB of metadata on a 4 GiB machine. */
+   bytes per managed page: 8 MiB of metadata over a 4 GiB PFN span. */
 #define MEMMAP_VIRT_BASE 0xffff880000000000ULL
 
 static bool ready;
@@ -25,67 +25,144 @@ static struct page *page_for_pfn(uint64_t pfn)
 					  pfn * sizeof(struct page));
 }
 
-static struct page *page_for_phys(uint64_t physical_address)
-{
-	if (!ready || (physical_address & (OS_PAGE_SIZE - 1U)) != 0 ||
-	    physical_address >= managed_top) {
-		panic("page: metadata access outside the memmap");
-	}
-	return page_for_pfn(physical_address / OS_PAGE_SIZE);
-}
-
 bool page_ready(void)
 {
-	return ready;
+	return __atomic_load_n(&ready, __ATOMIC_ACQUIRE);
+}
+
+struct page *pfn_to_page(uint64_t pfn)
+{
+	if (!page_ready() || pfn >= entry_count) {
+		panic("page: PFN outside the memmap");
+	}
+	return page_for_pfn(pfn);
+}
+
+uint64_t page_to_pfn(const struct page *page)
+{
+	uint64_t address = (uint64_t)(uintptr_t)page;
+	if (!page_ready() || address < MEMMAP_VIRT_BASE) {
+		panic("page: descriptor outside the memmap");
+	}
+	uint64_t offset = address - MEMMAP_VIRT_BASE;
+	if (offset % sizeof(struct page) != 0 ||
+	    offset / sizeof(struct page) >= entry_count) {
+		panic("page: invalid page descriptor");
+	}
+	return offset / sizeof(struct page);
+}
+
+static struct page *page_for_phys(uint64_t physical_address)
+{
+	if ((physical_address & (OS_PAGE_SIZE - 1U)) != 0) {
+		panic("page: unaligned physical address");
+	}
+	return pfn_to_page(physical_address / OS_PAGE_SIZE);
 }
 
 uint64_t page_managed_top(void)
 {
-	return managed_top;
+	return page_ready() ? managed_top : 0;
+}
+
+uint32_t page_count(const struct page *page)
+{
+	(void)page_to_pfn(page);
+	return __atomic_load_n(&page->refcount, __ATOMIC_RELAXED);
+}
+
+bool page_is_reserved(const struct page *page)
+{
+	(void)page_to_pfn(page);
+	return (__atomic_load_n(&page->flags, __ATOMIC_RELAXED) &
+		PAGE_FLAG_RESERVED) != 0;
 }
 
 uint32_t page_refcount(uint64_t physical_address)
 {
-	return page_for_phys(physical_address)->refcount;
+	return page_count(page_for_phys(physical_address));
 }
 
 uint32_t page_flags(uint64_t physical_address)
 {
-	return page_for_phys(physical_address)->flags;
+	return __atomic_load_n(&page_for_phys(physical_address)->flags,
+			      __ATOMIC_RELAXED);
+}
+
+bool page_get_unless_zero(struct page *page)
+{
+	if (page_is_reserved(page)) {
+		return false;
+	}
+	uint32_t old = page_count(page);
+	for (;;) {
+		if (old == 0U) {
+			return false;
+		}
+		if (old == UINT32_MAX) {
+			panic("page: reference count overflow");
+		}
+		if (__atomic_compare_exchange_n(&page->refcount, &old, old + 1U,
+				false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+			return true;
+		}
+	}
+}
+
+void get_page(struct page *page)
+{
+	if (!page_get_unless_zero(page)) {
+		panic("page: get on a free or reserved page");
+	}
+}
+
+void put_page(struct page *page)
+{
+	/* The PMM lock serializes the last put with bitmap reuse. Do not
+	   decrement here and then call pmm_free_page: that would drop twice. */
+	pmm_free_page(page_to_pfn(page) * OS_PAGE_SIZE);
 }
 
 void page_ref_get(uint64_t physical_address)
 {
-	struct page *p = page_for_phys(physical_address);
-	uint32_t old = __atomic_fetch_add(&p->refcount, 1U, __ATOMIC_SEQ_CST);
-	if (old == 0U || old == UINT32_MAX) {
-		panic("page: ref_get on an unreferenced or saturated page");
-	}
+	get_page(page_for_phys(physical_address));
 }
 
 void page_note_alloc(uint64_t physical_address)
 {
-	if (!ready) {
+	if (!page_ready()) {
 		return;
 	}
 	struct page *p = page_for_phys(physical_address);
-	uint32_t old = __atomic_exchange_n(&p->refcount, 1U, __ATOMIC_SEQ_CST);
-	if (old != 0U) {
+	if (page_is_reserved(p)) {
+		panic("page: allocation of a reserved page");
+	}
+	uint32_t old = 0;
+	if (!__atomic_compare_exchange_n(&p->refcount, &old, 1U, false,
+				__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
 		panic("page: allocation handed out a live page");
 	}
 }
 
 bool page_note_free(uint64_t physical_address)
 {
-	if (!ready) {
+	if (!page_ready()) {
 		return true;
 	}
 	struct page *p = page_for_phys(physical_address);
-	uint32_t old = __atomic_fetch_sub(&p->refcount, 1U, __ATOMIC_SEQ_CST);
-	if (old == 0U) {
-		panic("page: refcount underflow (free without a reference)");
+	if (page_is_reserved(p)) {
+		panic("page: release of a reserved page");
 	}
-	return old == 1U;
+	uint32_t old = page_count(p);
+	for (;;) {
+		if (old == 0U) {
+			panic("page: refcount underflow (free without a reference)");
+		}
+		if (__atomic_compare_exchange_n(&p->refcount, &old, old - 1U,
+				false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+			return old == 1U;
+		}
+	}
 }
 
 /* One reserved range: [start, end) gets PAGE_FLAG_RESERVED but keeps the
@@ -106,6 +183,9 @@ static void mark_reserved(uint64_t start, uint64_t end)
 
 void page_init(const struct os_boot_info *boot_info)
 {
+	if (page_ready()) {
+		panic("page: memmap initialized twice");
+	}
 	managed_top = pmm_managed_top();
 	entry_count = managed_top / OS_PAGE_SIZE;
 	if (managed_top == 0) {
@@ -159,6 +239,15 @@ void page_init(const struct os_boot_info *boot_info)
 		      boot_info->kernel_phys_end);           /* kernel image */
 	mark_reserved(boot_info->page_table_root,
 		      boot_info->page_table_root + OS_PAGE_SIZE);  /* boot PML4 */
+
+	/* Metadata backing must stay live for the lifetime of the kernel. */
+	for (uint64_t i = 0; i < backing_pages; ++i) {
+		uint64_t phys;
+		if (!vmm_virt_to_phys(MEMMAP_VIRT_BASE + i * OS_PAGE_SIZE, &phys)) {
+			panic("page: missing memmap backing");
+		}
+		mark_reserved(phys, phys + OS_PAGE_SIZE);
+	}
 
 	__atomic_store_n(&ready, true, __ATOMIC_RELEASE);
 
