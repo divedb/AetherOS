@@ -4,7 +4,8 @@
 
 #include "os/bootinfo.h"
 #include "os/elf64.h"
-#include "util.h"
+#include "util/math_util.h"
+#include "util/mem_util.h"
 
 #define EFIAPI __attribute__((ms_abi))
 

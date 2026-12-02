@@ -8,6 +8,7 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "os/elf64.h"
+#include "util/math_util.h"
 
 #define PAGE_SIZE 4096ULL
 #define USER_STACK_PAGES 4ULL
@@ -107,7 +108,7 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
             flags |= VMM_NX;
         }
 
-        uint64_t vbase  = ph->p_vaddr & ~(PAGE_SIZE - 1ULL);
+        uint64_t vbase  = align_down(ph->p_vaddr, PAGE_SIZE);
         uint64_t vend   = ph->p_vaddr + ph->p_memsz;
         /* Confine the segment to the user address range.  A crafted ELF could
            otherwise request a kernel-half p_vaddr; vmm_space_map walks the
