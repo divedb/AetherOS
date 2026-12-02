@@ -152,7 +152,7 @@ KERNEL_OBJS := $(KERNEL_C_SRCS:%.c=$(BUILD_DIR)/%.o) \
 	$(KERNEL_ASM_SRCS:%.asm=$(BUILD_DIR)/%.o)
 BOOT_OBJS := $(BOOT_C_SRCS:%.c=$(BUILD_DIR)/%.o)
 
-.PHONY: all clean esp iso disk usb flash check-deps run-qemu test boot-test userland-test userlibc mkpasswd stdio-selftest
+.PHONY: all clean esp iso disk usb flash check-deps run-qemu test boot-test userland-test userlibc mkpasswd stdio-selftest format
 
 all: esp
 
@@ -310,6 +310,14 @@ userland-test: iso disk
 	./scripts/test-userland-qemu.sh
 
 test: boot-test
+
+# Rewrite every C source and header in place against .clang-format.  This
+# is deliberate, not part of any build: it converges files that predate
+# the config (the tab-indented scheduler/arch/mm sources) and rewraps
+# lines past the 80-column limit.  Assembly files are untouched: the
+# finder is restricted to .c/.h on purpose.
+format:
+	clang-format -i $$(find boot kernel user -name '*.c' -o -name '*.h')
 
 clean:
 	rm -rf $(BUILD_DIR)

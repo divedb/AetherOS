@@ -1,0 +1,76 @@
+# C style for the kernel, the bootloader and the userland programs.
+#
+# This encodes the style the tree already uses in the majority of its C
+# sources (the fs/, test/, syscall/, net/ and user/ code): 4-space indents,
+# 80-column wrap, function braces on their own line with control-flow braces
+# attached, pointers binding right, aligned #define and enum values, and
+# single-statement bodies on one line where they are short.
+#
+# The scheduler, arch and mm sources (37 files) were written with tabs and
+# predate this config; they are not reformatted wholesale -- they converge to
+# this style as they are touched, or with one deliberate `make format`.
+# Assembly files are untouched: clang-format does not process .asm.
+
+Language: Cpp
+
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 80
+ContinuationIndentWidth: 4
+
+# Function opening brace on its own line, everything else attached.
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterControlStatement: Never
+  IndentBraces: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+
+# struct thread *t -- pointers bind right.
+PointerAlignment: Right
+DerivePointerAlignment: false
+
+# `if (x) return;` on one line, and one-statement helpers in headers
+# (net/core/eth.h) stay on one line.
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: All
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+
+# Column alignment is the house look: #define values (arch/x86_64/apic.c),
+# declaration names under their return types (fs/vfs.h: `int  vfs_lookup`
+# under `uint32_t vfs_...`), consecutive assignments (thread.c's init
+# blocks), and trailing comments.
+# (clang-format 18 has no AlignConsecutiveEnums yet, so the aligned enum
+# values in fs/vfs.h keep their alignment only until that file is
+# reformatted; a clang-format 19+ build can re-enable it.)
+AlignConsecutiveMacros: Consecutive
+AlignConsecutiveDeclarations: Consecutive
+AlignConsecutiveAssignments: Consecutive
+AlignTrailingComments: true
+SpacesBeforeTrailingComments: 3
+
+# case labels at switch level (syscall/syscall.c).
+IndentCaseLabels: false
+IndentCaseBlocks: false
+
+# Leave include order alone.  The tree's convention is the file's own
+# header first, then freestanding <stdint.h>-style headers, then the rest
+# alphabetical -- an order plain sorting cannot express (it would move the
+# own header into the alphabetical run).
+SortIncludes: false
+
+# #include and #define start at column 0.
+IndentPPDirectives: None
+
+# Do not add braces around single statements.
+InsertBraces: false
+
+# Comments are hand-wrapped to the 80-column limit, including the
+# /* ---- section banner ---- */ style the test suites use; the tool
+# never reflows them.
+ReflowComments: false
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false

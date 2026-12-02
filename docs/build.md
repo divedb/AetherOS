@@ -87,6 +87,29 @@ build/
 - `ROOT_PASSWORD=...` overrides the root password baked into `disk.img` /
   `usb.img` (default `root`).
 
+## Code style
+
+The C style lives in `.clang-format` at the repository root: 4-space
+indents, an 80-column wrap, function braces on their own line with
+control-flow braces attached, pointers binding right, and the column
+alignment the headers already use (`#define` values, declaration names,
+assignments, and trailing comments).  It encodes the existing style, so
+formatting a conformant file is a no-op:
+
+```sh
+clang-format -i kernel/fs/vfs.c     # one file, in place
+make format                         # every C source and header
+```
+
+`make format` is deliberate and not part of any build.  The scheduler,
+arch and mm sources (37 files) were written with tabs before the config
+existed and converge to it when formatted, and lines past 80 columns
+rewrap.  Two things are intentionally *not* enforced: comments are never
+reflowed — the 80-column comment wrap and the
+`/* ---- section banner ---- */` style are hand-maintained — and include
+order is left alone: each file's own header comes first, then
+freestanding `<stdint.h>`-style headers, then the rest alphabetical.
+
 ## Running and testing
 
 ```sh
