@@ -120,7 +120,7 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 ## Repository layout
 
 ```
-boot/uefi/       UEFI bootloader (C)
+boot/x86_64/uefi/   UEFI bootloader (arch-scoped: different CPU, different boot)
 kernel/
   init/          kernel main and the boot sequence
   core/          scheduler, processes, credentials, locks, panic

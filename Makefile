@@ -17,7 +17,7 @@ KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -Ikernel
 BOOT_CFLAGS := $(COMMON_CFLAGS) -fpic -fshort-wchar -maccumulate-outgoing-args
 
 KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
-BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T boot/uefi/linker.ld
+BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T boot/x86_64/uefi/linker.ld
 
 KERNEL_C_SRCS := \
 	kernel/init/main.c \
@@ -112,7 +112,7 @@ KERNEL_ASM_SRCS := \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm
 
-BOOT_C_SRCS := boot/uefi/main.c
+BOOT_C_SRCS := boot/x86_64/uefi/main.c
 
 TRAMPOLINE_BIN := $(BUILD_DIR)/smp_trampoline.bin
 HELLO_ELF := $(BUILD_DIR)/hello.elf
@@ -262,7 +262,7 @@ $(KERNEL_BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld
 	@mkdir -p $(@D)
 	$(LD) $(KERNEL_LDFLAGS) -o $@ $(KERNEL_OBJS)
 
-$(BOOT_BUILD)/bootloader.so: $(BOOT_OBJS) boot/uefi/linker.ld
+$(BOOT_BUILD)/bootloader.so: $(BOOT_OBJS) boot/x86_64/uefi/linker.ld
 	@mkdir -p $(@D)
 	$(LD) $(BOOT_LDFLAGS) -o $@ $(BOOT_OBJS)
 
