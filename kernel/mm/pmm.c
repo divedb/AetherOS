@@ -7,6 +7,7 @@
 #include "drivers/tty/serial.h"
 #include "core/spinlock.h"
 #include "mm/page.h"
+#include "mm/pmm_internal.h"
 
 /* IRQ-safe: reached from the heap's expand() which can run in the timer ISR. */
 static spinlock_t pmm_lock = SPINLOCK_INIT;
@@ -152,10 +153,21 @@ void pmm_init(const struct os_boot_info *boot_info)
 	}
 }
 
-uint64_t pmm_alloc_page(void)
+uint64_t pmm_alloc_pages(unsigned order, unsigned alloc_flags)
 {
+	if (order > PMM_MAX_ORDER || (alloc_flags & ~(PMM_ATOMIC | PMM_DMA32))) {
+		return PMM_ALLOC_FAILED;
+	}
+	if (pmm_buddy_ready()) {
+		return pmm_buddy_alloc(order, alloc_flags);
+	}
+	if (order != 0) {
+		return PMM_ALLOC_FAILED;
+	}
 	uint64_t flags = spinlock_acquire_irqsave(&pmm_lock);
-	for (uint64_t word = 0; word < PMM_BITMAP_WORDS; ++word) {
+	uint64_t words = (alloc_flags & PMM_DMA32)
+		? PMM_DMA32_LIMIT / OS_PAGE_SIZE / BITMAP_WORD_BITS : PMM_BITMAP_WORDS;
+	for (uint64_t word = 0; word < words; ++word) {
 		if (pmm_bitmap[word] == UINT64_MAX) {
 			continue;
 		}
@@ -173,6 +185,31 @@ uint64_t pmm_alloc_page(void)
 	return PMM_ALLOC_FAILED;
 }
 
+uint64_t pmm_alloc_page(void)
+{
+	return pmm_alloc_pages(0, PMM_ATOMIC);
+}
+
+uint64_t pmm_alloc_contig(unsigned order)
+{
+	return pmm_alloc_pages(order, PMM_ATOMIC);
+}
+
+void pmm_free_contig(uint64_t phys, unsigned order)
+{
+	if (order > PMM_MAX_ORDER) {
+		panic("PMM: invalid contiguous release");
+	}
+	if (!pmm_buddy_ready()) {
+		if (order != 0) {
+			panic("PMM: high-order release before buddy initialization");
+		}
+		pmm_free_page(phys);
+		return;
+	}
+	pmm_buddy_put(phys, order);
+}
+
 /* Drops one reference.  A page only returns to the pool when its last
    reference goes: page_ref_get'd pages survive their allocator's free,
    which is the hook copy-on-write and shared mappings later hang from.
@@ -180,6 +217,10 @@ uint64_t pmm_alloc_page(void)
    before, and a free of an already-pooled page still panics. */
 void pmm_free_page(uint64_t physical_address)
 {
+	if (pmm_buddy_ready()) {
+		pmm_buddy_put(physical_address, PMM_ANY_ORDER);
+		return;
+	}
 	if ((physical_address % OS_PAGE_SIZE) != 0 ||
 		physical_address >= PMM_MAX_PHYS_BYTES) {
 		panic("invalid PMM free");
@@ -205,7 +246,7 @@ uint64_t pmm_total_pages(void)
 
 uint64_t pmm_free_pages(void)
 {
-	return pmm_free;
+	return pmm_buddy_ready() ? pmm_buddy_free_count() : pmm_free;
 }
 
 bool pmm_address_in_range(uint64_t physical_address)
@@ -238,6 +279,10 @@ void pmm_usable_range(uint64_t index, uint64_t *start, uint64_t *end)
 
 bool pmm_page_is_used(uint64_t physical_address)
 {
+	if (pmm_buddy_ready() || physical_address >= pmm_span_top ||
+	    physical_address % OS_PAGE_SIZE != 0) {
+		panic("PMM: bootstrap bitmap unavailable or invalid address");
+	}
 	return bitmap_test(physical_address / OS_PAGE_SIZE);
 }
 

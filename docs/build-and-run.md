@@ -35,6 +35,17 @@ stops the guest. Its serial log is saved in `build/qemu-boot.log`.
 For an additional test that logs in and exercises user programs, run
 `make userland-test`.
 
+The boot test defaults to 512 MiB of guest RAM. To exercise both DMA32 and
+NORMAL allocator zones (including memory above 4 GiB):
+
+```sh
+BOOT_TEST_MEMORY=5G BOOT_TEST_TIMEOUT=120s \
+  BOOT_TEST_LOG=build/qemu-buddy-5g.log make test
+```
+
+For the USB/xHCI data-disk path, add `BOOT_TEST_USB=1`. Run these tests
+sequentially: they use the same writable `build/disk.img`.
+
 ## Run interactively
 
 ```sh

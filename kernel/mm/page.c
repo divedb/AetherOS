@@ -12,7 +12,7 @@
 /* The memmap lives in its own kernel-half region (PML4 slot 272, clear of
    the direct map at 256, the heap at 288, and xHCI's MMIO at 320), mapped
    page by page at boot -- Linux's vmemmap arrangement.  sizeof(struct page)
-   bytes per managed page: 8 MiB of metadata over a 4 GiB PFN span. */
+   bytes per managed page: 32 MiB of metadata over a 4 GiB PFN span on x86-64. */
 #define MEMMAP_VIRT_BASE 0xffff880000000000ULL
 
 static bool ready;
@@ -118,7 +118,7 @@ void get_page(struct page *page)
 
 void put_page(struct page *page)
 {
-	/* The PMM lock serializes the last put with bitmap reuse. Do not
+	/* The last put transfers ownership back to the allocator. Do not
 	   decrement here and then call pmm_free_page: that would drop twice. */
 	pmm_free_page(page_to_pfn(page) * OS_PAGE_SIZE);
 }
@@ -178,6 +178,7 @@ static void mark_reserved(uint64_t start, uint64_t end)
 	for (uint64_t pfn = start / OS_PAGE_SIZE; pfn < end / OS_PAGE_SIZE;
 	     ++pfn) {
 		page_for_pfn(pfn)->flags |= PAGE_FLAG_RESERVED;
+		page_for_pfn(pfn)->usage = PAGE_USAGE_RESERVED;
 	}
 }
 
@@ -220,6 +221,11 @@ void page_init(const struct os_boot_info *boot_info)
 	for (uint64_t pfn = 0; pfn < entry_count; ++pfn) {
 		page_for_pfn(pfn)->flags = PAGE_FLAG_RESERVED;
 		page_for_pfn(pfn)->refcount = 0;
+		page_for_pfn(pfn)->zone_id = 0;
+		page_for_pfn(pfn)->usage = PAGE_USAGE_RESERVED;
+		page_for_pfn(pfn)->order = 0;
+		page_for_pfn(pfn)->owner.free.next = NULL;
+		page_for_pfn(pfn)->owner.free.prev = NULL;
 	}
 	for (uint64_t i = 0; i < pmm_usable_range_count(); ++i) {
 		uint64_t start = 0;
@@ -230,6 +236,7 @@ void page_init(const struct os_boot_info *boot_info)
 			struct page *p = page_for_pfn(pfn);
 			p->flags = 0;
 			p->refcount = pmm_page_is_used(pfn * OS_PAGE_SIZE) ? 1U : 0U;
+			p->usage = p->refcount ? PAGE_USAGE_ALLOCATED : PAGE_USAGE_FREE;
 		}
 	}
 

@@ -173,6 +173,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 	/* Per-page metadata + refcounts, before the first post-boot allocation
 	   (heap_init) so nothing allocates its way past the memmap derive. */
 	page_init(boot_info);
+	pmm_finish_init();
 	heap_init();
 
 	acpi_init(boot_info->rsdp, boot_info->direct_map_base);
@@ -182,6 +183,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 	}
 
 	lapic_init(madt->local_apic_base, boot_info->direct_map_base);
+	pmm_enable_pcp();
 	apic_timer_init();
 	serial_write("kernel: lapic and timer online\n");
 

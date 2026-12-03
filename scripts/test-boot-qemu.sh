@@ -77,7 +77,7 @@ set +e
 timeout "${BOOT_TEST_TIMEOUT:-60s}" qemu-system-x86_64 \
 	-machine q35 \
 	-cpu max \
-	-m 512M \
+	-m "${BOOT_TEST_MEMORY:-512M}" \
 	-smp 2 \
 	-drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
 	-cdrom build/os.iso \

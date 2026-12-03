@@ -10,15 +10,36 @@
    miniature.  One entry per managed PFN, living in a dedicated kernel-half
    region (a vmemmap) rather than inside the page bytes, so free pages carry
    no allocator-readable metadata and the layout survives future fields.
-   Phase 0 of the MM plan (docs/mm-linux-alignment-plan.md): the refcount is
+   See docs/mm-linux-alignment-plan.md. The refcount is
    the currency every later sharing feature -- CoW, file mappings, page-cache
-   pinning -- pays with; the bitmap PMM stays the allocator underneath. */
+   pinning -- pays with; buddy and per-CPU lists own free descriptors. */
 
 #define PAGE_FLAG_RESERVED 0x00000001u
+
+/* Allocator state, protected by allocator ownership/locks. Only the head
+   of a high-order allocation has references; tails cannot be freed alone. */
+enum page_usage {
+	PAGE_USAGE_FREE,
+	PAGE_USAGE_ALLOCATED,
+	PAGE_USAGE_RESERVED,
+	PAGE_USAGE_BUDDY,
+	PAGE_USAGE_PCP,
+	PAGE_USAGE_TAIL,
+};
 
 struct page {
 	uint32_t refcount;   /* private: use get/put/count helpers */
 	uint32_t flags;      /* private: boot-initialized PAGE_FLAG_* */
+	uint16_t zone_id;    /* immutable after buddy initialization */
+	uint16_t usage;      /* enum page_usage */
+	uint32_t order;      /* allocated or buddy head only */
+	union {
+		struct {
+			struct page *next;
+			struct page *prev;
+		} free;             /* buddy / per-CPU lists */
+		uint64_t head_pfn;   /* allocated tail only */
+	} owner;
 };
 
 /* Build the memmap over everything the PMM manages.  Runs after vmm_init
@@ -41,7 +62,9 @@ uint64_t page_to_pfn(const struct page *page);
    existing reference or an external lock protecting the owner's lookup.
    put_page drops one reference and returns the page to the PMM at zero.
    Reserved pages cannot be acquired or released through these APIs.
-   Remove mappings and finish required TLB invalidation before the last put. */
+   For high-order allocations these APIs accept only the head descriptor;
+   its last put returns the entire block. Remove mappings and finish
+   required TLB invalidation before the last put. */
 void get_page(struct page *page);
 void put_page(struct page *page);
 
@@ -68,8 +91,10 @@ uint32_t page_flags(uint64_t physical_address);
 uint64_t page_managed_top(void);
 
 /* PMM-internal: stamp a fresh allocation (refcount 1) and observe a free
-   (decrement). Caller must hold the PMM lock. Both no-op until page_init
-   has run, so boot-time allocations need no special casing. */
+   (decrement). Allocation requires exclusive allocator ownership; free
+   requires an owned reference. The last decrement transfers ownership to the allocator.
+   Both no-op until page_init has run, so boot-time allocations need no
+   special casing. */
 void page_note_alloc(uint64_t physical_address);
 bool page_note_free(uint64_t physical_address);
 

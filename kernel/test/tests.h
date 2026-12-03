@@ -12,6 +12,8 @@
 
 /// \brief Run the PMM allocator suite.
 void test_pmm_run(void);
+/// \brief Run buddy/zone/per-CPU allocator invariants.
+void test_buddy_run(void);
 /// \brief Run the VMM mapping suite.
 void test_vmm_run(void);
 /// \brief Run the string routine suite.

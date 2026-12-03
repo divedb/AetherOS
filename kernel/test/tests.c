@@ -7,6 +7,7 @@ void ktest_run_all(void)
 {
 	test_string_run();
 	test_pmm_run();
+	test_buddy_run();
 	test_vmm_run();
 	test_heap_run();
 	test_sched_run();

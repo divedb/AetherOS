@@ -21,13 +21,34 @@
 /* Each worker owns a reference supplied before publication to the scheduler.
    Temporary gets/puts contend on one descriptor while that owner stays live. */
 static uint32_t page_refs_done;
+static uint32_t page_alloc_bad;
 
 static void page_refs_worker(void *arg)
 {
 	struct page *page = arg;
 	for (uint32_t i = 0; i < 128U; ++i) {
 		get_page(page);
+		unsigned order = i % 4U;
+		unsigned flags = (i & 1U) ? PMM_ATOMIC | PMM_DMA32 : PMM_KERNEL;
+		uint64_t phys = pmm_alloc_pages(order, flags);
+		uint64_t magic = (uint64_t)(uintptr_t)page ^ phys ^ i;
+		volatile uint64_t *data = NULL;
+		uint64_t last = (OS_PAGE_SIZE << order) / sizeof(uint64_t) - 1U;
+		if (phys == PMM_ALLOC_FAILED) {
+			__atomic_fetch_add(&page_alloc_bad, 1U, __ATOMIC_RELAXED);
+		} else {
+			data = (volatile uint64_t *)(uintptr_t)(OS_DIRECT_MAP_BASE + phys);
+			data[0] = magic;
+			data[last] = ~magic;
+		}
 		thread_yield();
+		if (data) {
+			if (data[0] != magic || data[last] != ~magic) {
+				__atomic_fetch_add(&page_alloc_bad, 1U, __ATOMIC_RELAXED);
+			}
+			/* A yield may move us to another CPU: free into that CPU's PCP. */
+			pmm_free_contig(phys, order);
+		}
 		put_page(page);
 	}
 	put_page(page);
@@ -518,6 +539,7 @@ KTEST_ASSERT(ticks_delta < 500U);
 		struct page *ref_page = pfn_to_page(ref_phys / OS_PAGE_SIZE);
 		uint32_t launched = 0;
 		__atomic_store_n(&page_refs_done, 0U, __ATOMIC_RELAXED);
+		__atomic_store_n(&page_alloc_bad, 0U, __ATOMIC_RELAXED);
 		__asm__ volatile("sti" ::: "memory");
 		for (uint32_t i = 0; i < 4U; ++i) {
 			get_page(ref_page);
@@ -536,6 +558,7 @@ KTEST_ASSERT(ticks_delta < 500U);
 		KTEST_ASSERT(finished);
 		if (finished) {
 			KTEST_ASSERT(page_count(ref_page) == 1U);
+			KTEST_ASSERT(__atomic_load_n(&page_alloc_bad, __ATOMIC_RELAXED) == 0U);
 		}
 		/* Worker-owned references also make the timeout path safe. */
 		put_page(ref_page);

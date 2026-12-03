@@ -58,6 +58,7 @@ KERNEL_C_SRCS := \
 	kernel/mm/heap.c \
 	kernel/mm/page.c \
 	kernel/mm/pmm.c \
+	kernel/mm/buddy.c \
 	kernel/mm/uaccess.c \
 	kernel/mm/vmm.c \
 	kernel/net/ipv4/arp.c \
@@ -84,6 +85,7 @@ KERNEL_C_SRCS := \
 	kernel/test/ktest.c \
 	kernel/test/ktrace.c \
 	kernel/test/test_pmm.c \
+	kernel/test/test_buddy.c \
 	kernel/test/test_vmm.c \
 	kernel/test/test_string.c \
 	kernel/test/test_heap.c \

@@ -1,9 +1,10 @@
 # Design: aligning the MM subsystem with Linux
 
-Status: Phase 0 IMPLEMENTED and verified (boot smoke test on both the AHCI
-and USB legs; see the follow-up validation below for current assertion
-counts and the userland session result).  Grounded in the tree as of the clang-format branch (after the P13
-locking/shootdown fixes) and verified file by file: kernel/mm/{pmm,vmm,
+Status: Phases 0 and 1 IMPLEMENTED. Phase 1 replaces runtime bitmap
+allocation with buddy/zones/per-CPU caches; the bitmap remains only for
+bootstrap allocations before the memmap exists. Validation is recorded
+under each phase below. Grounded in the tree as of the clang-format branch
+(after the P13 locking/shootdown fixes) and verified file by file: kernel/mm/{pmm,vmm,
 heap,uaccess}.*, arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path
 in idt.c, the reaper in sched.c, the boot page-table build, and the audits
 in docs/. It extends — and keeps the ordering of — the roadmap already
@@ -114,8 +115,8 @@ The gaps, mapped layer by layer against the tour above:
 
 | Linux layer | AetherOS today | Gap |
 |---|---|---|
-| struct page | Phase 0 implemented: 8-byte descriptor per PFN, atomic references, reserved-page guards, pointer-based get/put and checked PFN conversions | mapcount, buddy metadata and cache ownership integration remain future phases |
-| zones/buddy/pcp | flat bitmap, order-0 only, first-fit scan restarts at word 0 every alloc (pmm.c:132-141), 64 GiB ceiling (pmm.c:13-14, bootinfo.h:12) | no contiguous allocations (drivers hand-roll PRD/PRP pages), no DMA32 awareness, no fast path, no watermarks/OOM |
+| struct page | Phase 1: 32-byte descriptor per PFN, atomic references, reserved-page guards, zone/use/order and a free-list/tail-owner union | mapcount and cache ownership integration remain future phases |
+| zones/buddy/pcp | Phase 1 implemented: orders 0–10, DMA32/NORMAL, per-CPU order-0 lists and allocation context flags | 64 GiB direct-map ceiling remains; no watermarks, reclaim or OOM policy |
 | SLUB | one first-fit heap for everything (heap.c:131-134), in-band headers, page-at-a-time growth (heap.c:72-102) | no size classes, no typed caches, one global lock for all allocations |
 | vmalloc/ioremap | heap doubles as quasi-vmalloc at a fixed VA (heap.c:18); MMIO via direct-map alias; xHCI hand-maps its BAR at a hardcoded VA (xhci.c:25-26,720) with PCD only | no vmalloc API, no PAT/ioremap; and no kernel-half PML4 slot propagation (the open half of audit P13, :528) — new kernel VA regions post-boot are invisible to running processes |
 | mm_struct + VMA | process address space = raw page tables; no bookkeeping layer | audit-08-14 calls this "the largest single architectural gap" (:569) |
@@ -196,7 +197,8 @@ post-boot, read it through a process's kernel half).
 
 ### Phase 0 follow-up — page lifecycle contract (implemented)
 
-The descriptor stays at 8 bytes (`uint32_t refcount`, `uint32_t flags`).
+At this milestone the descriptor was 8 bytes (`uint32_t refcount`,
+`uint32_t flags`); Phase 1 below expands it to 32 bytes.
 Fields are private by convention: consumers use helpers, while boot-time
 initialization derives the state from firmware ranges and the PMM bitmap.
 Adding inert mapcount/LRU fields would not implement their ownership rules.
@@ -208,8 +210,10 @@ Implemented interfaces and invariants:
   grants neither ownership nor permission to allocate it.
 - `get_page` takes one reference; `put_page` drops one through the PMM.
   `page_ref_get(phys)` and `pmm_free_page(phys)` remain compatibility APIs.
-  The PMM lock covers the last decrement and bitmap reuse; `put_page` must
-  not decrement once itself and then call the physical-address wrapper.
+  Initially the PMM lock covered the last decrement and bitmap reuse.
+  In Phase 1 the successful atomic 1 → 0 transition grants exclusive
+  ownership to the freeing CPU, which then queues the block under the
+  PCP/buddy lock. `put_page` never decrements twice.
 - `page_get_unless_zero` uses compare-and-exchange and returns false without
   modification for zero-reference or reserved pages. Saturation, underflow
   and allocation of a live page panic before changing the reference count.
@@ -261,12 +265,12 @@ Validation after the exit-path fix (2026-12-03):
   environment. Logs: `build/qemu-boot.log`, `build/qemu-page-usb.log`,
   `build/qemu-userland.log`. No real-hardware validation was performed.
 
-#### Next descriptor changes (planned, not yet implemented)
+#### Descriptor roadmap (updated after Phase 1)
 
-1. With buddy/zones: add zone identity, a page-use discriminator and a
-   union containing the free-list node and block order. Define which
-   fields belong to the free block head, how tails are represented and
-   when a higher-order allocation can be returned as a whole.
+1. **Implemented in Phase 1:** zone identity, page-use discriminator,
+   block order, and a union containing free-list links or the allocated
+   tail's head PFN. Only an allocated block head holds references; its
+   last put returns all constituent pages together.
 2. With user mapping ownership: add mapcount and update every PTE
    insertion/removal path. Use logical zero for no user mappings; exclude
    the kernel direct map. Initially each user mapping owns a reference
@@ -280,30 +284,126 @@ A possible later layout is 64-bit flags, 32-bit refcount/mapcount, explicit
 zone/use fields and a union for buddy versus cache metadata (about 56 bytes
 on x86-64 for the discussed layout). This is a design target, not a Linux
 ABI or a size commitment. Measure `sizeof(struct page)` when adding fields:
-a complete 4 GiB PFN span costs 8 MiB with today's descriptors, versus
-56 MiB at 56 bytes each. The current dense memmap also backs holes inside
-the span. Sparse backing and compound-page/folio designs remain separate
+a complete 4 GiB PFN span costs 8 MiB at the original 8-byte layout,
+32 MiB with Phase 1's 32-byte layout, and 56 MiB at 56 bytes each. The current
+dense memmap also backs holes inside the span. Sparse backing and compound-page/folio designs remain separate
 work rather than implicit features of a larger struct.
 
-### Phase 1 — Buddy, zones, per-CPU pages (replace the bitmap)
+### Phase 1 — Buddy, zones, per-CPU pages (implemented)
 
-- `free_area[order]` per zone, `MAX_ORDER` 9-10; `alloc_pages(order)` /
-  `free_pages`; zones DMA32 (< 4 GiB) and NORMAL, one node.
-- Per-CPU order-0 caches with batched refill behind the existing IRQ-safe
-  discipline (the free-from-ISR reaper contract must hold — audit-08-12
-  :224-226); the O(bitmap) scan from word 0 disappears.
-- `pmm_alloc_contig(order)` for the block drivers' PRD/PRP lists
-  (audit-08-14 :552).
-- GFP-style flags, minimal: zone constraint + atomic-vs-process context;
-  no reclaim semantics yet (alloc failure still returns NULL/panic per
-  current contracts).
-- Optional, gated on real hardware > 64 GiB: rebuild the direct map over
-  all RAM before allocator init (Linux's `init_mem_mapping` analog) and
-  retire the 64 GiB ceiling (audit-08-11 L19's residual honesty gap).
+The runtime allocator lives in `kernel/mm/buddy.c`. `pmm.c` retains the
+boot bitmap, firmware ranges and compatibility entry points. Boot ordering:
 
-Verification: buddy coalescing invariants (free two buddies → order+1
-block), pcp fill/drain stats, contig allocations physically adjacent
-(via `vmm_virt_to_phys`), full test suite green.
+```text
+pmm_init (bitmap) → vmm_init → page_init (memmap)
+→ pmm_finish_init (buddy handoff) → heap_init
+→ lapic_init → pmm_enable_pcp → SMP startup
+```
+
+The handoff derives free blocks from descriptors and verifies that the
+free-page total exactly matches the boot allocator. The bitmap is never
+consulted or updated at runtime; `pmm_page_is_used` rejects post-handoff
+calls. Its static BSS storage has not yet been reclaimed.
+
+`struct page` is now 32 bytes on x86-64:
+
+- `refcount`, reserved flags: the existing ownership contract.
+- `zone_id`: immutable DMA32 (< 4 GiB) or NORMAL (>= 4 GiB).
+- `usage`: reserved, allocated head, allocated tail, buddy head, PCP,
+  or unlisted free metadata. Runtime state transitions are atomic because
+  buddy coalescing can inspect a neighbor while another CPU owns it.
+- `order`: valid for allocated and buddy heads; `PMM_MAX_ORDER = 10`
+  is **inclusive**, so orders 0–10 cover 4 KiB through 4 MiB.
+- `owner` union: free-list `next/prev` pointers, or an allocated tail's
+  `head_pfn`. No cache/LRU/mapcount fields are present yet.
+
+Buddy lists are per zone and order. Splits preserve power-of-two alignment;
+coalescing requires a same-zone free buddy of the same order. Reserved
+holes and PCP pages do not qualify. A high-order allocation has one
+reference on its head and zero on its tails. Tail references/releases are
+not supported; `get_page(head)` shares the entire block and the head's last
+`put_page` returns it all. Order-specific release rejects a mismatched
+order. No compound-tail-to-head redirection or arbitrary sub-block frees
+are implied by this API.
+
+Public APIs:
+
+```c
+pmm_alloc_pages(order, PMM_KERNEL);                 // NORMAL, then DMA32
+pmm_alloc_pages(order, PMM_ATOMIC | PMM_DMA32);      // strictly below 4 GiB
+pmm_alloc_contig(order);                            // ATOMIC wrapper
+pmm_free_contig(phys, order);                        // drops head reference
+pmm_alloc_page();                                   // order 0, ATOMIC
+pmm_free_page(phys);                                // drops head reference
+```
+
+`PMM_KERNEL` permits future process-context reclaim; `PMM_ATOMIC` forbids
+blocking. Both are currently spinlock-only and perform no reclaim, sleep
+or heap allocation. Unsupported flags/orders and allocation exhaustion
+return `PMM_ALLOC_FAILED`; invalid frees panic. Before buddy handoff only
+order-zero allocations/releases are supported. DMA32 never falls back to
+NORMAL; unqualified allocation prefers NORMAL and can fall back to DMA32.
+This is a physical-address constraint, not a complete DMA mapping API.
+
+Order-zero per-CPU caches are separate for each zone. Empty caches refill
+up to 16 pages; reaching 64 cached pages drains 16 to buddy. IRQs are
+disabled **before** reading the CPU ID, preventing migration between cache
+selection and locking. The common cached path avoids the global buddy
+lock. A reference can be released on a CPU different from the allocator.
+
+Lock order is PCP → buddy, never buddy → PCP. The existing VMM → PMM
+ordering remains valid, including releases from the timer ISR's reaper.
+`pmm_drain_pcp()` locks caches synchronously and returns their pages to
+buddy without IPIs or sleeping; allocation failure drains all caches and
+retries once, including for high-order requests. Draining is bounded by
+CPU count and the cache high watermark. No guarantee is made that another
+CPU will not refill a cache during a concurrent global drain.
+
+`pmm_free_pages()` includes cached pages. `pmm_get_zone_stats()` exposes
+free-page counts, buddy blocks per order, PCP pages and refill/drain batch
+counts. Individual counters are safe to read concurrently; the combined
+snapshot is diagnostic, not a globally atomic accounting transaction.
+Exact histogram reconciliation is tested with quiescent allocators.
+
+Validation covers:
+
+- Orders 0–10: alignment, disjoint live ranges, page-table translations
+  confirming physical contiguity, retained data, head references and tails.
+- Exact free-block histograms before allocation and after release/drain,
+  checking coalescing as well as aggregate page accounting.
+- DMA32 constraints, NORMAL preference on a 5 GiB guest, PCP batch refill
+  and high-watermark drain, invalid allocation flags/order.
+- Complete DMA32 exhaustion with block-resident test bookkeeping: allocation
+  failure, automatic PCP drain/retry, no forbidden NORMAL fallback, and
+  complete recovery of counts and normalized histograms after release.
+- Four scheduler workers allocating mixed orders/zone constraints, yielding,
+  checking contents and freeing, alongside concurrent shared-page references.
+
+The normal suite does not inject fatal mismatched-order/tail-free panics.
+The optional removal of the 64 GiB early-direct-map ceiling is deferred:
+no >64 GiB hardware validation is available. Watermarks, reclaim, migration,
+compaction and DMA bounce buffering are not implemented in this phase.
+
+Validation (2026-12-03):
+
+| Guest / test | Result |
+|---|---|
+| 512 MiB, AHCI boot (`make test`) | 44462 assertions, 0 failed |
+| 5 GiB, AHCI boot (`BOOT_TEST_MEMORY=5G make test`) | 44855 assertions, 0 failed |
+| 5 GiB, USB/xHCI (`BOOT_TEST_USB=1 BOOT_TEST_MEMORY=5G make test`) | 44856 assertions, 0 failed |
+| 512 MiB, userland (`make userland-test`) | Login, file operations and pipelines passed |
+
+Exhaustion assertions depend on the number of free blocks in the guest's
+memory layout, so counts differ by configuration. The 5 GiB USB handoff
+reported DMA32 free=506725 and NORMAL free=786432 pages; the tests therefore
+exercised both zones rather than merely checking the zone flag API.
+
+Tests used `OVMF_CODE=/tmp/aether-ovmf/usr/share/OVMF/OVMF_CODE_4M.fd`.
+The larger guests used `BOOT_TEST_TIMEOUT=120s`. Logs are
+`build/qemu-boot.log`, `build/qemu-buddy-5g.log`,
+`build/qemu-buddy-usb-5g.log`, and `build/qemu-userland.log`.
+`git diff --check` (scoped to this change) and shell syntax checks passed.
+No real-hardware or >64 GiB validation was performed.
 
 ### Phase 2 — Slab + vmalloc + ioremap (the kernel allocator split)
 
