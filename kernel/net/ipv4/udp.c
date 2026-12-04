@@ -65,7 +65,7 @@ void udp_recv(uint32_t src_ip, uint32_t dst_ip, const void *pkt, uint16_t len)
 bool udp_send(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
               const void *data, uint16_t len)
 {
-    static uint8_t buf[1472]; /* 1500 - 20 IP - 8 UDP */
+    static uint8_t buf[1472]; ///< \brief 1500 - 20 IP - 8 UDP
     if (sizeof(udp_hdr_t) + len > sizeof(buf)) return false;
 
     udp_hdr_t *hdr = (udp_hdr_t *)buf;

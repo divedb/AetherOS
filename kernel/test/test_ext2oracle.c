@@ -14,42 +14,39 @@
 #include "mm/vmm.h"
 #include "test/ktest.h"
 
-/* ---- Phase 0 oracle: an independent ext2 consistency checker ---------------
- *
- * docs/fs.md §8.3.2 / §11 phase 0: exercise the ext2 driver hermetically on a
- * ramblk image and, after every mutation, re-verify the ON-DISK image with
- * this file's own structures and its own raw blkdev reads.  Deliberately not
- * shared code with kernel/fs/ext2/ext2.c — an oracle that reuses the driver's
- * definitions inherits its mistakes.  Write-through (phase-0 semantics) is
- * what makes "what is on the device" equal "what the driver did" without a
- * flush step; when writeback arrives (phase 6) this suite must sync first.
- *
- * Checked invariants:
- *  - A1  bgd/super free counts match bitmap popcounts (driver arithmetic).
- *  - A2  every dirent references an allocated, in-range inode.
- *  - A3  "." is the directory itself, ".." the walk parent (root: itself).
- *  - A4  dirent chains cover each directory block exactly (sum(rec_len)==bs).
- *  - A5  i_links_count == number of dirent references, dots included.
- *  - A6  i_blocks == walked block tree (data + indirect) * (bs/512).
- *  - A7  every block the inode trees reference is allocated in the bitmap and
- *        owned by exactly one inode (no double allocation, none out of range).
- *  - A8  a file's i_size never runs past its last allocated block (holes may
- *        precede it); a file without blocks has size 0.
- *  - A9  every allocated block is metadata or owned — no leaks, no ghosts.
- *  - A10 bg_used_dirs_count == allocated directory inodes in the group.
- *  - A11 an inode whose bitmap bit is clear is an all-zero slot.  That is what
- *        makes a freed inode read as unused to Linux and e2fsck (which else
- *        report "deleted inode has zero dtime"), and what keeps a reused
- *        inode number from inheriting anything from its predecessor.
- *
- * Known driver behaviors deliberately NOT checked:
- *  - timestamps are never written (no clock): a/m/ctime and dtime stay 0.
- *  - the external attribute block (i_file_acl) of a deleted file is not
- *    released.  Nothing here creates one; a host image that did would leak it.
- *  - a directory another kernel has hashed (DIR_INDEX) is grown linearly,
- *    leaving its hash index stale until e2fsck rebuilds it. */
+/// \brief Phase 0 oracle: an independent ext2 consistency checker
+/// docs/fs.md §8.3.2 / §11 phase 0: exercise the ext2 driver hermetically on a
+/// ramblk image and, after every mutation, re-verify the ON-DISK image with
+/// this file's own structures and its own raw blkdev reads.  Deliberately not
+/// shared code with kernel/fs/ext2/ext2.c — an oracle that reuses the driver's
+/// definitions inherits its mistakes.  Write-through (phase-0 semantics) is
+/// what makes "what is on the device" equal "what the driver did" without a
+/// flush step; when writeback arrives (phase 6) this suite must sync first.
+/// Checked invariants:
+/// - A1  bgd/super free counts match bitmap popcounts (driver arithmetic).
+/// - A2  every dirent references an allocated, in-range inode.
+/// - A3  "." is the directory itself, ".." the walk parent (root: itself).
+/// - A4  dirent chains cover each directory block exactly (sum(rec_len)==bs).
+/// - A5  i_links_count == number of dirent references, dots included.
+/// - A6  i_blocks == walked block tree (data + indirect) * (bs/512).
+/// - A7  every block the inode trees reference is allocated in the bitmap and
+/// owned by exactly one inode (no double allocation, none out of range).
+/// - A8  a file's i_size never runs past its last allocated block (holes may
+/// precede it); a file without blocks has size 0.
+/// - A9  every allocated block is metadata or owned — no leaks, no ghosts.
+/// - A10 bg_used_dirs_count == allocated directory inodes in the group.
+/// - A11 an inode whose bitmap bit is clear is an all-zero slot.  That is what
+/// makes a freed inode read as unused to Linux and e2fsck (which else
+/// report "deleted inode has zero dtime"), and what keeps a reused
+/// inode number from inheriting anything from its predecessor.
+/// Known driver behaviors deliberately NOT checked:
+/// - timestamps are never written (no clock): a/m/ctime and dtime stay 0.
+/// - the external attribute block (i_file_acl) of a deleted file is not
+/// released.  Nothing here creates one; a host image that did would leak it.
+/// - a directory another kernel has hashed (DIR_INDEX) is grown linearly,
+/// leaving its hash index stale until e2fsck rebuilds it.
 
-/* ---- on-disk structures (independent copies; must match ext2.c) ---------- */
+/// \brief on-disk structures (independent copies; must match ext2.c)
 
 typedef struct {
     uint32_t s_inodes_count;
@@ -85,7 +82,7 @@ typedef struct {
     uint32_t s_feature_ro_compat;
 } __attribute__((packed)) o_super_t;
 
-/* Superblock feature bits (v6.12 fs/ext2/ext2.h). */
+/// \brief Superblock feature bits (v6.12 fs/ext2/ext2.h).
 #define O_FEAT_COMPAT_HAS_JOURNAL      0x0004u
 #define O_FEAT_COMPAT_EXT_ATTR         0x0008u
 #define O_FEAT_COMPAT_RESIZE_INODE     0x0010u
@@ -127,7 +124,7 @@ typedef struct {
     uint32_t i_file_acl;
     uint32_t i_dir_acl;
     uint32_t i_faddr;
-    uint8_t  i_osd2[12];   /* [4..5] uid high, [6..7] gid high (Linux) */
+    uint8_t  i_osd2[12];   ///< \brief [4..5] uid high, [6..7] gid high (Linux)
 } __attribute__((packed)) o_inode_t;
 
 typedef struct {
@@ -138,12 +135,12 @@ typedef struct {
     char     name[];
 } __attribute__((packed)) o_dirent_t;
 
-/* ---- geometry + raw reads -------------------------------------------------- */
+/// \brief geometry + raw reads
 
 typedef struct {
     ramblk_t *rk;
-    uint8_t  *bounce;      /* one direct-map page for raw sector I/O */
-    uint32_t  bs;          /* block size */
+    uint8_t  *bounce;      ///< \brief one direct-map page for raw sector I/O
+    uint32_t  bs;          ///< \brief block size
     uint32_t  blocks_count;
     uint32_t  bpg;
     uint32_t  ipg;
@@ -155,7 +152,12 @@ typedef struct {
 
 static char o_err[160];
 
-/* Minimal "%u" formatter (two arguments) — no snprintf in the kernel. */
+/// \brief Minimal "%u" formatter (two arguments) — no snprintf in the kernel.
+///
+/// \param fmt Fmt.
+/// \param a A.
+/// \param b B.
+/// \return Result of type int.
 static int o_fail(const char *fmt, uint32_t a, uint32_t b)
 {
     uint32_t vals[2] = { a, b };
@@ -180,8 +182,15 @@ static int o_fail(const char *fmt, uint32_t a, uint32_t b)
 }
 
 
-/* Assert what an operation made the device do, printing the real numbers
-   when it did more than it may. */
+/// \brief Assert what an operation made the device do, printing the real numbers
+/// when it did more than it may.
+///
+/// \param what What.
+/// \param reads Reads.
+/// \param writes Writes.
+/// \param max_reads Max reads.
+/// \param max_writes Max writes.
+/// \return No value.
 static void cost_is(const char *what, uint64_t reads, uint64_t writes,
                     uint64_t max_reads, uint64_t max_writes)
 {
@@ -222,8 +231,14 @@ static void o_read_bgd(const o_geom_t *g, uint32_t group, o_bgd_t *out)
     memcpy(out, blk + (group % bgds_per_block) * sizeof(o_bgd_t), sizeof(*out));
 }
 
-/* Where inode `ino` lives: its inode-table block, and the byte offset of its
-   slot inside that block. */
+/// \brief Where inode `ino` lives: its inode-table block, and the byte offset of its
+/// slot inside that block.
+///
+/// \param g G.
+/// \param ino Inode number.
+/// \param block Block.
+/// \param offset Offset.
+/// \return Result of type bool.
 static bool o_locate_inode(const o_geom_t *g, uint32_t ino, uint32_t *block,
                             uint32_t *offset)
 {
@@ -249,9 +264,16 @@ static bool o_read_inode(const o_geom_t *g, uint32_t ino, o_inode_t *out)
     return true;
 }
 
-/* Read, or rewrite, `len` bytes of inode `ino`'s slot starting `from` bytes
-   into it.  Lets a test edit the image the way another kernel would have
-   left it, or look at bytes this driver never interprets. */
+/// \brief Read, or rewrite, `len` bytes of inode `ino`'s slot starting `from` bytes
+/// into it.  Lets a test edit the image the way another kernel would have
+/// left it, or look at bytes this driver never interprets.
+///
+/// \param g G.
+/// \param ino Inode number.
+/// \param from From.
+/// \param buf Data buffer.
+/// \param len Length in bytes.
+/// \return Result of type bool.
 static bool o_read_slot(const o_geom_t *g, uint32_t ino, uint32_t from,
                         void *buf, uint32_t len)
 {
@@ -276,7 +298,13 @@ static bool o_write_slot(const o_geom_t *g, uint32_t ino, uint32_t from,
     return o_write_block(g, iblk, blk);
 }
 
-/* Rewrite the superblock's three feature words. */
+/// \brief Rewrite the superblock's three feature words.
+///
+/// \param g G.
+/// \param compat Compat.
+/// \param incompat Incompat.
+/// \param ro_compat Ro compat.
+/// \return Result of type bool.
 static bool o_set_features(const o_geom_t *g, uint32_t compat,
                            uint32_t incompat, uint32_t ro_compat)
 {
@@ -289,7 +317,12 @@ static bool o_set_features(const o_geom_t *g, uint32_t compat,
     return o_write_block(g, 1, blk);
 }
 
-/* Rewrite the two geometry fields every inode and block lookup divides by. */
+/// \brief Rewrite the two geometry fields every inode and block lookup divides by.
+///
+/// \param g G.
+/// \param blocks_per_group Blocks per group.
+/// \param inode_size Inode size.
+/// \return Result of type bool.
 static bool o_set_geometry(const o_geom_t *g, uint32_t blocks_per_group,
                            uint16_t inode_size)
 {
@@ -322,8 +355,11 @@ static uint16_t o_links_of(const o_geom_t *g, uint32_t ino)
     return inode.i_links_count;
 }
 
-/* The lowest inode number whose bitmap bit is clear: the one the next
-   create takes.  0 when none is left. */
+/// \brief The lowest inode number whose bitmap bit is clear: the one the next
+/// create takes.  0 when none is left.
+///
+/// \param g G.
+/// \return Result of type uint32_t.
 static uint32_t o_first_free_ino(const o_geom_t *g)
 {
     o_bgd_t bgd;
@@ -335,9 +371,13 @@ static uint32_t o_first_free_ino(const o_geom_t *g)
     return 0;
 }
 
-/* Bits the driver may allocate in this group: bit i is block
-   first_data_block + i, so the last group stops short of s_blocks_count by
-   exactly first_data_block. */
+/// \brief Bits the driver may allocate in this group: bit i is block
+/// first_data_block + i, so the last group stops short of s_blocks_count by
+/// exactly first_data_block.
+///
+/// \param g G.
+/// \param group Group.
+/// \return Result of type uint32_t.
 static uint32_t o_group_bits(const o_geom_t *g, uint32_t group)
 {
     uint32_t bits = g->blocks_count - g->first_data_block - group * g->bpg;
@@ -357,11 +397,21 @@ static bool o_inode_bit(const o_geom_t *g, const uint8_t *imap, uint32_t ino)
     return (imap[bit / 8u] & (1u << (bit % 8u))) != 0;
 }
 
-/* ---- the checker ------------------------------------------------------------ */
+/// \brief the checker
 
-/* Walk one inode's block tree, claiming ownership in `owner`, counting data
-   vs indirect blocks, and reporting the highest file block it references.
-   Returns 0, or 1 with o_err set. */
+/// \brief Walk one inode's block tree, claiming ownership in `owner`, counting data
+/// vs indirect blocks, and reporting the highest file block it references.
+/// Returns 0, or 1 with o_err set.
+///
+/// \param g G.
+/// \param ino Inode number.
+/// \param inode Inode to operate on.
+/// \param bmap Bmap.
+/// \param owner Owner.
+/// \param data_out Data out.
+/// \param indr_out Indr out.
+/// \param last_blk_out Last blk out.
+/// \return 0, or 1 with o_err set.
 static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode,
                          const uint8_t *bmap, uint32_t *owner,
                          uint32_t *data_out, uint32_t *indr_out,
@@ -372,10 +422,10 @@ static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode
     uint8_t blk[4096];
     uint32_t claim[600];
     uint32_t nclaim = 0;
-    /* 600 covers every file these suites build: 12 direct, a single-indirect
-       tree (1 + 256), and the doubly-indirect files, which put one data
-       block in each of up to 140 second-level pointer blocks (1 + 140 +
-       140). */
+    /// \brief 600 covers every file these suites build: 12 direct, a single-indirect
+    /// tree (1 + 256), and the doubly-indirect files, which put one data
+    /// block in each of up to 140 second-level pointer blocks (1 + 140 +
+    /// 140).
     const uint32_t claim_max = 600;
 
 #define OCLAIM(bno_) do { \
@@ -383,7 +433,7 @@ static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode
         claim[nclaim++] = (bno_); \
     } while (0)
 
-/* A data block: claimed like any other, and it fixes how far the file runs. */
+/// \brief A data block: claimed like any other, and it fixes how far the file runs.
 #define ODATA(bno_, file_blk_) do { \
         OCLAIM(bno_); \
         data++; \
@@ -431,10 +481,10 @@ static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode
             return o_fail("ino %u references out-of-range block %u", ino, bno);
         if (!o_block_bit(g, bmap, bno))
             return o_fail("ino %u owns free block %u (ghost)", ino, bno);
-        /* Re-claiming with the same owner is legitimate: the checker walks
-           directories once in the BFS and again in the per-inode pass.  A
-           different owner, or a duplicate within this walk's own claim
-           list below, is the real double-allocation. */
+        /// \brief Re-claiming with the same owner is legitimate: the checker walks
+        /// directories once in the BFS and again in the per-inode pass.  A
+        /// different owner, or a duplicate within this walk's own claim
+        /// list below, is the real double-allocation.
         if (owner[bno] != 0 && owner[bno] != ino)
             return o_fail("block %u owned twice (first by ino %u)", bno, owner[bno]);
         owner[bno] = ino;
@@ -450,8 +500,21 @@ static int o_walk_blocks(const o_geom_t *g, uint32_t ino, const o_inode_t *inode
     return 0;
 }
 
-/* Scan one directory data block: validate the dirent chain, count links,
- * mark reachability, enqueue child directories.  Returns 0, or 1 with o_err. */
+/// \brief Scan one directory data block: validate the dirent chain, count links,
+/// mark reachability, enqueue child directories.  Returns 0, or 1 with o_err.
+///
+/// \param g G.
+/// \param blk Blk.
+/// \param dir Directory to operate on.
+/// \param par Par.
+/// \param imap Imap.
+/// \param links Links.
+/// \param seen Seen.
+/// \param queue Queue.
+/// \param parent Parent object.
+/// \param qh Qh.
+/// \param qt Qt.
+/// \return 0, or 1 with o_err.
 static int o_scan_dir_block(const o_geom_t *g, const uint8_t *blk,
                             uint32_t dir, uint32_t par, const uint8_t *imap,
                             uint16_t *links, uint8_t *seen,
@@ -461,7 +524,7 @@ static int o_scan_dir_block(const o_geom_t *g, const uint8_t *blk,
     uint32_t off = 0;
     while (off < g->bs) {
         const o_dirent_t *de = (const o_dirent_t *)(blk + off);
-        /* name[] starts at +8; rec_len must cover it, 4-aligned. */
+        /// \brief name[] starts at +8; rec_len must cover it, 4-aligned.
         uint32_t minlen = 8u + (((uint32_t)de->name_len + 3u) & ~3u);
         if (de->rec_len < minlen || off + de->rec_len > g->bs)
             return o_fail("dir ino %u bad dirent at offset %u", dir, off);
@@ -499,7 +562,10 @@ static int o_scan_dir_block(const o_geom_t *g, const uint8_t *blk,
     return 0;
 }
 
-/* Returns NULL when the image is consistent, else a static error string. */
+/// \brief Returns NULL when the image is consistent, else a static error string.
+///
+/// \param g G.
+/// \return NULL when the image is consistent, else a static error string.
 static const char *oracle_check(o_geom_t *g)
 {
     uint8_t blk[4096];
@@ -521,7 +587,7 @@ static const char *oracle_check(o_geom_t *g)
     if (!o_read_block(g, bgd.bg_inode_bitmap, blk)) { o_fail("unreadable inode bitmap", 0, 0); goto out; }
     memcpy(imap, blk, 4096);
 
-    /* ---- A1: free counts vs bitmaps ---- */
+    /// \brief A1: free counts vs bitmaps
     {
         uint32_t setb = 0, seti = 0;
         uint32_t bits = o_group_bits(g, 0);
@@ -555,7 +621,7 @@ static const char *oracle_check(o_geom_t *g)
         }
     }
 
-    /* ---- BFS from the root over the directories (A2-A4) ---- */
+    /// \brief BFS from the root over the directories (A2-A4)
     {
         uint32_t queue[64], parent[64];
         uint32_t qh = 0, qt = 0;
@@ -606,14 +672,14 @@ static const char *oracle_check(o_geom_t *g)
         }
     }
 
-    /* ---- per-inode checks + reachability (A5-A8, A10, A11) ---- */
+    /// \brief per-inode checks + reachability (A5-A8, A10, A11)
     {
         uint32_t dirs = 0;
         uint8_t slot[256];
         if (g->inode_size > sizeof(slot)) { o_fail("oracle slot buffer too small", 0, 0); goto out; }
         for (uint32_t ino = 1; ino <= g->inodes_count; ino++) {
             if (!o_inode_bit(g, imap, ino)) {
-                /* A11: unused means unused, the whole slot. */
+                /// \brief A11: unused means unused, the whole slot.
                 if (!o_read_slot(g, ino, 0, slot, g->inode_size))
                     { o_fail("unreadable free ino %u", ino, 0); goto out; }
                 for (uint32_t i = 0; i < g->inode_size; i++) {
@@ -622,7 +688,7 @@ static const char *oracle_check(o_geom_t *g)
                 continue;
             }
             bool reserved = ino < 11u && ino != 2u;
-            if (reserved) continue;   /* mkfs reserves 1,3..10 with empty slots */
+            if (reserved) continue;   ///< \brief mkfs reserves 1,3..10 with empty slots
             o_inode_t inode;
             if (!o_read_inode(g, ino, &inode)) { o_fail("unreadable ino %u", ino, 0); goto out; }
             if (!seen[ino]) { o_fail("allocated ino %u unreachable", ino, 0); goto out; }
@@ -649,14 +715,14 @@ static const char *oracle_check(o_geom_t *g)
             }
             if ((inode.i_mode & 0xf000u) == 0x4000u) dirs++;
         }
-        /* A10 */
+        /// \brief A10
         if (bgd.bg_used_dirs_count != dirs) {
             o_fail("bgd used dirs %u != recount %u", bgd.bg_used_dirs_count, dirs);
             goto out;
         }
     }
 
-    /* ---- A9: leak / ghost scan ---- */
+    /// \brief A9: leak / ghost scan
     for (uint32_t b = 1; b < g->blocks_count; b++) {
         if (!o_block_bit(g, bmap, b)) {
             if (owner[b] != 0) { o_fail("free block %u still owned", b, 0); goto out; }
@@ -681,14 +747,22 @@ out:
     return o_err[0] != '\0' ? o_err : NULL;
 }
 
-/* ---- tiny mkfs --------------------------------------------------------------- */
+/// \brief tiny mkfs
 
-/* Layout for a 1 KiB-block, single-group image:
- *   b1 super | b2 bgd | b3 block bitmap | b4 inode bitmap |
- *   b5.. inode table (ipg inodes of inode_size) | then the root directory
- *   block.  Inodes 1..10 are reserved, root = 2.  Free counts count every
- *   bit the driver may lawfully allocate: blocks first_data_block ..
- *   blocks-1, less the ones used here. */
+/// \brief Layout for a 1 KiB-block, single-group image:
+/// b1 super | b2 bgd | b3 block bitmap | b4 inode bitmap |
+/// b5.. inode table (ipg inodes of inode_size) | then the root directory
+/// block.  Inodes 1..10 are reserved, root = 2.  Free counts count every
+/// bit the driver may lawfully allocate: blocks first_data_block ..
+/// blocks-1, less the ones used here.
+///
+/// \param rk Rk.
+/// \param g G.
+/// \param blocks Blocks.
+/// \param bpg Bpg.
+/// \param ipg Ipg.
+/// \param inode_size Inode size.
+/// \return Result of type int.
 static int mkfs_tiny(ramblk_t *rk, o_geom_t *g, uint32_t blocks, uint32_t bpg,
                      uint32_t ipg, uint32_t inode_size)
 {
@@ -701,11 +775,11 @@ static int mkfs_tiny(ramblk_t *rk, o_geom_t *g, uint32_t blocks, uint32_t bpg,
     g->inode_size = inode_size;
     g->first_data_block = 1;
     g->bgd_block = 2;
-    g->inodes_count = ipg;   /* single group only */
+    g->inodes_count = ipg;   ///< \brief single group only
 
     uint32_t itable_blocks = (ipg * inode_size + g->bs - 1u) / g->bs;
     uint32_t root_block = 5u + itable_blocks;
-    uint32_t used = root_block;                 /* blocks 1 .. root_block */
+    uint32_t used = root_block;                 ///< \brief blocks 1 .. root_block
     uint32_t free_blocks = blocks - g->first_data_block - used;
     uint32_t free_inodes = ipg - 10u;
 
@@ -741,7 +815,7 @@ static int mkfs_tiny(ramblk_t *rk, o_geom_t *g, uint32_t blocks, uint32_t bpg,
     bgd->bg_used_dirs_count = 1;
     if (!o_write_block(g, 2, blk)) return -1;
 
-    /* Bit i is block first_data_block + i: blocks 1..root_block. */
+    /// \brief Bit i is block first_data_block + i: blocks 1..root_block.
     memset(blk, 0, sizeof(blk));
     for (uint32_t i = 0; i < used; i++) blk[i / 8] |= (uint8_t)(1u << (i % 8));
     if (!o_write_block(g, 3, blk)) return -1;
@@ -750,14 +824,14 @@ static int mkfs_tiny(ramblk_t *rk, o_geom_t *g, uint32_t blocks, uint32_t bpg,
     for (uint32_t i = 0; i < 10; i++) blk[i / 8] |= (uint8_t)(1u << (i % 8));
     if (!o_write_block(g, 4, blk)) return -1;
 
-    /* Only the first table block holds anything: the root, at index 1.  The
-       rest must be zero, or every image would start with "free" inodes whose
-       slots are not empty. */
+    /// \brief Only the first table block holds anything: the root, at index 1.  The
+    /// rest must be zero, or every image would start with "free" inodes whose
+    /// slots are not empty.
     for (uint32_t b = 5; b < 5u + itable_blocks; b++) {
         memset(blk, 0, sizeof(blk));
         if (b == 5) {
             o_inode_t *root = (o_inode_t *)(blk + 1 * g->inode_size);
-            root->i_mode = 0x41EDu;         /* DIR | 0755 */
+            root->i_mode = 0x41EDu;         ///< \brief DIR | 0755
             root->i_links_count = 2;
             root->i_size = 1024;
             root->i_blocks = 2;
@@ -788,8 +862,11 @@ static void geom_free(o_geom_t *g)
     }
 }
 
-/* Mirror of vfs.c kill_trial_mount: evict every cached node (dropping pages)
- * and hand the mount back to the driver. */
+/// \brief Mirror of vfs.c kill_trial_mount: evict every cached node (dropping pages)
+/// and hand the mount back to the driver.
+///
+/// \param sb Sb.
+/// \return No value.
 static void unmount_private(vfs_sb_t *sb)
 {
     for (uint32_t i = 0; i < VFS_NODE_BUCKETS; i++) {
@@ -805,7 +882,10 @@ static void unmount_private(vfs_sb_t *sb)
     if (sb->type && sb->type->kill_sb) sb->type->kill_sb(sb);
 }
 
-/* Mount and discard right away: the question is only whether it mounts. */
+/// \brief Mount and discard right away: the question is only whether it mounts.
+///
+/// \param rk Rk.
+/// \return Result of type bool.
 static bool mounts(ramblk_t *rk)
 {
     vfs_sb_t *sb = ext2_fs_type.mount(&rk->dev, 0);
@@ -814,7 +894,11 @@ static bool mounts(ramblk_t *rk)
     return true;
 }
 
-/* Oracle assertion with the failure reason printed. */
+/// \brief Oracle assertion with the failure reason printed.
+///
+/// \param g G.
+/// \param step Step.
+/// \return Result of type int.
 static int oracle_ok(o_geom_t *g, const char *step)
 {
     const char *e = oracle_check(g);
@@ -838,14 +922,14 @@ void test_ext2oracle_run(void)
     for (uint32_t i = 0; i < sizeof(pattern); i++) pattern[i] = (uint8_t)(i * 13u);
     for (uint32_t i = 0; i < sizeof(bigbuf); i++) bigbuf[i] = (uint8_t)(i * 31u | 1u);
 
-    /* ---- pristine image + corruption canaries --------------------------- */
+    /// \brief pristine image + corruption canaries
     ramblk_t *rk = ramblk_create(2048);
     KTEST_ASSERT(rk != NULL);
     o_geom_t g;
     KTEST_ASSERT(mkfs_tiny(rk, &g, 1024, 1024, 32, 128) == 0);
     KTEST_ASSERT(oracle_ok(&g, "mkfs"));
 
-    /* Canary 1: free-count corruption must be detected (A1). */
+    /// \brief Canary 1: free-count corruption must be detected (A1).
     {
         uint8_t blk[4096];
         KTEST_ASSERT(o_read_block(&g, 1, blk));
@@ -857,32 +941,32 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(o_write_block(&g, 1, blk));
         KTEST_ASSERT(oracle_ok(&g, "canary1 restore"));
     }
-    /* Canary 2: broken dirent chain must be detected (A4). */
+    /// \brief Canary 2: broken dirent chain must be detected (A4).
     {
         uint8_t blk[4096];
         KTEST_ASSERT(o_read_block(&g, 9, blk));
         uint16_t saved = ((o_dirent_t *)blk)->rec_len;
-        ((o_dirent_t *)blk)->rec_len = 7;      /* below minimum */
+        ((o_dirent_t *)blk)->rec_len = 7;      ///< \brief below minimum
         KTEST_ASSERT(o_write_block(&g, 9, blk));
         KTEST_ASSERT(oracle_check(&g) != NULL);
         ((o_dirent_t *)blk)->rec_len = saved;
         KTEST_ASSERT(o_write_block(&g, 9, blk));
         KTEST_ASSERT(oracle_ok(&g, "canary2 restore"));
     }
-    /* Canary 3: an allocated-but-unowned block is a leak (A9). */
+    /// \brief Canary 3: an allocated-but-unowned block is a leak (A9).
     {
         uint8_t blk[4096];
         KTEST_ASSERT(o_read_block(&g, 3, blk));
-        blk[100 / 8] |= (uint8_t)(1u << (100 % 8));   /* block 101 */
+        blk[100 / 8] |= (uint8_t)(1u << (100 % 8));   ///< \brief block 101
         KTEST_ASSERT(o_write_block(&g, 3, blk));
         KTEST_ASSERT(oracle_check(&g) != NULL);
         blk[100 / 8] &= (uint8_t)~(1u << (100 % 8));
         KTEST_ASSERT(o_write_block(&g, 3, blk));
         KTEST_ASSERT(oracle_ok(&g, "canary3 restore"));
     }
-    /* Canary 4: a freed inode left looking allocated is a defect (A11).
-       Inode 20 is free; give its slot the shape a deleted file used to
-       keep -- zero link count, zero deletion time, everything else intact. */
+    /// \brief Canary 4: a freed inode left looking allocated is a defect (A11).
+    /// Inode 20 is free; give its slot the shape a deleted file used to
+    /// keep -- zero link count, zero deletion time, everything else intact.
     {
         o_inode_t ghost;
         memset(&ghost, 0, sizeof(ghost));
@@ -895,52 +979,52 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(oracle_ok(&g, "canary4 restore"));
     }
 
-    /* ---- the feature gate: refuse what this driver cannot honor --------- */
+    /// \brief the feature gate: refuse what this driver cannot honor
     {
-        /* An ext4 volume read as ext2 keeps an extent tree where this driver
-           writes block pointers: mount it read-write and the data is gone. */
+        /// \brief An ext4 volume read as ext2 keeps an extent tree where this driver
+        /// writes block pointers: mount it read-write and the data is gone.
         KTEST_ASSERT(o_set_features(&g, 0, O_FEAT_INCOMPAT_EXTENTS, 0));
         KTEST_ASSERT(!mounts(rk));
-        /* A journal waiting to be replayed, and a group-descriptor layout
-           the BGD code does not know. */
+        /// \brief A journal waiting to be replayed, and a group-descriptor layout
+        /// the BGD code does not know.
         KTEST_ASSERT(o_set_features(&g, 0, O_FEAT_INCOMPAT_RECOVER, 0));
         KTEST_ASSERT(!mounts(rk));
         KTEST_ASSERT(o_set_features(&g, 0, O_FEAT_INCOMPAT_META_BG, 0));
         KTEST_ASSERT(!mounts(rk));
-        /* "Read-only compatible" still means read-write is unsafe without
-           understanding them: both change what inode bytes mean. */
+        /// \brief "Read-only compatible" still means read-write is unsafe without
+        /// understanding them: both change what inode bytes mean.
         KTEST_ASSERT(o_set_features(&g, 0, 0, O_FEAT_RO_COMPAT_EXTRA_ISIZE));
         KTEST_ASSERT(!mounts(rk));
         KTEST_ASSERT(o_set_features(&g, 0, 0, O_FEAT_RO_COMPAT_HUGE_FILE));
         KTEST_ASSERT(!mounts(rk));
-        /* Linux mounts over any compat bit; here a clean journal is still a
-           journal this driver would write past. */
+        /// \brief Linux mounts over any compat bit; here a clean journal is still a
+        /// journal this driver would write past.
         KTEST_ASSERT(o_set_features(&g, O_FEAT_COMPAT_HAS_JOURNAL, 0, 0));
         KTEST_ASSERT(!mounts(rk));
-        /* What mke2fs puts on an ext2 volume by default is accepted. */
+        /// \brief What mke2fs puts on an ext2 volume by default is accepted.
         KTEST_ASSERT(o_set_features(&g,
                        O_FEAT_COMPAT_EXT_ATTR | O_FEAT_COMPAT_RESIZE_INODE |
                        O_FEAT_COMPAT_DIR_INDEX,
                        O_FEAT_INCOMPAT_FILETYPE,
                        O_FEAT_RO_COMPAT_SPARSE_SUPER | O_FEAT_RO_COMPAT_LARGE_FILE));
         KTEST_ASSERT(mounts(rk));
-        KTEST_ASSERT(oracle_ok(&g, "feature gate"));   /* probing wrote nothing */
+        KTEST_ASSERT(oracle_ok(&g, "feature gate"));   ///< \brief probing wrote nothing
         KTEST_ASSERT(o_set_features(&g, 0, 0, 0));
     }
 
-    /* ---- mount and mutate ------------------------------------------------ */
+    /// \brief mount and mutate
     vfs_sb_t *sb = ext2_fs_type.mount(&rk->dev, 0);
     KTEST_ASSERT(sb != NULL && sb->root != NULL);
     vfs_node_t *root = sb->root;
 
-    /* ---- what an operation costs the device --------------------------------
-       Counted on the ramblk device, so this is what actually reached it.
-       Since the metadata cache, an operation on a warm filesystem reads
-       nothing: its metadata is already in memory.  Before it, a create read
-       the device 14 times and wrote it 6, and writing 20 KiB to a new file
-       read 79 times and wrote 101.  The write bounds are one write per run
-       of dirty blocks on this layout: superblock, descriptor and block
-       bitmap share a page, and so do the inode bitmap and the inode table. */
+    /// \brief what an operation costs the device
+    /// Counted on the ramblk device, so this is what actually reached it.
+    /// Since the metadata cache, an operation on a warm filesystem reads
+    /// nothing: its metadata is already in memory.  Before it, a create read
+    /// the device 14 times and wrote it 6, and writing 20 KiB to a new file
+    /// read 79 times and wrote 101.  The write bounds are one write per run
+    /// of dirty blocks on this layout: superblock, descriptor and block
+    /// bitmap share a page, and so do the inode bitmap and the inode table.
     {
         vfs_node_t *p = NULL;
         vfs_stat_t st;
@@ -953,7 +1037,7 @@ void test_ext2oracle_run(void)
             cost_w = ramblk_write_count(rk) - w0; \
         } while (0)
 
-        /* Brings in the pages everything below touches. */
+        /// \brief Brings in the pages everything below touches.
         KTEST_ASSERT(root->ops->create(root, "probe1", 6, 0, 0, &p) == 0);
         vfs_node_put(p);
 
@@ -963,8 +1047,8 @@ void test_ext2oracle_run(void)
         COST(KTEST_ASSERT(root->ops->lookup(root, "f1", 2, &p) == -VFS_ENOENT));
         cost_is("lookup of a missing name", cost_r, cost_w, 0, 0);
 
-        /* The directory's block, then one write per dirty run: superblock and
-           descriptor, the inode bitmap, the inode's table block. */
+        /// \brief The directory's block, then one write per dirty run: superblock and
+        /// descriptor, the inode bitmap, the inode's table block.
         COST((KTEST_ASSERT(root->ops->create(root, "probe2", 6, 0, 0, &p) == 0),
               vfs_node_put(p)));
         cost_is("create", cost_r, cost_w, 0, 4);
@@ -972,17 +1056,17 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(root->ops->lookup(root, "probe2", 6, &p) == 0);
         COST(KTEST_ASSERT(p->ops->stat(p, &st) == 0));
         cost_is("stat", cost_r, cost_w, 0, 0);
-        /* Four blocks: four data writes, then the free counts and the inode. */
+        /// \brief Four blocks: four data writes, then the free counts and the inode.
         COST(KTEST_ASSERT(p->ops->write(p, 0, buf4096, sizeof(buf4096)) == 4096));
         cost_is("write 4 KiB", cost_r, cost_w, 0, 6);
-        /* Past the direct blocks: twenty data writes, the new pointer block
-           zeroed, and the flush.  The one read is the page it lands in. */
+        /// \brief Past the direct blocks: twenty data writes, the new pointer block
+        /// zeroed, and the flush.  The one read is the page it lands in.
         COST(KTEST_ASSERT(p->ops->write(p, 0, bigbuf, sizeof(bigbuf)) ==
                            (int64_t)sizeof(bigbuf)));
         cost_is("write 20 KiB", cost_r, cost_w, 1, 24);
         vfs_node_put(p);
-        /* Freeing twenty-one blocks touches the bitmap twenty-one times and
-           writes it once. */
+        /// \brief Freeing twenty-one blocks touches the bitmap twenty-one times and
+        /// writes it once.
         COST(KTEST_ASSERT(root->ops->unlink(root, "probe2", 6) == 0));
         cost_is("unlink", cost_r, cost_w, 0, 4);
         COST(KTEST_ASSERT(root->ops->unlink(root, "probe1", 6) == 0));
@@ -991,24 +1075,24 @@ void test_ext2oracle_run(void)
 #undef COST
     }
 
-    /* ---- a block's next life ------------------------------------------------
-       Blocks are not zeroed when they are allocated: whoever takes one
-       writes it whole before anything can read it.  Each case here hands a
-       block to a new owner while the metadata cache still remembers what it
-       was, and checks that nothing of its previous life survives. */
+    /// \brief a block's next life
+    /// Blocks are not zeroed when they are allocated: whoever takes one
+    /// writes it whole before anything can read it.  Each case here hands a
+    /// block to a new owner while the metadata cache still remembers what it
+    /// was, and checks that nothing of its previous life survives.
     {
         static uint8_t other[20 * 1024];
         for (uint32_t i = 0; i < sizeof(other); i++) other[i] = (uint8_t)(i * 7u + 3u);
 
-        /* A pointer block, taken as a pointer block again.  The cache still
-           holds it as the first file's when the second file takes it. */
+        /// \brief A pointer block, taken as a pointer block again.  The cache still
+        /// holds it as the first file's when the second file takes it.
         vfs_node_t *a = NULL, *b = NULL;
         o_inode_t raw_a, raw_b;
         KTEST_ASSERT(root->ops->create(root, "reuse_a", 7, 0, 0, &a) == 0);
         KTEST_ASSERT(a->ops->write(a, 0, bigbuf, sizeof(bigbuf)) ==
                      (int64_t)sizeof(bigbuf));
         KTEST_ASSERT(o_read_inode(&g, a->ino, &raw_a));
-        KTEST_ASSERT(raw_a.i_block[12] != 0);           /* past the direct blocks */
+        KTEST_ASSERT(raw_a.i_block[12] != 0);           ///< \brief past the direct blocks
         KTEST_ASSERT(root->ops->unlink(root, "reuse_a", 7) == 0);
         vfs_node_put(a);
 
@@ -1016,7 +1100,7 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(b->ops->write(b, 0, other, sizeof(other)) ==
                      (int64_t)sizeof(other));
         KTEST_ASSERT(o_read_inode(&g, b->ino, &raw_b));
-        /* Same block, so the case is the one described. */
+        /// \brief Same block, so the case is the one described.
         KTEST_ASSERT(raw_b.i_block[12] == raw_a.i_block[12]);
         KTEST_ASSERT(b->ops->read(b, 0, rb, sizeof(other)) == (int64_t)sizeof(other));
         KTEST_ASSERT(memcmp(rb, other, sizeof(other)) == 0);
@@ -1024,9 +1108,9 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(root->ops->unlink(root, "reuse_b", 7) == 0);
         vfs_node_put(b);
 
-        /* A data block, taken with a hole in front of it.  reuse_s's fifth
-           block held its bytes; reuse_t's does too, but only from byte 5000
-           on, and what a reader sees before that must be the hole. */
+        /// \brief A data block, taken with a hole in front of it.  reuse_s's fifth
+        /// block held its bytes; reuse_t's does too, but only from byte 5000
+        /// on, and what a reader sees before that must be the hole.
         vfs_node_t *s = NULL, *t = NULL;
         KTEST_ASSERT(root->ops->create(root, "reuse_s", 7, 0, 0, &s) == 0);
         KTEST_ASSERT(s->ops->write(s, 0, bigbuf, sizeof(bigbuf)) ==
@@ -1044,9 +1128,9 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(root->ops->unlink(root, "reuse_t", 7) == 0);
         vfs_node_put(t);
 
-        /* A directory block, taken by another directory.  Entries of 200
-           bytes fit five to a block beside "." and "..", so the sixth forces
-           a second one -- which is the block the first directory lost. */
+        /// \brief A directory block, taken by another directory.  Entries of 200
+        /// bytes fit five to a block beside "." and "..", so the sixth forces
+        /// a second one -- which is the block the first directory lost.
         static char dname[200];
         memset(dname, 'q', sizeof(dname));
         dname[190] = '\0';
@@ -1070,8 +1154,8 @@ void test_ext2oracle_run(void)
             else            d2_second  = rd.i_block[1];
 
             if (round == 1) {
-                /* The second directory's listing is its own six names, and
-                   nothing left over from the first. */
+                /// \brief The second directory's listing is its own six names, and
+                /// nothing left over from the first.
                 static char names[4096];
                 uint32_t n = d->ops->listdir(d, names, sizeof(names), 0);
                 KTEST_ASSERT(n == 6u * 191u);
@@ -1088,10 +1172,10 @@ void test_ext2oracle_run(void)
             KTEST_ASSERT(oracle_ok(&g, round == 0 ? "directory 1 removed" : "directory block reused"));
             vfs_node_put(d);
         }
-        KTEST_ASSERT(d2_second == d1_second);         /* the case is the one described */
+        KTEST_ASSERT(d2_second == d1_second);         ///< \brief the case is the one described
     }
 
-    /* create + write + read back */
+    /// \brief create + write + read back
     vfs_node_t *f1 = NULL;
     KTEST_ASSERT(root->ops->create(root, "f1", 2, 0, 0, &f1) == 0);
     int64_t n = f1->ops->write(f1, 0, pattern, sizeof(pattern));
@@ -1101,7 +1185,7 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(n == (int64_t)sizeof(pattern));
     KTEST_ASSERT(memcmp(rb, pattern, sizeof(pattern)) == 0);
 
-    /* a file past the twelve direct blocks: single-indirect tree (A6/A7) */
+    /// \brief a file past the twelve direct blocks: single-indirect tree (A6/A7)
     vfs_node_t *big = NULL;
     KTEST_ASSERT(root->ops->create(root, "big", 3, 0, 0, &big) == 0);
     n = big->ops->write(big, 0, bigbuf, sizeof(bigbuf));
@@ -1111,7 +1195,7 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(n == 512);
     KTEST_ASSERT(memcmp(rb, bigbuf + sizeof(bigbuf) - 512, 512) == 0);
 
-    /* mkdir + nested create: link counts move (A5) */
+    /// \brief mkdir + nested create: link counts move (A5)
     KTEST_ASSERT(root->ops->mkdir(root, "d", 1, 0, 0) == 0);
     KTEST_ASSERT(oracle_ok(&g, "mkdir d"));
     vfs_node_t *dn = NULL;
@@ -1121,7 +1205,7 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(inner->ops->write(inner, 0, pattern, 1000) == 1000);
     KTEST_ASSERT(oracle_ok(&g, "create d/g"));
 
-    /* ---- sparse write, then a hole filled: size against i_blocks --------- */
+    /// \brief sparse write, then a hole filled: size against i_blocks
     {
         vfs_node_t *sp = NULL;
         KTEST_ASSERT(root->ops->create(root, "sp", 2, 0, 0, &sp) == 0);
@@ -1129,13 +1213,13 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(n == 100);
         KTEST_ASSERT(sp->size == 100u * 1024u + 100u);
         KTEST_ASSERT(oracle_ok(&g, "sparse write sp"));
-        /* The hole reads as zeros. */
+        /// \brief The hole reads as zeros.
         memset(rb, 0xA5, 64);
         n = sp->ops->read(sp, 0, rb, 64);
         KTEST_ASSERT(n == 64);
         for (int i = 0; i < 64; i++) KTEST_ASSERT(rb[i] == 0);
-        /* Writing into the hole claims a block without moving the size, and
-           i_blocks has to follow the block, not the size. */
+        /// \brief Writing into the hole claims a block without moving the size, and
+        /// i_blocks has to follow the block, not the size.
         n = sp->ops->write(sp, 0, pattern + 4096, 1024);
         KTEST_ASSERT(n == 1024);
         KTEST_ASSERT(sp->size == 100u * 1024u + 100u);
@@ -1143,8 +1227,8 @@ void test_ext2oracle_run(void)
         n = sp->ops->read(sp, 0, rb, 1024);
         KTEST_ASSERT(n == 1024);
         KTEST_ASSERT(memcmp(rb, pattern + 4096, 1024) == 0);
-        /* Past the doubly-indirect tree (12 + 256 + 65536 blocks of 1 KiB)
-           nothing can be mapped: a file-size limit, not a full disk. */
+        /// \brief Past the doubly-indirect tree (12 + 256 + 65536 blocks of 1 KiB)
+        /// nothing can be mapped: a file-size limit, not a full disk.
         n = sp->ops->write(sp, 65804u * 1024u, pattern, 1);
         KTEST_ASSERT(n == -VFS_EFBIG);
         KTEST_ASSERT(sp->size == 100u * 1024u + 100u);
@@ -1154,7 +1238,7 @@ void test_ext2oracle_run(void)
         vfs_node_put(sp);
     }
 
-    /* ---- 32-bit owner ids: both halves on disk, both halves back -------- */
+    /// \brief 32-bit owner ids: both halves on disk, both halves back
     {
         vfs_node_t *own = NULL;
         KTEST_ASSERT(root->ops->create(root, "own", 3, 0x00abcdefu, 0x00123456u,
@@ -1163,7 +1247,7 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(own->uid == 0x00abcdefu && own->gid == 0x00123456u);
         o_inode_t raw;
         KTEST_ASSERT(o_read_inode(&g, own->ino, &raw));
-        /* Low halves in i_uid/i_gid, high halves in osd2 (little-endian). */
+        /// \brief Low halves in i_uid/i_gid, high halves in osd2 (little-endian).
         KTEST_ASSERT(raw.i_uid == 0xcdefu);
         KTEST_ASSERT(raw.i_osd2[4] == 0xab && raw.i_osd2[5] == 0x00);
         KTEST_ASSERT(raw.i_gid == 0x3456u);
@@ -1171,7 +1255,7 @@ void test_ext2oracle_run(void)
         vfs_stat_t st;
         KTEST_ASSERT(own->ops->stat(own, &st) == 0);
         KTEST_ASSERT(st.uid == 0x00abcdefu && st.gid == 0x00123456u);
-        /* An id that lives entirely in the high half. */
+        /// \brief An id that lives entirely in the high half.
         KTEST_ASSERT(own->ops->chown(own, 0x00010000u, 0) == 0);
         KTEST_ASSERT(o_read_inode(&g, own->ino, &raw));
         KTEST_ASSERT(raw.i_uid == 0 && raw.i_osd2[4] == 0x01 && raw.i_osd2[5] == 0x00);
@@ -1184,7 +1268,7 @@ void test_ext2oracle_run(void)
         vfs_node_put(own);
     }
 
-    /* cross-parent FILE rename. */
+    /// \brief cross-parent FILE rename.
     KTEST_ASSERT(root->ops->rename(root, "f1", 2, dn, "h", 1) == 0);
     KTEST_ASSERT(oracle_ok(&g, "rename f1 -> d/h"));
     {
@@ -1195,11 +1279,11 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(n == (int64_t)sizeof(pattern));
         KTEST_ASSERT(memcmp(rb, pattern, sizeof(pattern)) == 0);
         vfs_node_put(chk);
-        vfs_node_put(f1);   /* our reference to the renamed-away node */
+        vfs_node_put(f1);   ///< \brief our reference to the renamed-away node
         f1 = NULL;
     }
 
-    /* ---- cross-parent DIRECTORY rename: the ".." link moves with it ------ */
+    /// \brief cross-parent DIRECTORY rename: the ".." link moves with it
     {
         KTEST_ASSERT(root->ops->mkdir(root, "p", 1, 0, 0) == 0);
         vfs_node_t *pn = NULL, *qn = NULL;
@@ -1221,7 +1305,7 @@ void test_ext2oracle_run(void)
         }
 
         KTEST_ASSERT(root->ops->rename(root, "mv", 2, pn, "mv", 2) == 0);
-        /* A3 checks "..", A5 the two link counts that used to stay stale. */
+        /// \brief A3 checks "..", A5 the two link counts that used to stay stale.
         KTEST_ASSERT(oracle_ok(&g, "rename mv -> p/mv"));
         KTEST_ASSERT(o_links_of(&g, 2u) == root_links - 1u);
         KTEST_ASSERT(o_links_of(&g, pn->ino) == p_links + 1u);
@@ -1235,8 +1319,8 @@ void test_ext2oracle_run(void)
             vfs_node_put(mv);
         }
 
-        /* A directory cannot move into itself or into its own subtree: that
-           would detach it from the root and close a loop of ".." links. */
+        /// \brief A directory cannot move into itself or into its own subtree: that
+        /// would detach it from the root and close a loop of ".." links.
         KTEST_ASSERT(root->ops->rename(root, "p", 1, pn, "self", 4) == -VFS_EINVAL);
         KTEST_ASSERT(root->ops->rename(root, "p", 1, qn, "deep", 4) == -VFS_EINVAL);
         KTEST_ASSERT(oracle_ok(&g, "subtree renames refused"));
@@ -1247,7 +1331,7 @@ void test_ext2oracle_run(void)
             vfs_node_put(chk);
         }
 
-        /* Moving it back restores both counts. */
+        /// \brief Moving it back restores both counts.
         KTEST_ASSERT(pn->ops->rename(pn, "mv", 2, root, "mv", 2) == 0);
         KTEST_ASSERT(o_links_of(&g, 2u) == root_links);
         KTEST_ASSERT(o_links_of(&g, pn->ino) == p_links);
@@ -1257,13 +1341,13 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(pn->ops->rmdir(pn, "q", 1) == 0);
         KTEST_ASSERT(root->ops->rmdir(root, "p", 1) == 0);
         KTEST_ASSERT(oracle_ok(&g, "rmdir mv, p/q, p"));
-        /* mv's name and p's name are gone from the root; q's was inside p. */
+        /// \brief mv's name and p's name are gone from the root; q's was inside p.
         KTEST_ASSERT(o_links_of(&g, 2u) == root_links - 2u);
         vfs_node_put(qn);
         vfs_node_put(pn);
     }
 
-    /* unlink, rmdir, truncate: everything returns to the free pools */
+    /// \brief unlink, rmdir, truncate: everything returns to the free pools
     KTEST_ASSERT(dn->ops->unlink(dn, "g", 1) == 0);
     vfs_node_put(inner);
     KTEST_ASSERT(oracle_ok(&g, "unlink d/g"));
@@ -1274,15 +1358,15 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(oracle_ok(&g, "rmdir d"));
     KTEST_ASSERT(big->ops->truncate(big) == 0);
     KTEST_ASSERT(oracle_ok(&g, "truncate big"));
-    /* After truncate: hole read returns nothing past the new size. */
+    /// \brief After truncate: hole read returns nothing past the new size.
     KTEST_ASSERT(big->ops->read(big, 0, rb, 64) == 0);
     vfs_node_put(big);
     big = NULL;
-    /* And the inode itself goes back to the pool too. */
+    /// \brief And the inode itself goes back to the pool too.
     KTEST_ASSERT(root->ops->unlink(root, "big", 3) == 0);
     KTEST_ASSERT(oracle_ok(&g, "unlink big"));
 
-    /* Free counts must be back to the pristine values. */
+    /// \brief Free counts must be back to the pristine values.
     {
         uint8_t blk[4096];
         KTEST_ASSERT(o_read_block(&g, 1, blk));
@@ -1295,10 +1379,10 @@ void test_ext2oracle_run(void)
     geom_free(&g);
     ramblk_destroy(rk);
 
-    /* ---- size-high word, and inode reuse with a tail (256-byte inodes) ---
-       A file another kernel made larger than 4 GiB carries its size in two
-       words; with 256-byte inodes the bytes this driver never reads are
-       where Linux keeps in-inode attributes. */
+    /// \brief size-high word, and inode reuse with a tail (256-byte inodes)
+    /// A file another kernel made larger than 4 GiB carries its size in two
+    /// words; with 256-byte inodes the bytes this driver never reads are
+    /// where Linux keeps in-inode attributes.
     rk = ramblk_create(2048);
     KTEST_ASSERT(rk != NULL);
     KTEST_ASSERT(mkfs_tiny(rk, &g, 1024, 1024, 32, 256) == 0);
@@ -1321,21 +1405,21 @@ void test_ext2oracle_run(void)
         dac_ino = dac->ino;
         vfs_node_put(dac);
     }
-    fresh_ino = o_first_free_ino(&g);      /* where the next create lands */
+    fresh_ino = o_first_free_ino(&g);      ///< \brief where the next create lands
     KTEST_ASSERT(fresh_ino != 0);
     vfs_node_put(large);
     unmount_private(sb);
 
-    /* Edit the image the way another kernel would have left it. */
+    /// \brief Edit the image the way another kernel would have left it.
     {
         o_inode_t raw;
         KTEST_ASSERT(o_read_inode(&g, large_ino, &raw));
-        raw.i_dir_acl = 1;                     /* size: 4 GiB + 1024 */
+        raw.i_dir_acl = 1;                     ///< \brief size: 4 GiB + 1024
         KTEST_ASSERT(o_write_slot(&g, large_ino, 0, &raw, sizeof(raw)));
         KTEST_ASSERT(o_read_inode(&g, dac_ino, &raw));
-        raw.i_dir_acl = 7;                     /* a directory's ACL block */
+        raw.i_dir_acl = 7;                     ///< \brief a directory's ACL block
         KTEST_ASSERT(o_write_slot(&g, dac_ino, 0, &raw, sizeof(raw)));
-        /* Leftovers in the tail of the next free inode. */
+        /// \brief Leftovers in the tail of the next free inode.
         uint8_t junk[128];
         memset(junk, 0xEE, sizeof(junk));
         KTEST_ASSERT(o_write_slot(&g, fresh_ino, 128, junk, sizeof(junk)));
@@ -1350,25 +1434,25 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(large->size == (1ull << 32) + 1024u);
     {
         vfs_stat_t st;
-        /* The stat ABI has a 32-bit size word; the node has the whole size. */
+        /// \brief The stat ABI has a 32-bit size word; the node has the whole size.
         KTEST_ASSERT(large->ops->stat(large, &st) == 0);
         KTEST_ASSERT(st.size == 1024u);
-        /* EOF is where the two size words put it, 4 GiB + 1024 -- not where
-           the low word alone would. */
+        /// \brief EOF is where the two size words put it, 4 GiB + 1024 -- not where
+        /// the low word alone would.
         n = large->ops->read(large, (1ull << 32) + 1000u, rb, 64);
         KTEST_ASSERT(n == 24);
         n = large->ops->read(large, (1ull << 32) + 1024u, rb, 16);
         KTEST_ASSERT(n == 0);
-        /* The four gibibytes in between are a hole. */
+        /// \brief The four gibibytes in between are a hole.
         memset(rb, 0xA5, 16);
         n = large->ops->read(large, 1ull << 32, rb, 16);
         KTEST_ASSERT(n == 16);
         for (int i = 0; i < 16; i++) KTEST_ASSERT(rb[i] == 0);
-        /* The first block still holds what was written into it. */
+        /// \brief The first block still holds what was written into it.
         n = large->ops->read(large, 0, rb, 64);
         KTEST_ASSERT(n == 64);
         KTEST_ASSERT(memcmp(rb, pattern, 64) == 0);
-        /* A write inside the file leaves both size words as it found them. */
+        /// \brief A write inside the file leaves both size words as it found them.
         n = large->ops->write(large, 0, pattern + 2048, 512);
         KTEST_ASSERT(n == 512);
         KTEST_ASSERT(large->size == (1ull << 32) + 1024u);
@@ -1376,14 +1460,14 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(o_read_inode(&g, large_ino, &raw));
         KTEST_ASSERT(raw.i_size == 1024u && raw.i_dir_acl == 1u);
     }
-    /* i_dir_acl is a size only for a regular file. */
+    /// \brief i_dir_acl is a size only for a regular file.
     {
         vfs_node_t *dac = NULL;
         KTEST_ASSERT(root->ops->lookup(root, "dac", 3, &dac) == 0);
         KTEST_ASSERT(dac != NULL && dac->size == 1024u);
         vfs_node_put(dac);
     }
-    /* A reused inode number starts clean, tail included, and leaves clean. */
+    /// \brief A reused inode number starts clean, tail included, and leaves clean.
     {
         vfs_node_t *fresh = NULL;
         uint8_t slot[256];
@@ -1398,7 +1482,7 @@ void test_ext2oracle_run(void)
         vfs_node_put(fresh);
     }
     KTEST_ASSERT(oracle_ok(&g, "256: reuse + free"));
-    /* Truncating takes the high size word with the low one. */
+    /// \brief Truncating takes the high size word with the low one.
     KTEST_ASSERT(large->ops->truncate(large) == 0);
     KTEST_ASSERT(large->size == 0);
     {
@@ -1412,8 +1496,8 @@ void test_ext2oracle_run(void)
     geom_free(&g);
     ramblk_destroy(rk);
 
-    /* ---- block exhaustion: short writes, ENOSPC, and a full disk's effect
-       on names (128-block image: 118 free, inodes 11..32) ------------------- */
+    /// \brief block exhaustion: short writes, ENOSPC, and a full disk's effect
+    /// on names (128-block image: 118 free, inodes 11..32)
     rk = ramblk_create(256);
     KTEST_ASSERT(rk != NULL);
     KTEST_ASSERT(mkfs_tiny(rk, &g, 128, 128, 32, 128) == 0);
@@ -1422,16 +1506,16 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(sb != NULL);
     root = sb->root;
 
-    /* "v" takes two blocks; its content is what a failed rename must keep. */
+    /// \brief "v" takes two blocks; its content is what a failed rename must keep.
     vfs_node_t *v = NULL;
     KTEST_ASSERT(root->ops->create(root, "v", 1, 0, 0, &v) == 0);
     KTEST_ASSERT(v != NULL);
     n = v->ops->write(v, 0, pattern, 2048);
     KTEST_ASSERT(n == 2048);
 
-    /* A 190-character name is a 200-byte entry.  Four of them fit beside the
-       four 12-byte entries in the root's only block, and need no block, so
-       they land just as well on an empty disk as on a full one. */
+    /// \brief A 190-character name is a 200-byte entry.  Four of them fit beside the
+    /// four 12-byte entries in the root's only block, and need no block, so
+    /// they land just as well on an empty disk as on a full one.
     char lname[200];
     memset(lname, 'q', sizeof(lname));
     lname[0] = 'f';
@@ -1446,7 +1530,7 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(o_free_blocks(&g) == 116u);
     KTEST_ASSERT(oracle_ok(&g, "tiny: v + four long names"));
 
-    /* Fill the disk a page at a time. */
+    /// \brief Fill the disk a page at a time.
     vfs_node_t *fill = NULL;
     KTEST_ASSERT(root->ops->create(root, "fill", 4, 0, 0, &fill) == 0);
     KTEST_ASSERT(fill != NULL);
@@ -1458,13 +1542,13 @@ void test_ext2oracle_run(void)
         uint32_t free_before = o_free_blocks(&g);
         if (free_before == 0) break;
         r = fill->ops->write(fill, wrote, chunk, sizeof(chunk));
-        /* Whole blocks only, and never more than was free. */
+        /// \brief Whole blocks only, and never more than was free.
         KTEST_ASSERT(r > 0 && r <= 4096 && r % 1024 == 0);
         KTEST_ASSERT((uint64_t)r <= (uint64_t)free_before * 1024u);
         wrote += (uint64_t)r;
     }
-    /* 116 free blocks: one goes to "fill"'s indirect block, leaving 115 data
-       blocks -- 28 full pages and three blocks of the 29th. */
+    /// \brief 116 free blocks: one goes to "fill"'s indirect block, leaving 115 data
+    /// blocks -- 28 full pages and three blocks of the 29th.
     KTEST_ASSERT(wrote == 115u * 1024u);
     KTEST_ASSERT(r == 3072);
     KTEST_ASSERT(o_free_blocks(&g) == 0);
@@ -1474,14 +1558,14 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(o_read_inode(&g, fill->ino, &raw));
         KTEST_ASSERT(raw.i_size == wrote);
     }
-    /* What was reported is what is there, byte for byte, and nothing more. */
+    /// \brief What was reported is what is there, byte for byte, and nothing more.
     n = fill->ops->read(fill, wrote - 3072u, rb, 3072);
     KTEST_ASSERT(n == 3072);
     KTEST_ASSERT(memcmp(rb, chunk, 3072) == 0);
     n = fill->ops->read(fill, wrote, rb, 16);
     KTEST_ASSERT(n == 0);
-    /* Every block owned, none past block 127 -- the last of the image.  The
-       old allocator's final bit named block 128 instead. */
+    /// \brief Every block owned, none past block 127 -- the last of the image.  The
+    /// old allocator's final bit named block 128 instead.
     KTEST_ASSERT(oracle_ok(&g, "block exhaustion"));
     {
         uint8_t blk[4096];
@@ -1490,8 +1574,8 @@ void test_ext2oracle_run(void)
         KTEST_ASSERT(o_read_block(&g, bgd.bg_block_bitmap, blk));
         KTEST_ASSERT((blk[126 / 8] & (1u << (126 % 8))) != 0);
     }
-    /* Nothing left: further writes fail outright and change nothing -- a
-       sparse one included, which must not grow the file by a hole. */
+    /// \brief Nothing left: further writes fail outright and change nothing -- a
+    /// sparse one included, which must not grow the file by a hole.
     n = fill->ops->write(fill, wrote, chunk, 4096);
     KTEST_ASSERT(n == -VFS_ENOSPC);
     n = fill->ops->write(fill, 300u * 1024u, chunk, 100);
@@ -1499,20 +1583,20 @@ void test_ext2oracle_run(void)
     KTEST_ASSERT(fill->size == wrote);
     KTEST_ASSERT(oracle_ok(&g, "ENOSPC writes"));
 
-    /* The root block is full now (176 bytes of slack, 200 needed), so the
-       fifth long name needs a new directory block, and none is left. */
+    /// \brief The root block is full now (176 bytes of slack, 200 needed), so the
+    /// fifth long name needs a new directory block, and none is left.
     {
         vfs_node_t *f = NULL;
         lname[1] = '4';
         KTEST_ASSERT(root->ops->create(root, lname, 190, 0, 0, &f) == -VFS_ENOSPC);
         KTEST_ASSERT(f == NULL);
-        /* The refused create gave its inode straight back. */
+        /// \brief The refused create gave its inode straight back.
         KTEST_ASSERT(o_free_inodes(&g) == 32u - 10u - 6u);
     }
     KTEST_ASSERT(oracle_ok(&g, "ENOSPC create"));
 
-    /* A rename that fails must cost nothing.  "v" under a name that does not
-       fit: the 176 bytes of slack are 24 short. */
+    /// \brief A rename that fails must cost nothing.  "v" under a name that does not
+    /// fit: the 176 bytes of slack are 24 short.
     lname[1] = '4';
     KTEST_ASSERT(root->ops->rename(root, "v", 1, root, lname, 190) == -VFS_ENOSPC);
     {
@@ -1526,9 +1610,9 @@ void test_ext2oracle_run(void)
     }
     KTEST_ASSERT(oracle_ok(&g, "failed rename of v"));
 
-    /* Renaming over a file fits even on a full disk: the entry being replaced
-       is the entry being added, so it is always big enough.  The file that
-       was there gives up its inode; the one that moves keeps its blocks. */
+    /// \brief Renaming over a file fits even on a full disk: the entry being replaced
+    /// is the entry being added, so it is always big enough.  The file that
+    /// was there gives up its inode; the one that moves keeps its blocks.
     {
         vfs_node_t *chk = NULL;
         uint32_t free_inodes_before = o_free_inodes(&g);
@@ -1551,8 +1635,8 @@ void test_ext2oracle_run(void)
     geom_free(&g);
     ramblk_destroy(rk);
 
-    /* ---- inode exhaustion: every remaining inode allocated, the next create
-       fails cleanly, and the image stays consistent ------------------------- */
+    /// \brief inode exhaustion: every remaining inode allocated, the next create
+    /// fails cleanly, and the image stays consistent
     rk = ramblk_create(256);
     KTEST_ASSERT(rk != NULL);
     KTEST_ASSERT(mkfs_tiny(rk, &g, 128, 128, 32, 128) == 0);
@@ -1565,7 +1649,7 @@ void test_ext2oracle_run(void)
     int rc = 0;
     char nm[16];
     for (int i = 0; i < 40; i++) {
-        /* "iN" names, NUL-terminated for the ops helpers' name_copy. */
+        /// \brief "iN" names, NUL-terminated for the ops helpers' name_copy.
         nm[0] = 'i'; nm[1] = '0' + (i / 10); nm[2] = '0' + (i % 10); nm[3] = 0;
         vfs_node_t *f = NULL;
         rc = root->ops->create(root, nm, 3, 0, 0, &f);
@@ -1574,7 +1658,7 @@ void test_ext2oracle_run(void)
         created++;
     }
     KTEST_ASSERT(created > 0);
-    /* A full inode table is a full filesystem, not a failed kernel allocation. */
+    /// \brief A full inode table is a full filesystem, not a failed kernel allocation.
     KTEST_ASSERT(rc == -VFS_ENOSPC);
     KTEST_ASSERT(o_free_inodes(&g) == 0);
     KTEST_ASSERT(oracle_ok(&g, "inode exhaustion"));
@@ -1583,14 +1667,14 @@ void test_ext2oracle_run(void)
     geom_free(&g);
     ramblk_destroy(rk);
 
-    /* ---- more pointer blocks than the cache holds pages --------------------
-       The metadata cache holds 64 pages.  A file sparse enough gets a
-       second-level pointer block of its own for every block it owns -- one
-       byte every 256 KiB does it -- so with more of those than the cache
-       holds, walking the file evicts pointer pages as it goes, among them
-       the ones the walk itself is reading through.  Every byte must still
-       come back, and the file must still let go of every block it took. */
-    rk = ramblk_create(16384);                     /* 8 MiB */
+    /// \brief more pointer blocks than the cache holds pages
+    /// The metadata cache holds 64 pages.  A file sparse enough gets a
+    /// second-level pointer block of its own for every block it owns -- one
+    /// byte every 256 KiB does it -- so with more of those than the cache
+    /// holds, walking the file evicts pointer pages as it goes, among them
+    /// the ones the walk itself is reading through.  Every byte must still
+    /// come back, and the file must still let go of every block it took.
+    rk = ramblk_create(16384);                     ///< \brief 8 MiB
     KTEST_ASSERT(rk != NULL);
     KTEST_ASSERT(mkfs_tiny(rk, &g, 8192, 8192, 32, 128) == 0);
     KTEST_ASSERT(oracle_ok(&g, "mkfs 8 MiB"));
@@ -1602,8 +1686,8 @@ void test_ext2oracle_run(void)
     vfs_node_t *sp = NULL;
     KTEST_ASSERT(root->ops->create(root, "spread", 6, 0, 0, &sp) == 0);
     for (uint32_t i = 0; i < SPREAD; i++) {
-        /* File block 12 + 256 + i*256 is the first one named by the i'th
-           second-level pointer block. */
+        /// \brief File block 12 + 256 + i*256 is the first one named by the i'th
+        /// second-level pointer block.
         uint8_t v = (uint8_t)(0x11u * i + 7u);
         uint64_t off = (uint64_t)(268u + i * 256u) * 1024u;
         KTEST_ASSERT(sp->ops->write(sp, off, &v, 1) == 1);
@@ -1612,7 +1696,7 @@ void test_ext2oracle_run(void)
     {
         o_inode_t raw;
         KTEST_ASSERT(o_read_inode(&g, sp->ino, &raw));
-        KTEST_ASSERT(raw.i_block[13] != 0);        /* doubly indirect, as planned */
+        KTEST_ASSERT(raw.i_block[13] != 0);        ///< \brief doubly indirect, as planned
     }
     for (uint32_t i = 0; i < SPREAD; i++) {
         uint8_t v = 0;
@@ -1629,16 +1713,16 @@ void test_ext2oracle_run(void)
     geom_free(&g);
     ramblk_destroy(rk);
 
-    /* ---- geometry every lookup divides by (last: a zero inode size used to
-       fault the kernel on the first inode it touched) ----------------------- */
+    /// \brief geometry every lookup divides by (last: a zero inode size used to
+    /// fault the kernel on the first inode it touched)
     rk = ramblk_create(256);
     KTEST_ASSERT(rk != NULL);
     KTEST_ASSERT(mkfs_tiny(rk, &g, 128, 128, 32, 128) == 0);
-    KTEST_ASSERT(o_set_geometry(&g, 128, 0));      /* revision 1: honored */
+    KTEST_ASSERT(o_set_geometry(&g, 128, 0));      ///< \brief revision 1: honored
     KTEST_ASSERT(!mounts(rk));
-    KTEST_ASSERT(o_set_geometry(&g, 128, 200));    /* not a power of two */
+    KTEST_ASSERT(o_set_geometry(&g, 128, 200));    ///< \brief not a power of two
     KTEST_ASSERT(!mounts(rk));
-    KTEST_ASSERT(o_set_geometry(&g, 0, 128));      /* nothing per group */
+    KTEST_ASSERT(o_set_geometry(&g, 0, 128));      ///< \brief nothing per group
     KTEST_ASSERT(!mounts(rk));
     KTEST_ASSERT(o_set_geometry(&g, 128, 128));
     KTEST_ASSERT(mounts(rk));

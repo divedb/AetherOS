@@ -17,7 +17,7 @@
 #include "core/mutex.h"
 #include "core/spinlock.h"
 
-/* ---- block-device plumbing (unchanged by the vnode refactor) -------------- */
+/// \brief block-device plumbing (unchanged by the vnode refactor)
 
 typedef struct {
     uint8_t port;
@@ -111,36 +111,33 @@ static bool usb_blkdev_write(blkdev_t *self, uint64_t lba, uint32_t count, const
     return true;
 }
 
-/* ---- mount state ------------------------------------------------------------ */
+/// \brief mount state
 
-static vfs_node_t *s_root;       /* root node of the mounted filesystem */
+static vfs_node_t *s_root;       ///< \brief root node of the mounted filesystem
 
-/* Registered filesystem drivers, probed in registration order.  ext2
-   registers from its own translation unit; the core never names it. */
+/// \brief Registered filesystem drivers, probed in registration order.  ext2
+/// registers from its own translation unit; the core never names it.
 static vfs_fs_type_t *s_fs_types;
 
-/* Persistent block-device objects (ext2 keeps a pointer into the chosen one, so
-   these must outlive vfs_init). Index: 0=AHCI, 1=NVMe, 2=USB. */
+/// \brief Persistent block-device objects (ext2 keeps a pointer into the chosen one, so
+/// these must outlive vfs_init). Index: 0=AHCI, 1=NVMe, 2=USB.
 static blkdev_t        s_blkdevs[3];
 static ahci_blkdev_priv_t s_blkpriv;
 
-/* One global FS lock. ext2's metadata cache is edited in place and has no
-   locking of its own, so all inode operations must serialize — user threads
-   can run concurrently on multiple CPUs. The cleanup-attribute guard
-   releases on every return path.
-
-   A mutex, not a spinlock: every operation here polls a block device for
-   milliseconds (reads reach AHCI, NVMe or USB), and a spinlock made every
-   other CPU burn that entire time in a pause loop. Worse, the holder is
-   preemptible, so a spinner could be waiting on a thread that is not even
-   running. Blocking hands the CPU to something useful instead.
-
-   Safe to block here: no VFS entry point is reached from an interrupt handler,
-   and no caller holds a spinlock or has interrupts disabled across a VFS call
-   (process_close_all_fds runs before sys_exit disables them).
-
-   Stream file descriptions (pipes, sockets, console) never take this lock —
-   only inode-backed paths and the walk do. */
+/// \brief One global FS lock. ext2's metadata cache is edited in place and has no
+/// locking of its own, so all inode operations must serialize — user threads
+/// can run concurrently on multiple CPUs. The cleanup-attribute guard
+/// releases on every return path.
+/// A mutex, not a spinlock: every operation here polls a block device for
+/// milliseconds (reads reach AHCI, NVMe or USB), and a spinlock made every
+/// other CPU burn that entire time in a pause loop. Worse, the holder is
+/// preemptible, so a spinner could be waiting on a thread that is not even
+/// running. Blocking hands the CPU to something useful instead.
+/// Safe to block here: no VFS entry point is reached from an interrupt handler,
+/// and no caller holds a spinlock or has interrupts disabled across a VFS call
+/// (process_close_all_fds runs before sys_exit disables them).
+/// Stream file descriptions (pipes, sockets, console) never take this lock —
+/// only inode-backed paths and the walk do.
 static mutex_t vfs_lock = MUTEX_INIT;
 
 static inline void vfs_unlock_cleanup(int *held)
@@ -154,20 +151,25 @@ static inline void vfs_unlock_cleanup(int *held)
     int __vfs_guard __attribute__((cleanup(vfs_unlock_cleanup))) = 1;    \
     (void)__vfs_guard
 
-/* Guards file/node refcounts so descriptors can be shared across CPUs
-   (spawn inheritance, fd_get in syscalls) without holding vfs_lock.  Order:
-   vfs_lock -> refs_lock is the only nesting; nothing takes them in reverse. */
+/// \brief Guards file/node refcounts so descriptors can be shared across CPUs
+/// (spawn inheritance, fd_get in syscalls) without holding vfs_lock.  Order:
+/// vfs_lock -> refs_lock is the only nesting; nothing takes them in reverse.
 static spinlock_t refs_lock = SPINLOCK_INIT;
 
-/* Guards the per-superblock inode-cache chains.  iget nests this inside a
-   reference take (cache -> refs); the put side drops its reference first and
-   re-verifies under the cache lock before evicting, so the two orders never
-   nest against each other.  Needed because the final put of an open file
-   (fd close) runs without the VFS mutex, where it may evict a dead node. */
+/// \brief Guards the per-superblock inode-cache chains.  iget nests this inside a
+/// reference take (cache -> refs); the put side drops its reference first and
+/// re-verifies under the cache lock before evicting, so the two orders never
+/// nest against each other.  Needed because the final put of an open file
+/// (fd close) runs without the VFS mutex, where it may evict a dead node.
 static spinlock_t cache_lock = SPINLOCK_INIT;
 
-/* Does `dir` contain `a/b`?  Two-component lookup through the node ops, so
-   the root probe works for any filesystem. */
+/// \brief Does `dir` contain `a/b`?  Two-component lookup through the node ops, so
+/// the root probe works for any filesystem.
+///
+/// \param dir Directory to operate on.
+/// \param a A.
+/// \param b B.
+/// \return Result of type bool.
 static bool dir_has_child(vfs_node_t *dir, const char *a, const char *b)
 {
     vfs_node_t *mid = NULL, *leaf = NULL;
@@ -179,26 +181,35 @@ static bool dir_has_child(vfs_node_t *dir, const char *a, const char *b)
     return ok;
 }
 
-/* A mount is "our" root only if it carries the OS layout — otherwise we
-   could latch onto an unrelated ext2/ext4 disk (ext4 shares the 0xEF53
-   magic) and, since this kernel writes, corrupt it.  Require /bin/login or
-   /etc/passwd, resolved through the candidate's own node ops.  The probe
-   populates the candidate's inode cache; teardown happens in kill. */
+/// \brief A mount is "our" root only if it carries the OS layout — otherwise we
+/// could latch onto an unrelated ext2/ext4 disk (ext4 shares the 0xEF53
+/// magic) and, since this kernel writes, corrupt it.  Require /bin/login or
+/// /etc/passwd, resolved through the candidate's own node ops.  The probe
+/// populates the candidate's inode cache; teardown happens in kill.
+///
+/// \param sb Sb.
+/// \return Result of type bool.
 static bool sb_is_our_root(vfs_sb_t *sb)
 {
     return dir_has_child(sb->root, "bin", "login") ||
            dir_has_child(sb->root, "etc", "passwd");
 }
 
-/* Drop every name-cache entry of a superblock (defined with the cache). */
+/// \brief Drop every name-cache entry of a superblock (defined with the cache).
+///
+/// \param sb Sb.
+/// \return No value.
 static void dent_flush(vfs_sb_t *sb);
 
-/* Tear a rejected trial mount down: evict every cached node (dropping its
-   pages) and hand the mount back to the driver. */
+/// \brief Tear a rejected trial mount down: evict every cached node (dropping its
+/// pages) and hand the mount back to the driver.
+///
+/// \param sb Sb.
+/// \return No value.
 static void kill_trial_mount(vfs_sb_t *sb)
 {
     if (!sb || !sb->type || !sb->type->kill_sb) return;
-    dent_flush(sb);                        /* before the nodes: entries hold references */
+    dent_flush(sb);                        ///< \brief before the nodes: entries hold references
     for (uint32_t i = 0; i < VFS_NODE_BUCKETS; i++) {
         while (sb->node_cache[i]) {
             spinlock_acquire(&cache_lock);
@@ -214,9 +225,13 @@ static void kill_trial_mount(vfs_sb_t *sb)
     sb->type->kill_sb(sb);
 }
 
-/* Try every non-ESP GPT partition on `dev` against every registered fs type;
-   adopt the first mount that carries our root layout.  Rejected trial mounts
-   are torn down so they leak nothing.  `label` is only for the log line. */
+/// \brief Try every non-ESP GPT partition on `dev` against every registered fs type;
+/// adopt the first mount that carries our root layout.  Rejected trial mounts
+/// are torn down so they leak nothing.  `label` is only for the log line.
+///
+/// \param dev Device handle.
+/// \param label Label.
+/// \return Result of type bool.
 static bool try_mount_root(blkdev_t *dev, const char *label)
 {
     static const uint8_t esp_type_guid[16] = {
@@ -230,7 +245,7 @@ static bool try_mount_root(blkdev_t *dev, const char *label)
         for (vfs_fs_type_t *t = s_fs_types; t; t = t->next) {
             if (!t->mount) continue;
             vfs_sb_t *sb = t->mount(dev, parts[i].first_lba);
-            if (!sb) continue;                     /* not this filesystem */
+            if (!sb) continue;                     ///< \brief not this filesystem
             if (sb_is_our_root(sb)) {
                 s_root = sb->root;
                 serial_write("vfs: mounted ");
@@ -242,7 +257,7 @@ static bool try_mount_root(blkdev_t *dev, const char *label)
                 serial_write("\n");
                 return true;
             }
-            kill_trial_mount(sb);                  /* not our root — discard */
+            kill_trial_mount(sb);                  ///< \brief not our root — discard
         }
     }
     return false;
@@ -257,9 +272,9 @@ void vfs_register_fs(vfs_fs_type_t *type)
 
 bool vfs_init(void)
 {
-    /* Assemble the available block devices, then scan each for our root. USB is
-       tried first so a machine that also has an internal disk still boots from
-       the USB stick it was launched from. */
+    /// \brief Assemble the available block devices, then scan each for our root. USB is
+    /// tried first so a machine that also has an internal disk still boots from
+    /// the USB stick it was launched from.
     int order = 0;
     struct { blkdev_t *dev; const char *label; } cands[3];
 
@@ -294,7 +309,9 @@ bool vfs_init(void)
     return false;
 }
 
-/* ---- credentials ------------------------------------------------------------ */
+/// \brief credentials
+///
+/// \return Result of type const cred_t *.
 
 const cred_t *vfs_cred_current(void)
 {
@@ -302,18 +319,24 @@ const cred_t *vfs_cred_current(void)
     return p ? &p->cred : NULL;
 }
 
-/* ---- path normalization ------------------------------------------------------
-   The kernel's own cwd, used when no process context is available. */
+/// \brief path normalization
+/// The kernel's own cwd, used when no process context is available.
 static char s_kernel_cwd[256] = "/";
 
-/* Turn a possibly-relative path into a normalized absolute one in `out`:
-   relative paths are taken against the current process cwd (or the kernel
-   cwd), "." and ".." are collapsed, and redundant separators go.  ".." at
-   the root stays at the root.  `as_dir` says whether the path ended in a
-   separator or in "/.", which means that what it names has to be a
-   directory.  Returns 0, or -VFS_ENAMETOOLONG when the path is too long to
-   resolve: it used to be cut to fit instead, quietly.  The normalized form
-   is never longer than the input, so once the input fits, this fits. */
+/// \brief Turn a possibly-relative path into a normalized absolute one in `out`:
+/// relative paths are taken against the current process cwd (or the kernel
+/// cwd), "." and ".." are collapsed, and redundant separators go.  ".." at
+/// the root stays at the root.  `as_dir` says whether the path ended in a
+/// separator or in "/.", which means that what it names has to be a
+/// directory.  Returns 0, or -VFS_ENAMETOOLONG when the path is too long to
+/// resolve: it used to be cut to fit instead, quietly.  The normalized form
+/// is never longer than the input, so once the input fits, this fits.
+///
+/// \param path Filesystem path.
+/// \param out Output storage for the result.
+/// \param outsz Outsz.
+/// \param as_dir As dir.
+/// \return 0, or -VFS_ENAMETOOLONG when the path is too long to resolve: it used to be cut to fit instead, quietly.
 static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir)
 {
     char tmp[VFS_PATH_MAX];
@@ -336,7 +359,7 @@ static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir
         if (src[0]) strncat(tmp, src, sizeof(tmp) - 1 - strlen(tmp));
     }
 
-    /* Normalize components into out. */
+    /// \brief Normalize components into out.
     char *o = out;
     *o = '\0';
     const char *p = tmp;
@@ -349,7 +372,7 @@ static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir
         if (len == 1 && start[0] == '.') {
             continue;
         } else if (len == 2 && start[0] == '.' && start[1] == '.') {
-            /* Pop the last component from out. */
+            /// \brief Pop the last component from out.
             char *last = out;
             for (char *r = out; r < o; r++)
                 if (*r == '/') last = r;
@@ -364,18 +387,21 @@ static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir
     }
     if (out[0] == '\0') { out[0] = '/'; out[1] = '\0'; }
 
-    /* The path had a trailing separator, or what is left once its trailing
-       separators are gone is "." or ends in "/.". */
+    /// \brief The path had a trailing separator, or what is left once its trailing
+    /// separators are gone is "." or ends in "/.".
     if (as_dir) {
         size_t n = strlen(src);
         while (n > 0 && src[n - 1] == '/') n--;
-        *as_dir = n != strlen(src) ||                       /* trailing separators */
-                  (n == 1 && src[0] == '.') ||             /* "." */
-                  (n >= 2 && src[n - 1] == '.' && src[n - 2] == '/');   /* "/." */
+        *as_dir = n != strlen(src) ||                       ///< \brief trailing separators
+                  (n == 1 && src[0] == '.') ||             ///< \brief "."
+                  (n >= 2 && src[n - 1] == '.' && src[n - 2] == '/');   ///< \brief "/."
     }
     return 0;
 }
-/* ---- refcounting ------------------------------------------------------------ */
+/// \brief refcounting
+///
+/// \param n N.
+/// \return Result of type vfs_node_t *.
 
 vfs_node_t *vfs_node_get(vfs_node_t *n)
 {
@@ -386,7 +412,10 @@ vfs_node_t *vfs_node_get(vfs_node_t *n)
     return n;
 }
 
-/* Evict a node from its superblock's cache and free it.  cache_lock held. */
+/// \brief Evict a node from its superblock's cache and free it.  cache_lock held.
+///
+/// \param n N.
+/// \return No value.
 static void node_evict_locked(vfs_node_t *n)
 {
     vfs_sb_t *sb = n->sb;
@@ -406,10 +435,10 @@ void vfs_node_put(vfs_node_t *n)
     bool last = (--n->ref == 0);
     spinlock_release(&refs_lock);
     if (!last) return;
-    /* A node whose references are gone stays cached — until its inode was
-       deleted, in which case this put performs the deferred eviction.  This
-       runs without the VFS mutex (fd close), so re-verify under the cache
-       lock: a concurrent iget may have re-acquired the node in between. */
+    /// \brief A node whose references are gone stays cached — until its inode was
+    /// deleted, in which case this put performs the deferred eviction.  This
+    /// runs without the VFS mutex (fd close), so re-verify under the cache
+    /// lock: a concurrent iget may have re-acquired the node in between.
     spinlock_acquire(&cache_lock);
     if (n->ref == 0 && n->dead) node_evict_locked(n);
     spinlock_release(&cache_lock);
@@ -418,16 +447,16 @@ void vfs_node_put(vfs_node_t *n)
 vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino)
 {
     if (!sb || !sb->ops || !sb->ops->alloc_node) return NULL;
-    /* A dead node is skipped wherever the cache is searched by number: it is
-       a deleted inode that some descriptor still holds, and its number may
-       already belong to a new file, which needs a node of its own.  It stays
-       in its chain until that last reference goes, and is evicted then. */
+    /// \brief A dead node is skipped wherever the cache is searched by number: it is
+    /// a deleted inode that some descriptor still holds, and its number may
+    /// already belong to a new file, which needs a node of its own.  It stays
+    /// in its chain until that last reference goes, and is evicted then.
     spinlock_acquire(&cache_lock);
     for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
          n = n->hnext_cache) {
         if (n->ino == ino && !n->dead) {
-            /* Take the reference while holding the cache lock so the node
-               cannot be evicted between find and pin. */
+            /// \brief Take the reference while holding the cache lock so the node
+            /// cannot be evicted between find and pin.
             spinlock_acquire(&refs_lock);
             n->ref++;
             spinlock_release(&refs_lock);
@@ -440,7 +469,7 @@ vfs_node_t *vfs_node_iget(vfs_sb_t *sb, uint32_t ino)
     vfs_node_t *n = sb->ops->alloc_node(sb, ino);
     if (!n) return NULL;
     spinlock_acquire(&cache_lock);
-    /* Another CPU may have inserted the same inode meanwhile. */
+    /// \brief Another CPU may have inserted the same inode meanwhile.
     for (vfs_node_t *c = sb->node_cache[ino % VFS_NODE_BUCKETS]; c;
          c = c->hnext_cache) {
         if (c->ino == ino && !c->dead) {
@@ -463,13 +492,13 @@ void vfs_node_forget(vfs_sb_t *sb, uint32_t ino)
 {
     if (!sb) return;
     spinlock_acquire(&cache_lock);
-    /* Only the live node: one that is already dead may share the number. */
+    /// \brief Only the live node: one that is already dead may share the number.
     for (vfs_node_t *n = sb->node_cache[ino % VFS_NODE_BUCKETS]; n;
          n = n->hnext_cache) {
         if (n->ino == ino && !n->dead) {
             if (n->ref > 0) {
-                /* Still held by an open descriptor: retire it at the final
-                   put so the holder's node never disappears underneath it. */
+                /// \brief Still held by an open descriptor: retire it at the final
+                /// put so the holder's node never disappears underneath it.
                 n->dead = true;
             } else {
                 node_evict_locked(n);
@@ -518,44 +547,41 @@ vfs_file_t *vfs_file_alloc(const vfs_file_ops_t *fops, void *priv)
     return f;
 }
 
-/* ---- the name cache ---------------------------------------------------------
-   A name that has been resolved is remembered: (directory, name) maps to
-   the node it names, or to the fact that it names nothing.  This is the
-   small version of Linux's dcache.  What it buys is what dcache buys -- a
-   path is not searched for in its directory again -- and what makes a miss
-   cheap is the negative entry: before, looking up a name that did not exist
-   scanned the whole directory, every time.
-
-   Entries are keyed by the parent NODE rather than arranged as a tree, so
-   when a directory is renamed nothing below it has to be found and fixed:
-   its entries are as true as they were.  Each entry holds a reference on
-   its parent and, when positive, on its node.  Dropping an entry only
-   forgets a name; the next lookup resolves it again.  Entries are capped
-   per superblock, and the least recently used are the ones dropped.
-
-   A negative entry is true only while nothing creates the name behind the
-   cache's back, and a positive one only while nothing removes it, so every
-   operation that changes a name updates the cache here, in the core, once
-   it has succeeded.  Nothing else calls those operations.  Two things keep
-   a missed update from becoming a dangling pointer: the search check on a
-   directory is made before its entries are consulted, and an entry found
-   holding a dead node is dropped, not returned.
-
-   All of it runs under the VFS mutex, as the walk does. */
+/// \brief the name cache
+/// A name that has been resolved is remembered: (directory, name) maps to
+/// the node it names, or to the fact that it names nothing.  This is the
+/// small version of Linux's dcache.  What it buys is what dcache buys -- a
+/// path is not searched for in its directory again -- and what makes a miss
+/// cheap is the negative entry: before, looking up a name that did not exist
+/// scanned the whole directory, every time.
+/// Entries are keyed by the parent NODE rather than arranged as a tree, so
+/// when a directory is renamed nothing below it has to be found and fixed:
+/// its entries are as true as they were.  Each entry holds a reference on
+/// its parent and, when positive, on its node.  Dropping an entry only
+/// forgets a name; the next lookup resolves it again.  Entries are capped
+/// per superblock, and the least recently used are the ones dropped.
+/// A negative entry is true only while nothing creates the name behind the
+/// cache's back, and a positive one only while nothing removes it, so every
+/// operation that changes a name updates the cache here, in the core, once
+/// it has succeeded.  Nothing else calls those operations.  Two things keep
+/// a missed update from becoming a dangling pointer: the search check on a
+/// directory is made before its entries are consulted, and an entry found
+/// holding a dead node is dropped, not returned.
+/// All of it runs under the VFS mutex, as the walk does.
 
 struct vfs_dent {
-    vfs_node_t      *parent;   /* the directory the name is in; one reference */
-    vfs_node_t      *node;     /* what it names, NULL for a negative entry */
+    vfs_node_t      *parent;   ///< \brief the directory the name is in; one reference
+    vfs_node_t      *node;     ///< \brief what it names, NULL for a negative entry
     uint16_t         name_len;
     char             name[256];
-    struct vfs_dent *hnext;    /* hash chain */
+    struct vfs_dent *hnext;    ///< \brief hash chain
     struct vfs_dent *lru_prev, *lru_next;
 };
 typedef struct vfs_dent vfs_dent_t;
 
 static uint32_t dent_hash(vfs_node_t *parent, const char *name, uint8_t len)
 {
-    uint32_t h = 2166136261u ^ parent->ino;             /* FNV-1a */
+    uint32_t h = 2166136261u ^ parent->ino;             ///< \brief FNV-1a
     for (uint8_t i = 0; i < len; i++) {
         h ^= (uint8_t)name[i];
         h *= 16777619u;
@@ -580,8 +606,13 @@ static void dent_lru_push(vfs_sb_t *sb, vfs_dent_t *d)
     if (!sb->dent_lru_tail) sb->dent_lru_tail = d;
 }
 
-/* The entry for `name` in `parent`, or NULL.  One that is found becomes the
-   most recently used. */
+/// \brief The entry for `name` in `parent`, or NULL.  One that is found becomes the
+/// most recently used.
+///
+/// \param parent Parent object.
+/// \param name Name to look up or assign.
+/// \param len Length in bytes.
+/// \return Result of type vfs_dent_t *.
 static vfs_dent_t *dent_find(vfs_node_t *parent, const char *name, uint8_t len)
 {
     vfs_sb_t *sb = parent->sb;
@@ -597,7 +628,10 @@ static vfs_dent_t *dent_find(vfs_node_t *parent, const char *name, uint8_t len)
     return NULL;
 }
 
-/* Forget an entry: out of both lists, its references dropped. */
+/// \brief Forget an entry: out of both lists, its references dropped.
+///
+/// \param d D.
+/// \return No value.
 static void dent_unlink(vfs_dent_t *d)
 {
     vfs_sb_t *sb = d->parent->sb;
@@ -612,10 +646,16 @@ static void dent_unlink(vfs_dent_t *d)
     kfree(d);
 }
 
-/* Remember that `name` in `parent` is `node`, or names nothing when `node`
-   is NULL.  Takes its own references; the caller's are untouched.  Whatever
-   was remembered for the name before is out of date and goes first.  A
-   memory short only leaves the name uncached. */
+/// \brief Remember that `name` in `parent` is `node`, or names nothing when `node`
+/// is NULL.  Takes its own references; the caller's are untouched.  Whatever
+/// was remembered for the name before is out of date and goes first.  A
+/// memory short only leaves the name uncached.
+///
+/// \param parent Parent object.
+/// \param name Name to look up or assign.
+/// \param len Length in bytes.
+/// \param node Filesystem node.
+/// \return No value.
 static void dent_add(vfs_node_t *parent, const char *name, uint8_t len,
                      vfs_node_t *node)
 {
@@ -637,30 +677,46 @@ static void dent_add(vfs_node_t *parent, const char *name, uint8_t len,
     while (sb->dent_count > VFS_DENT_MAX) dent_unlink(sb->dent_lru_tail);
 }
 
-/* The node an entry resolved to is gone: remember the name as a miss. */
+/// \brief The node an entry resolved to is gone: remember the name as a miss.
+///
+/// \param d D.
+/// \return No value.
 static void dent_make_negative(vfs_dent_t *d)
 {
     vfs_node_put(d->node);
     d->node = NULL;
 }
 
-/* Nothing is remembered for `name` in `parent` any more. */
+/// \brief Nothing is remembered for `name` in `parent` any more.
+///
+/// \param parent Parent object.
+/// \param name Name to look up or assign.
+/// \param len Length in bytes.
+/// \return No value.
 static void dent_forget(vfs_node_t *parent, const char *name, uint8_t len)
 {
     vfs_dent_t *d = dent_find(parent, name, len);
     if (d) dent_unlink(d);
 }
 
-/* `name` has been removed from `parent`: a positive entry becomes a miss,
-   and no entry needs adding. */
+/// \brief `name` has been removed from `parent`: a positive entry becomes a miss,
+/// and no entry needs adding.
+///
+/// \param parent Parent object.
+/// \param name Name to look up or assign.
+/// \param len Length in bytes.
+/// \return No value.
 static void dent_flip_negative(vfs_node_t *parent, const char *name, uint8_t len)
 {
     vfs_dent_t *d = dent_find(parent, name, len);
     if (d && d->node) dent_make_negative(d);
 }
 
-/* Every name cached under `dir`.  A directory that is going away must have
-   this called while it is still a node: its entries hold references on it. */
+/// \brief Every name cached under `dir`.  A directory that is going away must have
+/// this called while it is still a node: its entries hold references on it.
+///
+/// \param dir Directory to operate on.
+/// \return No value.
 static void dent_forget_children(vfs_node_t *dir)
 {
     vfs_sb_t *sb = dir->sb;
@@ -674,8 +730,11 @@ static void dent_forget_children(vfs_node_t *dir)
     }
 }
 
-/* Drop the whole cache, for an unmount: before the nodes go, since entries
-   hold references on them. */
+/// \brief Drop the whole cache, for an unmount: before the nodes go, since entries
+/// hold references on them.
+///
+/// \param sb Sb.
+/// \return No value.
 static void dent_flush(vfs_sb_t *sb)
 {
     for (uint32_t i = 0; i < VFS_DENT_BUCKETS; i++) {
@@ -683,28 +742,26 @@ static void dent_flush(vfs_sb_t *sb)
     }
 }
 
-/* ---- the walk -----------------------------------------------------------------
-   Resolving a path is two steps around one position.  vfs_walk_start walks
-   down to the directory the path's final name lives in and stops there; the
-   walk then holds that directory, the final name, and the caller's
-   credentials; vfs_walk_name resolves the name in it.  An operation that
-   creates a name therefore resolves its path once: the lookup that found the
-   name missing was made in the very directory it will be created in.  It
-   used to walk the whole path a second time to find that directory again.
+/// \brief the walk
+/// Resolving a path is two steps around one position.  vfs_walk_start walks
+/// down to the directory the path's final name lives in and stops there; the
+/// walk then holds that directory, the final name, and the caller's
+/// credentials; vfs_walk_name resolves the name in it.  An operation that
+/// creates a name therefore resolves its path once: the lookup that found the
+/// name missing was made in the very directory it will be created in.  It
+/// used to walk the whole path a second time to find that directory again.
+/// Each directory whose contents are consulted must grant the caller search
+/// (x) permission, whatever the target's own mode says, and that check is
+/// made before the directory's cached names are looked at -- a remembered
+/// name never answers for a caller who may not search the directory.
+/// Must be called with vfs_lock held.
 
-   Each directory whose contents are consulted must grant the caller search
-   (x) permission, whatever the target's own mode says, and that check is
-   made before the directory's cached names are looked at -- a remembered
-   name never answers for a caller who may not search the directory.
-
-   Must be called with vfs_lock held. */
-
-/* Where a path's resolution stands. */
+/// \brief Where a path's resolution stands.
 typedef struct {
-    vfs_node_t   *dir;     /* the directory of the final name; one reference */
-    char          name[256]; /* the final name, empty when the path is the root */
-    bool          as_dir;  /* the path ended in a separator or "/." */
-    const cred_t *cred;    /* who is resolving; NULL is kernel context */
+    vfs_node_t   *dir;     ///< \brief the directory of the final name; one reference
+    char          name[256]; ///< \brief the final name, empty when the path is the root
+    bool          as_dir;  ///< \brief the path ended in a separator or "/."
+    const cred_t *cred;    ///< \brief who is resolving; NULL is kernel context
 } vfs_walk_t;
 
 static inline bool node_is_dir(vfs_node_t *n)
@@ -712,26 +769,39 @@ static inline bool node_is_dir(vfs_node_t *n)
     return (n->mode & VFS_S_IFMT) == VFS_S_IFDIR;
 }
 
-/* Does `n` permit `access` to `cred`?  NULL cred (kernel) is unrestricted. */
+/// \brief Does `n` permit `access` to `cred`?  NULL cred (kernel) is unrestricted.
+///
+/// \param n N.
+/// \param cred Credentials used for access checks.
+/// \param access Access.
+/// \return Result of type bool.
 static bool node_permits(vfs_node_t *n, const cred_t *cred, uint8_t access)
 {
     if (!cred) return true;
     return cred_check(cred, n->uid, n->gid, n->mode, access);
 }
 
-/* Resolve `name` (length `len`, at most 255) inside directory `dir`.
-   Success hands back the node with a reference for the caller. */
+/// \brief Resolve `name` (length `len`, at most 255) inside directory `dir`.
+/// Success hands back the node with a reference for the caller.
+///
+/// \param dir Directory to operate on.
+/// \param name Name to look up or assign.
+/// \param len Length in bytes.
+/// \param cred Credentials used for access checks.
+/// \param out Output storage for the result.
+/// \return Result of type int.
 static int walk_component(vfs_node_t *dir, const char *name, uint8_t len,
                           const cred_t *cred, vfs_node_t **out)
 {
     if (!node_is_dir(dir)) return -VFS_ENOTDIR;
-    if (cred && !cred_check(cred, dir->uid, dir->gid, dir->mode, 1u /* X */)) {
+    /// \brief X
+    if (cred && !cred_check(cred, dir->uid, dir->gid, dir->mode, 1u  )) {
         return -VFS_EACCES;
     }
 
     vfs_dent_t *d = dent_find(dir, name, len);
     if (d) {
-        if (d->node == NULL) {                        /* a remembered miss */
+        if (d->node == NULL) {                        ///< \brief a remembered miss
             dir->sb->stat_dent_hits++;
             return -VFS_ENOENT;
         }
@@ -740,8 +810,8 @@ static int walk_component(vfs_node_t *dir, const char *name, uint8_t len,
             dir->sb->stat_dent_hits++;
             return 0;
         }
-        /* An update was missed somewhere.  Forget the entry and ask the
-           filesystem rather than hand out a node that was deleted. */
+        /// \brief An update was missed somewhere.  Forget the entry and ask the
+        /// filesystem rather than hand out a node that was deleted.
         dent_unlink(d);
     }
 
@@ -752,13 +822,18 @@ static int walk_component(vfs_node_t *dir, const char *name, uint8_t len,
         dent_add(dir, name, len, next);
         *out = next;
     } else if (r == -VFS_ENOENT) {
-        dent_add(dir, name, len, NULL);               /* remember the miss */
+        dent_add(dir, name, len, NULL);               ///< \brief remember the miss
     }
     return r;
 }
 
-/* Walk `path` down to the directory of its final name.  On success the walk
-   holds that directory; release it with vfs_walk_end. */
+/// \brief Walk `path` down to the directory of its final name.  On success the walk
+/// holds that directory; release it with vfs_walk_end.
+///
+/// \param w W.
+/// \param path Filesystem path.
+/// \param cred Credentials used for access checks.
+/// \return Result of type int.
 static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
 {
     char abuf[VFS_PATH_MAX];
@@ -774,7 +849,7 @@ static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
     vfs_node_t *cur = vfs_node_get(s_root);
     const char *p = abuf;
     while (*p == '/') p++;
-    if (!*p) {                                        /* the root itself */
+    if (!*p) {                                        ///< \brief the root itself
         w->dir = cur;
         return 0;
     }
@@ -783,11 +858,11 @@ static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
         const char *start = p;
         while (*p && *p != '/') p++;
         uint32_t len = (uint32_t)(p - start);
-        while (*p == '/') p++;                        /* collapse runs */
+        while (*p == '/') p++;                        ///< \brief collapse runs
 
         if (*p == '\0') {
-            /* The final component is looked up in what the walk reached,
-               which has to be a directory. */
+            /// \brief The final component is looked up in what the walk reached,
+            /// which has to be a directory.
             if (!node_is_dir(cur)) {
                 vfs_node_put(cur);
                 return -VFS_ENOTDIR;
@@ -798,11 +873,11 @@ static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
             }
             memcpy(w->name, start, len);
             w->name[len] = '\0';
-            w->dir = cur;                             /* reference transfers */
+            w->dir = cur;                             ///< \brief reference transfers
             return 0;
         }
 
-        if (len > 255u) {                             /* not a name anyone can have */
+        if (len > 255u) {                             ///< \brief not a name anyone can have
             vfs_node_put(cur);
             return -VFS_ENAMETOOLONG;
         }
@@ -814,10 +889,14 @@ static int vfs_walk_start(vfs_walk_t *w, const char *path, const cred_t *cred)
     }
 }
 
-/* Resolve the final name of a walk.  The root names itself.  Success hands
-   back the node with a reference for the caller.  A path that ended in a
-   separator or in "/." has to name a directory: "file/" and "file/." are
-   ENOTDIR, not other spellings of "file", as they used to be. */
+/// \brief Resolve the final name of a walk.  The root names itself.  Success hands
+/// back the node with a reference for the caller.  A path that ended in a
+/// separator or in "/." has to name a directory: "file/" and "file/." are
+/// ENOTDIR, not other spellings of "file", as they used to be.
+///
+/// \param w W.
+/// \param out Output storage for the result.
+/// \return Result of type int.
 static int vfs_walk_name(vfs_walk_t *w, vfs_node_t **out)
 {
     if (w->name[0] == '\0') {
@@ -840,7 +919,12 @@ static void vfs_walk_end(vfs_walk_t *w)
     w->dir = NULL;
 }
 
-/* Resolve a path all the way to its node: the two steps above. */
+/// \brief Resolve a path all the way to its node: the two steps above.
+///
+/// \param path Filesystem path.
+/// \param cred Credentials used for access checks.
+/// \param out Output storage for the result.
+/// \return Result of type int.
 static int vfs_resolve_node(const char *path, const cred_t *cred,
                             vfs_node_t **out)
 {
@@ -852,10 +936,15 @@ static int vfs_resolve_node(const char *path, const cred_t *cred,
     return r;
 }
 
-/* Walk to where a name is to be created, removed or renamed, and check that
-   `cred` may write and search that directory: the beginning of every change
-   to the namespace.  The root is refused, since nothing can be created in,
-   removed from, or renamed at "/". */
+/// \brief Walk to where a name is to be created, removed or renamed, and check that
+/// `cred` may write and search that directory: the beginning of every change
+/// to the namespace.  The root is refused, since nothing can be created in,
+/// removed from, or renamed at "/".
+///
+/// \param w W.
+/// \param path Filesystem path.
+/// \param cred Credentials used for access checks.
+/// \return Result of type int.
 static int vfs_walk_for_change(vfs_walk_t *w, const char *path,
                                const cred_t *cred)
 {
@@ -865,13 +954,20 @@ static int vfs_walk_for_change(vfs_walk_t *w, const char *path,
         vfs_walk_end(w);
         return -VFS_EINVAL;
     }
-    if (!node_permits(w->dir, cred, 2u /* W */ | 1u /* X */)) {
+    /// \brief W
+    /// \brief X
+    if (!node_permits(w->dir, cred, 2u   | 1u  )) {
         vfs_walk_end(w);
         return -VFS_EACCES;
     }
     return 0;
 }
-/* ---- inode-backed file ops -------------------------------------------------- */
+/// \brief inode-backed file ops
+///
+/// \param f F.
+/// \param buf Data buffer.
+/// \param size Size in bytes.
+/// \return Result of type int64_t.
 
 static int64_t node_file_read(vfs_file_t *f, void *buf, uint32_t size)
 {
@@ -884,8 +980,8 @@ static int64_t node_file_read(vfs_file_t *f, void *buf, uint32_t size)
 static int64_t node_file_write(vfs_file_t *f, const void *buf, uint32_t size)
 {
     VFS_LOCK();
-    /* APPEND is honored on every write, not frozen at open time, so two
-       descriptors appending to one file interleave as POSIX intends. */
+    /// \brief APPEND is honored on every write, not frozen at open time, so two
+    /// descriptors appending to one file interleave as POSIX intends.
     if (f->flags & VFS_O_APPEND) {
         vfs_stat_t st;
         if (f->node->ops->stat(f->node, &st) == 0) f->offset = st.size;
@@ -925,10 +1021,16 @@ static const vfs_file_ops_t node_file_ops = {
     .close = node_file_close,
 };
 
-/* ---- open -------------------------------------------------------------------- */
+/// \brief open
 
-/* Create a regular file as the final name of a walk, and tell the name
-   cache.  Success hands back the node with a reference for the caller. */
+/// \brief Create a regular file as the final name of a walk, and tell the name
+/// cache.  Success hands back the node with a reference for the caller.
+///
+/// \param w W.
+/// \param uid User ID.
+/// \param gid Group ID.
+/// \param node Filesystem node.
+/// \return Result of type int.
 static int create_at(vfs_walk_t *w, uint32_t uid, uint32_t gid,
                      vfs_node_t **node)
 {
@@ -951,12 +1053,14 @@ int vfs_open_file(const char *path, int flags, const cred_t *cred,
     vfs_node_t *node = NULL;
     r = vfs_walk_name(&w, &node);
     if (r == -VFS_ENOENT && (flags & VFS_O_CREAT)) {
-        /* Created through the same resolution: the lookup that just failed
-           was made in the directory the name belongs in, so the path is not
-           walked a second time to find it. */
+        /// \brief Created through the same resolution: the lookup that just failed
+        /// was made in the directory the name belongs in, so the path is not
+        /// walked a second time to find it.
         if (w.as_dir) {
-            r = -VFS_EISDIR;                 /* "name/" is not a file to create */
-        } else if (!node_permits(w.dir, cred, 2u /* W */ | 1u /* X */)) {
+            r = -VFS_EISDIR;                 ///< \brief "name/" is not a file to create
+        /// \brief W
+        /// \brief X
+        } else if (!node_permits(w.dir, cred, 2u   | 1u  )) {
             r = -VFS_EACCES;
         } else {
             r = create_at(&w, cred ? cred->euid : 0, cred ? cred->egid : 0,
@@ -966,7 +1070,7 @@ int vfs_open_file(const char *path, int flags, const cred_t *cred,
     vfs_walk_end(&w);
     if (r) return r;
 
-    /* Access check on the final node per the requested mode. */
+    /// \brief Access check on the final node per the requested mode.
     uint32_t rw = (uint32_t)flags & 3u;
     uint8_t access = (rw == 1u) ? 2u : (rw == 2u) ? 6u : 4u;
     if (!node_permits(node, cred, access)) {
@@ -1016,7 +1120,7 @@ int64_t vfs_file_write(vfs_file_t *f, const void *buf, uint32_t size)
 int64_t vfs_file_seek(vfs_file_t *f, int64_t off, int whence)
 {
     if (!f) return -VFS_EBADF;
-    if (!f->fops->seek) return -VFS_EINVAL;   /* pipes/sockets don't seek */
+    if (!f->fops->seek) return -VFS_EINVAL;   ///< \brief pipes/sockets don't seek
     return f->fops->seek(f, off, whence);
 }
 
@@ -1034,9 +1138,14 @@ int vfs_file_chmod(vfs_file_t *f, uint16_t mode)
     return f->node->ops->chmod(f->node, mode);
 }
 
-/* ---- path operations ----------------------------------------------------------
-   Every change to a name passes through here, and each one tells the name
-   cache what it did once it has succeeded. */
+/// \brief path operations
+/// Every change to a name passes through here, and each one tells the name
+/// cache what it did once it has succeeded.
+///
+/// \param path Filesystem path.
+/// \param cred Credentials used for access checks.
+/// \param out Output storage for the result.
+/// \return Result of type int.
 
 int vfs_lookup(const char *path, const cred_t *cred, vfs_node_t **out)
 {
@@ -1051,7 +1160,7 @@ int vfs_create(const char *path, const cred_t *cred)
     vfs_walk_t w;
     int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
-    if (w.as_dir) {                         /* "name/" is not a file to create */
+    if (w.as_dir) {                         ///< \brief "name/" is not a file to create
         vfs_walk_end(&w);
         return -VFS_EISDIR;
     }
@@ -1071,7 +1180,7 @@ int vfs_mkdir(const char *path, const cred_t *cred)
     uint8_t len = (uint8_t)strlen(w.name);
     r = w.dir->ops->mkdir(w.dir, w.name, len, cred ? cred->euid : 0,
                           cred ? cred->egid : 0);
-    if (r == 0) dent_forget(w.dir, w.name, len);   /* a remembered miss is out of date */
+    if (r == 0) dent_forget(w.dir, w.name, len);   ///< \brief a remembered miss is out of date
     vfs_walk_end(&w);
     return r;
 }
@@ -1083,11 +1192,11 @@ int vfs_unlink(const char *path, const cred_t *cred)
     int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
 
-    /* "name/" and "name/." name a directory, which unlink never removes. */
+    /// \brief "name/" and "name/." name a directory, which unlink never removes.
     if (w.as_dir) {
         vfs_node_t *target = NULL;
-        r = vfs_walk_name(&w, &target);     /* ENOTDIR for a file, ENOENT for nothing */
-        if (r == 0) vfs_node_put(target);   /* a directory: the filesystem refuses it */
+        r = vfs_walk_name(&w, &target);     ///< \brief ENOTDIR for a file, ENOENT for nothing
+        if (r == 0) vfs_node_put(target);   ///< \brief a directory: the filesystem refuses it
         if (r) {
             vfs_walk_end(&w);
             return r;
@@ -1108,12 +1217,12 @@ int vfs_rmdir(const char *path, const cred_t *cred)
     int r = vfs_walk_for_change(&w, path, cred);
     if (r) return r;
 
-    /* The directory is resolved before it goes, so that the names cached
-       under it can be released afterwards: they hold a reference on it.
-       Nothing is cached under a directory that is empty enough to remove
-       except misses, but they would keep its node alive for nothing. */
+    /// \brief The directory is resolved before it goes, so that the names cached
+    /// under it can be released afterwards: they hold a reference on it.
+    /// Nothing is cached under a directory that is empty enough to remove
+    /// except misses, but they would keep its node alive for nothing.
     vfs_node_t *victim = NULL;
-    (void)vfs_walk_name(&w, &victim);       /* a missing one: the filesystem says so */
+    (void)vfs_walk_name(&w, &victim);       ///< \brief a missing one: the filesystem says so
 
     uint8_t len = (uint8_t)strlen(w.name);
     r = w.dir->ops->rmdir(w.dir, w.name, len);
@@ -1130,8 +1239,8 @@ int vfs_rename(const char *oldpath, const char *newpath, const cred_t *cred)
 {
     VFS_LOCK();
 
-    /* A rename removes a name from one directory and adds one to another, so
-       both containing directories must be writable by the caller. */
+    /// \brief A rename removes a name from one directory and adds one to another, so
+    /// both containing directories must be writable by the caller.
     vfs_walk_t ow, nw;
     int r = vfs_walk_for_change(&ow, oldpath, cred);
     if (r) return r;
@@ -1141,12 +1250,12 @@ int vfs_rename(const char *oldpath, const char *newpath, const cred_t *cred)
         return r;
     }
 
-    /* A trailing separator says the name is a directory's: the source's,
-       when the old path has one, and, when the new path has one, a
-       directory is the only thing that may be moved onto it. */
+    /// \brief A trailing separator says the name is a directory's: the source's,
+    /// when the old path has one, and, when the new path has one, a
+    /// directory is the only thing that may be moved onto it.
     if (ow.as_dir || nw.as_dir) {
         vfs_node_t *src = NULL;
-        r = vfs_walk_name(&ow, &src);       /* ENOTDIR for a file, ENOENT for nothing */
+        r = vfs_walk_name(&ow, &src);       ///< \brief ENOTDIR for a file, ENOENT for nothing
         if (r == 0) {
             bool is_dir = node_is_dir(src);
             vfs_node_put(src);
@@ -1162,9 +1271,9 @@ int vfs_rename(const char *oldpath, const char *newpath, const cred_t *cred)
     uint8_t olen = (uint8_t)strlen(ow.name), nlen = (uint8_t)strlen(nw.name);
     r = ow.dir->ops->rename(ow.dir, ow.name, olen, nw.dir, nw.name, nlen);
     if (r == 0) {
-        /* The old name is gone and the new one means something else now.
-           Neither is remembered, which needs no care over a rename onto
-           itself: the next lookup resolves the name again. */
+        /// \brief The old name is gone and the new one means something else now.
+        /// Neither is remembered, which needs no care over a rename onto
+        /// itself: the next lookup resolves the name again.
         dent_forget(ow.dir, ow.name, olen);
         dent_forget(nw.dir, nw.name, nlen);
     }
@@ -1226,8 +1335,9 @@ uint32_t vfs_listdir(const char *path, const cred_t *cred,
         vfs_node_put(node);
         return 0;
     }
-    /* Reading a directory listing requires read permission on it. */
-    if (!node_permits(node, cred, 4u /* R */)) {
+    /// \brief Reading a directory listing requires read permission on it.
+    /// \brief R
+    if (!node_permits(node, cred, 4u  )) {
         vfs_node_put(node);
         return 0;
     }
@@ -1235,7 +1345,11 @@ uint32_t vfs_listdir(const char *path, const cred_t *cred,
     vfs_node_put(node);
     return n;
 }
-/* ---- working directory -------------------------------------------------------- */
+/// \brief working directory
+///
+/// \param path Filesystem path.
+/// \param cred Credentials used for access checks.
+/// \return Result of type int.
 
 int vfs_chdir(const char *path, const cred_t *cred)
 {
@@ -1247,20 +1361,21 @@ int vfs_chdir(const char *path, const cred_t *cred)
     vfs_node_t *node = NULL;
     int r = vfs_resolve_node(path, cred, &node);
     if (r) return r;
-    /* Entering a directory requires it to be one, and to grant search —
-       otherwise cwd-relative paths would sidestep the traversal checks the
-       other entry points perform. */
+    /// \brief Entering a directory requires it to be one, and to grant search —
+    /// otherwise cwd-relative paths would sidestep the traversal checks the
+    /// other entry points perform.
     if ((node->mode & VFS_S_IFMT) != VFS_S_IFDIR) {
         vfs_node_put(node);
         return -VFS_ENOTDIR;
     }
-    if (!node_permits(node, cred, 1u /* X */)) {
+    /// \brief X
+    if (!node_permits(node, cred, 1u  )) {
         vfs_node_put(node);
         return -VFS_EACCES;
     }
     vfs_node_put(node);
 
-    /* The cwd is kept as a path, so the resolved one has to fit it. */
+    /// \brief The cwd is kept as a path, so the resolved one has to fit it.
     r = vfs_resolve(path, abuf, sizeof(abuf), &as_dir);
     if (r == 0 && strlen(abuf) >= sizeof(s_kernel_cwd)) r = -VFS_ENAMETOOLONG;
     if (r) return r;
@@ -1305,10 +1420,10 @@ void vfs_disk_stats(uint64_t *total_bytes, uint64_t *free_bytes)
 
 void vfs_report_boot_io(void)
 {
-    /* Slot indices as vfs_init assigns them. */
+    /// \brief Slot indices as vfs_init assigns them.
     static const char *const names[3] = { "ahci", "nvme", "usb" };
     for (int i = 0; i < 3; i++) {
-        if (!s_blkdevs[i].read) continue;          /* no such device */
+        if (!s_blkdevs[i].read) continue;          ///< \brief no such device
         serial_write("kernel: boot I/O on ");
         serial_write(names[i]);
         serial_write(": ");
@@ -1317,8 +1432,8 @@ void vfs_report_boot_io(void)
         serial_write_dec(s_blkdevs[i].stat_writes);
         serial_write(" written\n");
     }
-    /* The same yardstick for names: how many had to be searched for in
-       their directory, and how many were already known. */
+    /// \brief The same yardstick for names: how many had to be searched for in
+    /// their directory, and how many were already known.
     if (s_root && s_root->sb) {
         serial_write("kernel: boot names: ");
         serial_write_dec(s_root->sb->stat_lookups);

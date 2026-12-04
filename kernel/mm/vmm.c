@@ -10,22 +10,18 @@
 #include "mm/pmm.h"
 #include "core/spinlock.h"
 
-/* Serializes every mutation of a page table, in any address space.
- *
- * There was no lock here at all.  Two CPUs mapping addresses that share a PDPT
- * or PD -- two kernel threads growing the heap, say -- could both observe the
- * intermediate entry absent, both allocate a table page, and both store: the
- * loser's table leaks and every PTE already installed through it is silently
- * lost.  heap_lock does not cover this, because elf_load reaches vmm_space_map
- * holding nothing at all.
- *
- * IRQ-safe, because schedule() calls vmm_space_destroy straight from the timer
- * ISR.  Holding it with interrupts off also means the scheduler cannot preempt
- * a CPU that owns the lock, so it can never deadlock against itself.
- *
- * Lock order: vmm_lock -> pmm_lock (these paths allocate and free page-table
- * pages).  Nothing takes them the other way round; the PMM never calls the VMM.
- */
+/// \brief Serializes every mutation of a page table, in any address space.
+/// There was no lock here at all.  Two CPUs mapping addresses that share a PDPT
+/// or PD -- two kernel threads growing the heap, say -- could both observe the
+/// intermediate entry absent, both allocate a table page, and both store: the
+/// loser's table leaks and every PTE already installed through it is silently
+/// lost.  heap_lock does not cover this, because elf_load reaches vmm_space_map
+/// holding nothing at all.
+/// IRQ-safe, because schedule() calls vmm_space_destroy straight from the timer
+/// ISR.  Holding it with interrupts off also means the scheduler cannot preempt
+/// a CPU that owns the lock, so it can never deadlock against itself.
+/// Lock order: vmm_lock -> pmm_lock (these paths allocate and free page-table
+/// pages).  Nothing takes them the other way round; the PMM never calls the VMM.
 static spinlock_t vmm_lock;
 
 #define PAGE_PRESENT  0x001ULL
@@ -75,23 +71,23 @@ void vmm_init(const struct os_boot_info *boot_info)
 	prepopulate_kernel_half();
 }
 
-/* Fill every empty kernel-half PML4 slot with a present-but-empty PDPT
- * (audit P13).  Address spaces snapshot these 256 entries at creation, so a
- * slot that only becomes present later would be missing from every space
- * already running -- a kernel-half mapping made post-boot would be invisible
- * to them.  With all slots present from the start, the whole kernel half is
- * one shared, mutable hierarchy: every space's PML4 points at the same PDPTs,
- * and a later vmm_map descends through and edits tables they all share.
- *
- * Costs up to 254 pages (1 MiB): every kernel-half slot except the direct
- * map's (256) and the kernel text's (511), which the loader filled.  No TLB
- * flush is needed: the slots were absent, so nothing can hold a translation
- * through them.  The empty PDPTs carry no NX: on an intermediate entry that
- * bit would disable execution for the entire subtree, and kernel code lives
- * in slot 511; leaf PTEs decide executability, as in ensure_table.
- *
- * Must run after pmm_init (it allocates) and before the first address space
- * is created, which vmm_init's place in the boot order guarantees. */
+/// \brief Fill every empty kernel-half PML4 slot with a present-but-empty PDPT
+/// (audit P13).  Address spaces snapshot these 256 entries at creation, so a
+/// slot that only becomes present later would be missing from every space
+/// already running -- a kernel-half mapping made post-boot would be invisible
+/// to them.  With all slots present from the start, the whole kernel half is
+/// one shared, mutable hierarchy: every space's PML4 points at the same PDPTs,
+/// and a later vmm_map descends through and edits tables they all share.
+/// Costs up to 254 pages (1 MiB): every kernel-half slot except the direct
+/// map's (256) and the kernel text's (511), which the loader filled.  No TLB
+/// flush is needed: the slots were absent, so nothing can hold a translation
+/// through them.  The empty PDPTs carry no NX: on an intermediate entry that
+/// bit would disable execution for the entire subtree, and kernel code lives
+/// in slot 511; leaf PTEs decide executability, as in ensure_table.
+/// Must run after pmm_init (it allocates) and before the first address space
+/// is created, which vmm_init's place in the boot order guarantees.
+///
+/// \return No value.
 static void prepopulate_kernel_half(void)
 {
 	uint64_t populated = 0;
@@ -119,20 +115,20 @@ static void prepopulate_kernel_half(void)
 	serial_write(" pdpts)\n");
 }
 
-/* Mark the whole direct map non-executable.  It aliases every byte of physical
-   memory, so leaving it executable means any page the kernel can write — a DMA
-   buffer, the heap, a user page — is reachable as code by a stray jump, which
-   is most of what SMEP is trying to prevent.  The kernel executes from its own
-   higher-half mapping at 0xffffffff80000000 and only ever reads and writes
-   through the direct map.
-
-   The identity map at virtual 0 is deliberately left executable: the AP
-   trampoline runs there during the real-to-long-mode transition.
-
-   EFER.NXE must already be set on every CPU that can walk these tables — the
-   BSP does it in cpu_enable_protections before this runs, and the AP
-   trampoline sets it alongside LME before enabling paging. With NXE clear,
-   bit 63 is reserved and faults on any access through the entry. */
+/// \brief Mark the whole direct map non-executable.  It aliases every byte of physical
+/// memory, so leaving it executable means any page the kernel can write — a DMA
+/// buffer, the heap, a user page — is reachable as code by a stray jump, which
+/// is most of what SMEP is trying to prevent.  The kernel executes from its own
+/// higher-half mapping at 0xffffffff80000000 and only ever reads and writes
+/// through the direct map.
+/// The identity map at virtual 0 is deliberately left executable: the AP
+/// trampoline runs there during the real-to-long-mode transition.
+/// EFER.NXE must already be set on every CPU that can walk these tables — the
+/// BSP does it in cpu_enable_protections before this runs, and the AP
+/// trampoline sets it alongside LME before enabling paging. With NXE clear,
+/// bit 63 is reserved and faults on any access through the entry.
+///
+/// \return No value.
 void vmm_harden_direct_map(void)
 {
 	uint64_t *pml4 = phys_to_virt(active_pml4_phys);
@@ -153,7 +149,7 @@ void vmm_harden_direct_map(void)
 		if ((pdpte & PAGE_PRESENT) == 0) {
 			continue;
 		}
-		if ((pdpte & PAGE_LARGE) != 0) {          /* 1 GiB mapping */
+		if ((pdpte & PAGE_LARGE) != 0) {          ///< \brief 1 GiB mapping
 			if ((pdpte & VMM_NX) == 0) {
 				pdpt[pdpti] = pdpte | VMM_NX;
 				marked++;
@@ -168,7 +164,7 @@ void vmm_harden_direct_map(void)
 		}
 	}
 
-	/* Reload CR3 to drop stale TLB entries for everything just changed. */
+	/// \brief Reload CR3 to drop stale TLB entries for everything just changed.
 	__asm__ volatile("mov %%cr3, %%rax\n\tmov %%rax, %%cr3"
 			 : : : "rax", "memory");
 
@@ -233,10 +229,12 @@ uint64_t vmm_pml4_phys(void)
 	return active_pml4_phys;
 }
 
-/* The address space actually installed right now, which is only the kernel's
-   while a kernel thread runs.  vmm_pml4_phys() is a boot-time snapshot: anyone
-   who switches CR3 temporarily and means to put back what was there must save
-   this, or a user thread resumes on the kernel PML4. */
+/// \brief The address space actually installed right now, which is only the kernel's
+/// while a kernel thread runs.  vmm_pml4_phys() is a boot-time snapshot: anyone
+/// who switches CR3 temporarily and means to put back what was there must save
+/// this, or a user thread resumes on the kernel PML4.
+///
+/// \return Result of type uint64_t.
 uint64_t vmm_current_cr3(void)
 {
 	return read_cr3() & PAGE_MASK;
@@ -247,9 +245,13 @@ static void invlpg(uint64_t virt)
 	__asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
-/* Returns the child table pointer for table[index], allocating a new page
-   table page if the entry is absent. Returns NULL on OOM or if the entry
-   is already a large page (cannot descend through it for 4K mappings). */
+/// \brief Returns the child table pointer for table[index], allocating a new page
+/// table page if the entry is absent. Returns NULL on OOM or if the entry
+/// is already a large page (cannot descend through it for 4K mappings).
+///
+/// \param table Table.
+/// \param index Index.
+/// \return the child table pointer for table[index], allocating a new page table page if the entry is absent.
 static uint64_t *ensure_table(uint64_t *table, uint64_t index)
 {
 	if ((table[index] & PAGE_PRESENT) == 0) {
@@ -268,10 +270,14 @@ static uint64_t *ensure_table(uint64_t *table, uint64_t index)
 	return phys_to_virt(table[index] & PAGE_MASK);
 }
 
-/* Walks existing page tables to the PTE for virt (4K granularity), starting
-   from an explicit PML4. Returns a pointer to the PTE slot, or NULL if any
-   intermediate table is absent or is a large page. The returned PTE may
-   itself be 0. */
+/// \brief Walks existing page tables to the PTE for virt (4K granularity), starting
+/// from an explicit PML4. Returns a pointer to the PTE slot, or NULL if any
+/// intermediate table is absent or is a large page. The returned PTE may
+/// itself be 0.
+///
+/// \param pml4_phys Physical address of the PML4 table.
+/// \param virt Virtual address.
+/// \return a pointer to the PTE slot, or NULL if any intermediate table is absent or is a large page.
 static uint64_t *pte_for_in(uint64_t pml4_phys, uint64_t virt)
 {
 	uint64_t pml4i = (virt >> 39U) & INDEX_MASK;
@@ -306,8 +312,12 @@ static uint64_t *pte_for(uint64_t virt)
 	return pte_for_in(active_pml4_phys, virt);
 }
 
-/* Read back the raw leaf PTE for `virt`. Lets callers (and the tests) verify
-   what actually reached the hardware rather than trusting the mapping call. */
+/// \brief Read back the raw leaf PTE for `virt`. Lets callers (and the tests) verify
+/// what actually reached the hardware rather than trusting the mapping call.
+///
+/// \param virt Virtual address.
+/// \param out Output storage for the result.
+/// \return Result of type bool.
 bool vmm_pte_peek(uint64_t virt, uint64_t *out)
 {
 	uint64_t *pte = pte_for(virt);
@@ -318,9 +328,13 @@ bool vmm_pte_peek(uint64_t virt, uint64_t *out)
 	return true;
 }
 
-/* Read back the entry that actually maps `virt` at large-page granularity —
-   the PDPT entry if it is a 1 GiB page, otherwise the PD entry. Needed to
-   inspect the direct map, which is built from large pages and so has no PTE. */
+/// \brief Read back the entry that actually maps `virt` at large-page granularity —
+/// the PDPT entry if it is a 1 GiB page, otherwise the PD entry. Needed to
+/// inspect the direct map, which is built from large pages and so has no PTE.
+///
+/// \param virt Virtual address.
+/// \param out Output storage for the result.
+/// \return Result of type bool.
 bool vmm_pde_peek(uint64_t virt, uint64_t *out)
 {
 	uint64_t pml4i = (virt >> 39U) & INDEX_MASK;
@@ -348,11 +362,16 @@ bool vmm_pde_peek(uint64_t virt, uint64_t *out)
 	return true;
 }
 
-/* vmm_pte_peek for an address space that is not installed: walks that
-   space's own tables.  Used to verify what a space can see -- chiefly the
-   tests, which check that kernel-half mappings propagate to spaces created
-   before the mapping was made (the audit P13 property).  4K granularity
-   only, like vmm_pte_peek. */
+/// \brief vmm_pte_peek for an address space that is not installed: walks that
+/// space's own tables.  Used to verify what a space can see -- chiefly the
+/// tests, which check that kernel-half mappings propagate to spaces created
+/// before the mapping was made (the audit P13 property).  4K granularity
+/// only, like vmm_pte_peek.
+///
+/// \param pml4_phys Physical address of the PML4 table.
+/// \param virt Virtual address.
+/// \param out Output storage for the result.
+/// \return Result of type bool.
 bool vmm_space_pte_peek(uint64_t pml4_phys, uint64_t virt, uint64_t *out)
 {
 	uint64_t *pte = pte_for_in(pml4_phys, virt);
@@ -394,8 +413,8 @@ bool vmm_map(uint64_t virt, uint64_t phys, uint64_t flags)
 	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
 	bool ok = vmm_map_locked(virt, phys, flags);
 	spinlock_release_irqrestore(&vmm_lock, f);
-	/* A new mapping only ever replaces a not-present entry here, so no other
-	   CPU can hold a stale TLB entry for it. */
+	/// \brief A new mapping only ever replaces a not-present entry here, so no other
+	/// CPU can hold a stale TLB entry for it.
 	return ok;
 }
 
@@ -410,10 +429,10 @@ bool vmm_unmap(uint64_t virt)
 	*pte = 0;
 	invlpg(virt);
 	spinlock_release_irqrestore(&vmm_lock, f);
-	/* Kernel-half address: every CPU shares these tables, so every CPU may hold
-	   a stale entry.  Must happen after the PTE is cleared and the lock is
-	   dropped -- the IPI handler does not need the lock, but the target CPUs
-	   must not observe the old PTE. */
+	/// \brief Kernel-half address: every CPU shares these tables, so every CPU may hold
+	/// a stale entry.  Must happen after the PTE is cleared and the lock is
+	/// dropped -- the IPI handler does not need the lock, but the target CPUs
+	/// must not observe the old PTE.
 	tlb_shootdown_page(virt);
 	return true;
 }
@@ -429,15 +448,20 @@ bool vmm_protect(uint64_t virt, uint64_t flags)
 	*pte = (*pte & PAGE_MASK) | flags | PAGE_PRESENT;
 	invlpg(virt);
 	spinlock_release_irqrestore(&vmm_lock, f);
-	/* Narrowing permissions must be visible everywhere immediately, or another
-	   CPU keeps writing through a cached writable entry. */
+	/// \brief Narrowing permissions must be visible everywhere immediately, or another
+	/// CPU keeps writing through a cached writable entry.
 	tlb_shootdown_page(virt);
 	return true;
 }
 
-/* ---- Per-process address space API ------------------------------------ */
+/// \brief Per-process address space API
 
-/* ensure_table variant that operates on an explicitly provided pml4. */
+/// \brief ensure_table variant that operates on an explicitly provided pml4.
+///
+/// \param table Table.
+/// \param index Index.
+/// \param extra_flags Extra flags.
+/// \return Result of type uint64_t *.
 static uint64_t *ensure_table_in(uint64_t *table, uint64_t index, uint64_t extra_flags)
 {
 	if ((table[index] & PAGE_PRESENT) == 0) {
@@ -458,12 +482,12 @@ static uint64_t *ensure_table_in(uint64_t *table, uint64_t index, uint64_t extra
 
 uint64_t vmm_space_create(void)
 {
-	/* Reads the kernel half of the live PML4, which vmm_map may be extending on
-	   another CPU: without the lock a new address space could capture a
-	   half-installed entry.  Every kernel-half PML4 slot has been present since
-	   boot (prepopulate_kernel_half), so what is copied is the complete set of
-	   top-level entries and they all point at tables shared with the kernel --
-	   later kernel-half mappings reach existing spaces through those tables. */
+	/// \brief Reads the kernel half of the live PML4, which vmm_map may be extending on
+	/// another CPU: without the lock a new address space could capture a
+	/// half-installed entry.  Every kernel-half PML4 slot has been present since
+	/// boot (prepopulate_kernel_half), so what is copied is the complete set of
+	/// top-level entries and they all point at tables shared with the kernel --
+	/// later kernel-half mappings reach existing spaces through those tables.
 	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
 	uint64_t pml4_page = pmm_alloc_page();
 	if (pml4_page == PMM_ALLOC_FAILED) {
@@ -474,7 +498,7 @@ uint64_t vmm_space_create(void)
 	uint64_t *new_pml4  = phys_to_virt(pml4_page);
 	uint64_t *kern_pml4 = phys_to_virt(active_pml4_phys);
 
-	/* Zero user half, copy kernel half (entries 256-511). */
+	/// \brief Zero user half, copy kernel half (entries 256-511).
 	memset(new_pml4, 0, 256U * sizeof(uint64_t));
 	memcpy(&new_pml4[256], &kern_pml4[256], 256U * sizeof(uint64_t));
 
@@ -482,12 +506,15 @@ uint64_t vmm_space_create(void)
 	return pml4_page;
 }
 
-/* No TLB shootdown here, and none is needed: a process has exactly one thread,
-   so only one CPU ever loaded this CR3, and schedule() switches that CPU away
-   from it before handing the space to the reaper.  Writing CR3 flushes every
-   non-global entry for the old space on that CPU, so no stale translation to
-   these pages can survive anywhere.  Revisit if a process ever gains a second
-   thread. */
+/// \brief No TLB shootdown here, and none is needed: a process has exactly one thread,
+/// so only one CPU ever loaded this CR3, and schedule() switches that CPU away
+/// from it before handing the space to the reaper.  Writing CR3 flushes every
+/// non-global entry for the old space on that CPU, so no stale translation to
+/// these pages can survive anywhere.  Revisit if a process ever gains a second
+/// thread.
+///
+/// \param pml4_phys Physical address of the PML4 table.
+/// \return No value.
 void vmm_space_destroy(uint64_t pml4_phys)
 {
 	uint64_t lockf = spinlock_acquire_irqsave(&vmm_lock);
@@ -497,7 +524,7 @@ void vmm_space_destroy(uint64_t pml4_phys)
 
 	uint64_t *pml4 = phys_to_virt(pml4_phys);
 
-	/* Walk user half only (PML4 indices 0-255). */
+	/// \brief Walk user half only (PML4 indices 0-255).
 	for (uint64_t pml4i = 0; pml4i < 256U; ++pml4i) {
 		if ((pml4[pml4i] & PAGE_PRESENT) == 0) {
 			continue;
@@ -550,15 +577,15 @@ static bool vmm_space_map_locked(uint64_t pml4_phys, uint64_t virt,
 	uint64_t pdi   = (virt >> 21U) & INDEX_MASK;
 	uint64_t pti   = (virt >> 12U) & INDEX_MASK;
 
-	/* Refuse to map into the kernel half (PML4 indices 256-511).  Those
-	   entries are copied into every address space and share the kernel's
-	   page tables, so a per-process mapping there would corrupt global
-	   kernel state.  Per-process mappings must stay in the user half. */
+	/// \brief Refuse to map into the kernel half (PML4 indices 256-511).  Those
+	/// entries are copied into every address space and share the kernel's
+	/// page tables, so a per-process mapping there would corrupt global
+	/// kernel state.  Per-process mappings must stay in the user half.
 	if (pml4i >= 256U) {
 		return false;
 	}
 
-	/* User-accessible intermediate tables get the USER flag. */
+	/// \brief User-accessible intermediate tables get the USER flag.
 	uint64_t user_flag = (flags & VMM_USER) ? VMM_USER : 0;
 
 	uint64_t *pml4 = phys_to_virt(pml4_phys);
@@ -584,9 +611,9 @@ bool vmm_space_map(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t fl
 	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
 	bool ok = vmm_space_map_locked(pml4_phys, virt, phys, flags);
 	spinlock_release_irqrestore(&vmm_lock, f);
-	/* No shootdown: this only ever populates a user-half entry of an address
-	   space that is not yet running anywhere (elf_load builds it before the
-	   thread is queued), so no CPU can hold a stale translation for it. */
+	/// \brief No shootdown: this only ever populates a user-half entry of an address
+	/// space that is not yet running anywhere (elf_load builds it before the
+	/// thread is queued), so no CPU can hold a stale translation for it.
 	return ok;
 }
 

@@ -16,30 +16,33 @@
 #include "core/sched/sched.h"
 #include "syscall/syscall.h"
 
-/* Physical address of the AP startup trampoline. */
+/// \brief Physical address of the AP startup trampoline.
 #define TRAMPOLINE_PHYS 0x8000ULL
 
-/* Offsets within the trampoline (from its physical base). */
+/// \brief Offsets within the trampoline (from its physical base).
 #define TRAM_PML4  0x0F00ULL
 #define TRAM_ENTRY 0x0F08ULL
 #define TRAM_STACK 0x0F10ULL
 #define TRAM_READY 0x0F18ULL
 
-/* SIPI vector: SIPI vector byte = TRAMPOLINE_PHYS >> 12 = 0x08 */
+/// \brief SIPI vector: SIPI vector byte = TRAMPOLINE_PHYS >> 12 = 0x08
 #define SIPI_VECTOR ((uint32_t)(TRAMPOLINE_PHYS >> 12U))
 
-/* ICR delivery modes. */
-#define IPI_INIT  0x00004500U   /* INIT, level-assert, edge */
-#define IPI_SIPI  0x00004600U   /* Start-up, edge */
-#define IPI_DEASSERT_INIT 0x00008500U  /* INIT de-assert */
+/// \brief ICR delivery modes.
+#define IPI_INIT  0x00004500U   ///< \brief INIT, level-assert, edge
+#define IPI_SIPI  0x00004600U   ///< \brief Start-up, edge
+#define IPI_DEASSERT_INIT 0x00008500U  ///< \brief INIT de-assert
 
-/* AP stack size. */
+/// \brief AP stack size.
 #define AP_STACK_SIZE 65536ULL
 
 extern const uint8_t smp_trampoline_start[];
 extern const uint8_t smp_trampoline_end[];
 
-/* Access physical memory through the direct map. */
+/// \brief Access physical memory through the direct map.
+///
+/// \param phys Physical address.
+/// \return Result of type volatile uint64_t *.
 static volatile uint64_t *dm_qword(uint64_t phys)
 {
 	return (volatile uint64_t *)(uintptr_t)(vmm_direct_map_base() + phys);
@@ -70,29 +73,29 @@ static void copy_trampoline(void)
 
 static bool start_ap(uint8_t target_id, uint64_t entry, uint64_t stack_top)
 {
-	/* Fill boot data. */
+	/// \brief Fill boot data.
 	*dm_qword(TRAMPOLINE_PHYS + TRAM_PML4)  = vmm_pml4_phys();
 	*dm_qword(TRAMPOLINE_PHYS + TRAM_ENTRY) = entry;
 	*dm_qword(TRAMPOLINE_PHYS + TRAM_STACK) = stack_top;
 	*dm_dword(TRAMPOLINE_PHYS + TRAM_READY) = 0;
 
-	/* INIT IPI. */
+	/// \brief INIT IPI.
 	lapic_send_ipi(target_id, IPI_INIT);
-	spin_delay(100000ULL);   /* ~10 ms */
+	spin_delay(100000ULL);   ///< \brief ~10 ms
 
-	/* First SIPI. */
+	/// \brief First SIPI.
 	lapic_send_ipi(target_id, IPI_SIPI | SIPI_VECTOR);
-	spin_delay(2000ULL);     /* ~200 µs */
+	spin_delay(2000ULL);     ///< \brief ~200 µs
 
 	if (*dm_dword(TRAMPOLINE_PHYS + TRAM_READY) != 0U) {
 		return true;
 	}
 
-	/* Second SIPI (retry per Intel spec). */
+	/// \brief Second SIPI (retry per Intel spec).
 	lapic_send_ipi(target_id, IPI_SIPI | SIPI_VECTOR);
 	spin_delay(2000ULL);
 
-	/* Wait up to ~1s for the AP to signal. */
+	/// \brief Wait up to ~1s for the AP to signal.
 	for (uint64_t t = 0; t < 1000000ULL; ++t) {
 		if (*dm_dword(TRAMPOLINE_PHYS + TRAM_READY) != 0U) {
 			return true;
@@ -102,7 +105,7 @@ static bool start_ap(uint8_t target_id, uint64_t entry, uint64_t stack_top)
 	return false;
 }
 
-/* CPUs actually running, including the BSP.  Set once smp_init finishes. */
+/// \brief CPUs actually running, including the BSP.  Set once smp_init finishes.
 static uint32_t s_cpus_online = 1U;
 
 uint32_t smp_cpus_online(void)
@@ -128,9 +131,9 @@ uint32_t smp_init(const struct acpi_madt_info *madt)
 			continue;
 		}
 		if (id >= MAX_CPUS) {
-			/* Per-CPU tables are indexed by LAPIC ID and hold only
-			   MAX_CPUS slots; we cannot track this AP, so skip it
-			   rather than overrun those arrays. */
+			/// \brief Per-CPU tables are indexed by LAPIC ID and hold only
+			/// MAX_CPUS slots; we cannot track this AP, so skip it
+			/// rather than overrun those arrays.
 			serial_write("smp: skipping AP, lapic_id >= MAX_CPUS: ");
 			serial_write_dec(id);
 			serial_write("\n");
@@ -143,7 +146,7 @@ uint32_t smp_init(const struct acpi_madt_info *madt)
 		}
 		uint64_t stack_top = (uint64_t)(uintptr_t)stack + AP_STACK_SIZE;
 
-		/* Pre-allocate idle thread from BSP so ap_entry() does no allocs. */
+		/// \brief Pre-allocate idle thread from BSP so ap_entry() does no allocs.
 		sched_ap_prepare((uint32_t)id);
 
 		serial_write("smp: starting AP lapic_id=");
@@ -166,9 +169,9 @@ uint32_t smp_init(const struct acpi_madt_info *madt)
 	return started;
 }
 
-/* Next free per-CPU GDT/TSS slot.  Slot 0 belongs to the BSP.  APs are brought
-   up one at a time (start_ap waits for TRAM_READY before the next SIPI), but an
-   atomic increment costs nothing and keeps this correct if that ever changes. */
+/// \brief Next free per-CPU GDT/TSS slot.  Slot 0 belongs to the BSP.  APs are brought
+/// up one at a time (start_ap waits for TRAM_READY before the next SIPI), but an
+/// atomic increment costs nothing and keeps this correct if that ever changes.
 static uint32_t s_next_cpu_slot = 1;
 
 void ap_entry(void)
@@ -181,32 +184,32 @@ void ap_entry(void)
 		}
 	}
 
-	/* Everything below is per-CPU state that an AP does NOT inherit from the
-	   BSP.  None of it used to be set up here at all: the AP ran on the
-	   trampoline's temporary 4-entry GDT (no user selectors), with the IDTR
-	   left by INIT, a null TR, and SYSCALL disabled.  It survived only because
-	   lapic_ap_init failed to arm the timer, so no thread was ever dispatched
-	   and none of that state was ever exercised.  Arming the timer without
-	   this would have faulted the machine on the first tick. */
+	/// \brief Everything below is per-CPU state that an AP does NOT inherit from the
+	/// BSP.  None of it used to be set up here at all: the AP ran on the
+	/// trampoline's temporary 4-entry GDT (no user selectors), with the IDTR
+	/// left by INIT, a null TR, and SYSCALL disabled.  It survived only because
+	/// lapic_ap_init failed to arm the timer, so no thread was ever dispatched
+	/// and none of that state was ever exercised.  Arming the timer without
+	/// this would have faulted the machine on the first tick.
 
-	/* GDT first: ltr writes into it, and it must describe this CPU's TSS. */
+	/// \brief GDT first: ltr writes into it, and it must describe this CPU's TSS.
 	x86_64_gdt_init_cpu(slot);
-	/* IDTR is per-CPU; the table behind it is shared. */
+	/// \brief IDTR is per-CPU; the table behind it is shared.
 	x86_64_idt_load();
-	/* Own TSS: rsp[0] is the stack used on ring3->ring0, so it cannot be
-	   shared, and IST1 gives this CPU a valid double-fault stack. */
+	/// \brief Own TSS: rsp[0] is the stack used on ring3->ring0, so it cannot be
+	/// shared, and IST1 gives this CPU a valid double-fault stack.
 	tss_init_ap(slot);
-	/* EFER.SCE / STAR / LSTAR / FMASK are per-CPU MSRs: without these a
-	   `syscall` executed on this core is #UD. */
+	/// \brief EFER.SCE / STAR / LSTAR / FMASK are per-CPU MSRs: without these a
+	/// `syscall` executed on this core is #UD.
 	syscall_init();
-	/* NX/SMEP/SMAP live in per-CPU EFER and CR4. */
+	/// \brief NX/SMEP/SMAP live in per-CPU EFER and CR4.
 	cpu_enable_protections();
 
 	lapic_ap_init();
 	sched_ap_enter();
-	/* Enter the idle loop — the timer ISR will context-switch away. */
+	/// \brief Enter the idle loop — the timer ISR will context-switch away.
 	sched_idle_loop();
-	/* Unreachable. */
+	/// \brief Unreachable.
 	for (;;) {
 		__asm__ volatile("hlt");
 	}

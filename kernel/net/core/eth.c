@@ -23,7 +23,7 @@ bool eth_send(const uint8_t dst_mac[6], uint16_t ethertype,
     memcpy(s_frame + ETH_HLEN, payload, payload_len);
 
     uint16_t total = (uint16_t)(ETH_HLEN + payload_len);
-    if (total < 60) total = 60; /* minimum Ethernet frame */
+    if (total < 60) total = 60; ///< \brief minimum Ethernet frame
     return nic->send(nic, s_frame, total);
 }
 

@@ -19,8 +19,8 @@
 
 struct cpu_local cpu_local_data[MAX_CPUS];
 
-/* stac/clac raise #UD unless CR4.SMAP is set, so every user-memory access has
-   to know whether the feature is actually on.  All CPUs enable the same set. */
+/// \brief stac/clac raise #UD unless CR4.SMAP is set, so every user-memory access has
+/// to know whether the feature is actually on.  All CPUs enable the same set.
 bool cpu_smap_active;
 
 static void wrmsr(uint32_t msr, uint64_t value)
@@ -45,15 +45,16 @@ static void cpuid_count(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b,
                      : "a"(leaf), "c"(sub));
 }
 
-/* Enable the hardware barriers between kernel and user memory.  Must run on
-   every CPU: EFER and CR4 are per-CPU registers, so an AP that skipped this
-   would execute the same kernel with the protections silently off.
-
-   NXE only makes PTE bit 63 meaningful; nothing becomes non-executable until a
-   mapping actually sets it.  SMEP stops the kernel executing user pages.  SMAP
-   stops it reading or writing them outside an explicit stac/clac window, which
-   is why it must not be turned on before copy_to/from_user and the argv setup
-   in spawn_process bracket their accesses. */
+/// \brief Enable the hardware barriers between kernel and user memory.  Must run on
+/// every CPU: EFER and CR4 are per-CPU registers, so an AP that skipped this
+/// would execute the same kernel with the protections silently off.
+/// NXE only makes PTE bit 63 meaningful; nothing becomes non-executable until a
+/// mapping actually sets it.  SMEP stops the kernel executing user pages.  SMAP
+/// stops it reading or writing them outside an explicit stac/clac window, which
+/// is why it must not be turned on before copy_to/from_user and the argv setup
+/// in spawn_process bracket their accesses.
+///
+/// \return No value.
 void cpu_enable_protections(void)
 {
     uint32_t a, b, c, d;
@@ -72,13 +73,17 @@ void cpu_enable_protections(void)
 
     if (b & (1U << 20U)) cpu_smap_active = true;
 
-    /* Turn on FXSAVE/FXRSTOR and SSE exceptions explicitly, and initialise the
-       FPU, on every CPU.  None of this used to be touched anywhere: SSE worked
-       only because the UEFI firmware happened to leave CR4.OSFXSR set, which is
-       not something to rely on -- and the scheduler now saves and restores FPU
-       state through fxsave64/fxrstor64, which #UD without OSFXSR and #NM if
-       CR0.TS is left set.  CR0.EM must be clear (no x87 emulation) and CR0.MP
-       set so WAIT/FWAIT behaves. */
+    /// \brief Turn on FXSAVE/FXRSTOR and SSE exceptions explicitly, and initialise the
+    /// FPU, on every CPU.  None of this used to be touched anywhere: SSE worked
+    /// only because the UEFI firmware happened to leave CR4.OSFXSR set, which is
+    /// not something to rely on -- and the scheduler now saves and restores FPU
+    /// state through fxsave64/fxrstor64, which #UD without OSFXSR and #NM if
+    /// CR0.TS is left set.  CR0.EM must be clear (no x87 emulation) and CR0.MP
+    /// set so WAIT/FWAIT behaves.
+    ///
+    /// \param cr4 Cr4.
+    /// \param cr4 Cr4.
+    /// \return Result of type __asm__.
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
     __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
@@ -91,9 +96,9 @@ void cpu_enable_protections(void)
 
     __asm__ volatile("fninit");
 
-    /* Report what actually took effect: on a CPU without these features the
-       calls above are silent no-ops, and "the tests still pass" would prove
-       nothing about whether the protections are on. */
+    /// \brief Report what actually took effect: on a CPU without these features the
+    /// calls above are silent no-ops, and "the tests still pass" would prove
+    /// nothing about whether the protections are on.
     serial_write("cpu: protections nx=");
     serial_write((rdmsr(IA32_EFER) & EFER_NXE) ? "on" : "off");
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));

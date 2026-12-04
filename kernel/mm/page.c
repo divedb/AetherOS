@@ -9,10 +9,10 @@
 #include "mm/vmm.h"
 #include "os/bootinfo.h"
 
-/* The memmap lives in its own kernel-half region (PML4 slot 272, clear of
-   the direct map at 256, the heap at 288, and xHCI's MMIO at 320), mapped
-   page by page at boot -- Linux's vmemmap arrangement.  sizeof(struct page)
-   bytes per managed page: 32 MiB of metadata over a 4 GiB PFN span on x86-64. */
+/// \brief The memmap lives in its own kernel-half region (PML4 slot 272, clear of
+/// the direct map at 256, the heap at 288, and xHCI's MMIO at 320), mapped
+/// page by page at boot -- Linux's vmemmap arrangement.  sizeof(struct page)
+/// bytes per managed page: 32 MiB of metadata over a 4 GiB PFN span on x86-64.
 #define MEMMAP_VIRT_BASE 0xffff880000000000ULL
 
 static bool ready;
@@ -118,8 +118,8 @@ void get_page(struct page *page)
 
 void put_page(struct page *page)
 {
-	/* The last put transfers ownership back to the allocator. Do not
-	   decrement here and then call pmm_free_page: that would drop twice. */
+	/// \brief The last put transfers ownership back to the allocator. Do not
+	/// decrement here and then call pmm_free_page: that would drop twice.
 	pmm_free_page(page_to_pfn(page) * OS_PAGE_SIZE);
 }
 
@@ -165,8 +165,12 @@ bool page_note_free(uint64_t physical_address)
 	}
 }
 
-/* One reserved range: [start, end) gets PAGE_FLAG_RESERVED but keeps the
-   refcount the derive pass assigned (live, just never hand-out-able). */
+/// \brief One reserved range: [start, end) gets PAGE_FLAG_RESERVED but keeps the
+/// refcount the derive pass assigned (live, just never hand-out-able).
+///
+/// \param start Start.
+/// \param end End.
+/// \return No value.
 static void mark_reserved(uint64_t start, uint64_t end)
 {
 	if (start >= managed_top) {
@@ -193,9 +197,9 @@ void page_init(const struct os_boot_info *boot_info)
 		panic("page: the PMM manages no memory");
 	}
 
-	/* Backing pages come from the PMM before refcounts exist (page_note_alloc
-	   no-ops until `ready`), so the derive pass below is what accounts them:
-	   each is bitmap-used inside a usable range and therefore ends up live. */
+	/// \brief Backing pages come from the PMM before refcounts exist (page_note_alloc
+	/// no-ops until `ready`), so the derive pass below is what accounts them:
+	/// each is bitmap-used inside a usable range and therefore ends up live.
 	uint64_t backing_pages =
 		(entry_count * sizeof(struct page) + OS_PAGE_SIZE - 1U) /
 		OS_PAGE_SIZE;
@@ -210,14 +214,14 @@ void page_init(const struct os_boot_info *boot_info)
 		}
 	}
 
-	/* Derive every page's state from the bitmap:
-	   - used inside a usable range  -> refcount 1 (a live boot allocation:
-	     kernel image, bootloader page tables and info, these backing pages)
-	   - free inside a usable range  -> refcount 0
-	   - outside any usable range    -> refcount 0 and PAGE_FLAG_RESERVED
-	   The whole span starts reserved, then usable ranges overwrite their
-	   entries, so firmware/MMIO holes keep the flag without needing a
-	   second walk to find them. */
+	/// \brief Derive every page's state from the bitmap:
+	/// - used inside a usable range  -> refcount 1 (a live boot allocation:
+	/// kernel image, bootloader page tables and info, these backing pages)
+	/// - free inside a usable range  -> refcount 0
+	/// - outside any usable range    -> refcount 0 and PAGE_FLAG_RESERVED
+	/// The whole span starts reserved, then usable ranges overwrite their
+	/// entries, so firmware/MMIO holes keep the flag without needing a
+	/// second walk to find them.
 	for (uint64_t pfn = 0; pfn < entry_count; ++pfn) {
 		page_for_pfn(pfn)->flags = PAGE_FLAG_RESERVED;
 		page_for_pfn(pfn)->refcount = 0;
@@ -240,14 +244,14 @@ void page_init(const struct os_boot_info *boot_info)
 		}
 	}
 
-	/* Live ranges the kernel must never treat as allocatable. */
-	mark_reserved(0, 0x100000ULL);                        /* low memory + trampoline */
+	/// \brief Live ranges the kernel must never treat as allocatable.
+	mark_reserved(0, 0x100000ULL);                        ///< \brief low memory + trampoline
 	mark_reserved(boot_info->kernel_phys_start,
-		      boot_info->kernel_phys_end);           /* kernel image */
+		      boot_info->kernel_phys_end);           ///< \brief kernel image
 	mark_reserved(boot_info->page_table_root,
-		      boot_info->page_table_root + OS_PAGE_SIZE);  /* boot PML4 */
+		      boot_info->page_table_root + OS_PAGE_SIZE);  ///< \brief boot PML4
 
-	/* Metadata backing must stay live for the lifetime of the kernel. */
+	/// \brief Metadata backing must stay live for the lifetime of the kernel.
 	for (uint64_t i = 0; i < backing_pages; ++i) {
 		uint64_t phys;
 		if (!vmm_virt_to_phys(MEMMAP_VIRT_BASE + i * OS_PAGE_SIZE, &phys)) {

@@ -34,8 +34,8 @@ void test_buddy_run(void) {
   KTEST_ASSERT(!pmm_get_zone_stats(PMM_ZONE_DMA32, NULL));
   KTEST_ASSERT(pmm_free_pages() == free);
 
-  /* Keep different orders live simultaneously: ranges must be disjoint,
-     aligned, physically contiguous, and independently reference-counted. */
+  /// \brief Keep different orders live simultaneously: ranges must be disjoint,
+  /// aligned, physically contiguous, and independently reference-counted.
   uint64_t blocks[PMM_MAX_ORDER + 1U];
   uint64_t used = 0;
   for (unsigned order = 0; order <= PMM_MAX_ORDER; ++order) {
@@ -74,7 +74,7 @@ void test_buddy_run(void) {
       }
     }
   }
-  /* Last put on the head owns the entire block, including its tails. */
+  /// \brief Last put on the head owns the entire block, including its tails.
   for (unsigned order = 0; order <= PMM_MAX_ORDER; ++order) {
     if (blocks[order] == PMM_ALLOC_FAILED) {
       continue;
@@ -96,15 +96,15 @@ void test_buddy_run(void) {
   snapshot(after);
   for (unsigned z = 0; z < PMM_ZONE_COUNT; ++z) {
     KTEST_ASSERT(after[z].free_pages == before[z].free_pages);
-    /* Restoring the exact normalized histogram checks split/merge, not
-       merely the aggregate number of free pages. */
+    /// \brief Restoring the exact normalized histogram checks split/merge, not
+    /// merely the aggregate number of free pages.
     for (unsigned order = 0; order <= PMM_MAX_ORDER; ++order) {
       KTEST_ASSERT(after[z].buddy_blocks[order] ==
                    before[z].buddy_blocks[order]);
     }
   }
 
-  /* Zone preference and DMA32 are also exercised on the >4-GiB test leg. */
+  /// \brief Zone preference and DMA32 are also exercised on the >4-GiB test leg.
   uint64_t phys = pmm_alloc_pages(0, PMM_KERNEL);
   KTEST_ASSERT(phys != PMM_ALLOC_FAILED);
   if (phys != PMM_ALLOC_FAILED) {
@@ -113,7 +113,7 @@ void test_buddy_run(void) {
     pmm_free_page(phys);
   }
 
-  /* Force multiple PCP refills and high-watermark drains. */
+  /// \brief Force multiple PCP refills and high-watermark drains.
   snapshot(before);
   uint64_t pages[PMM_PCP_HIGH * 2U];
   for (unsigned i = 0; i < PMM_PCP_HIGH * 2U; ++i) {
@@ -141,15 +141,15 @@ void test_buddy_run(void) {
                    before[z].buddy_blocks[order]);
     }
   }
-  /* Exhaust only DMA32, using allocated block contents as our bookkeeping
-     so the test itself needs no heap or auxiliary PMM allocations. At this
-     point no test worker threads exist. This also forces the automatic PCP
-     drain/retry path, and checks that DMA32 never borrows NORMAL pages. */
+  /// \brief Exhaust only DMA32, using allocated block contents as our bookkeeping
+  /// so the test itself needs no heap or auxiliary PMM allocations. At this
+  /// point no test worker threads exist. This also forces the automatic PCP
+  /// drain/retry path, and checks that DMA32 never borrows NORMAL pages.
   snapshot(before);
   phys = pmm_alloc_pages(0, PMM_DMA32 | PMM_ATOMIC);
   KTEST_ASSERT(phys != PMM_ALLOC_FAILED);
   if (phys != PMM_ALLOC_FAILED) {
-    pmm_free_page(phys); /* seed the local PCP before exhausting buddy */
+    pmm_free_page(phys); ///< \brief seed the local PCP before exhausting buddy
   }
   struct held_block {
     uint64_t next;

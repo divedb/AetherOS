@@ -5,21 +5,21 @@
 
 #define COM1 0x3f8U
 
-/* Ring buffer for desktop log window. */
+/// \brief Ring buffer for desktop log window.
 #define LOG_BUF_SZ 4096U
 static char     s_log_buf[LOG_BUF_SZ];
 static uint32_t s_log_write;
 static uint32_t s_log_read;
-/* Guards the log ring indices against concurrent writers/readers (any CPU). */
+/// \brief Guards the log ring indices against concurrent writers/readers (any CPU).
 static spinlock_t s_log_lock = SPINLOCK_INIT;
 
-/* Serializes a whole message on the wire.  s_log_lock only ever protected the
-   in-memory ring; the UART itself was written a character at a time with
-   nothing held, so once a second CPU started running threads its output
-   interleaved mid-word with the BSP's ("sahci: found at yscall: SYSCALL...").
-   That corrupts the boot log the smoke test greps and makes any SMP failure
-   much harder to read.
-   Order: s_tx_lock -> s_log_lock.  Nothing takes them the other way. */
+/// \brief Serializes a whole message on the wire.  s_log_lock only ever protected the
+/// in-memory ring; the UART itself was written a character at a time with
+/// nothing held, so once a second CPU started running threads its output
+/// interleaved mid-word with the BSP's ("sahci: found at yscall: SYSCALL...").
+/// That corrupts the boot log the smoke test greps and makes any SMP failure
+/// much harder to read.
+/// Order: s_tx_lock -> s_log_lock.  Nothing takes them the other way.
 static spinlock_t s_tx_lock = SPINLOCK_INIT;
 
 static int serial_ready;
@@ -66,13 +66,13 @@ void serial_write_char(char c)
 	}
 	outb(COM1, (uint8_t)c);
 
-	/* Feed into log ring buffer (skip \r). Lock only the index update — the
-	   tiny critical section keeps the serial-in-panic deadlock window minimal. */
+	/// \brief Feed into log ring buffer (skip \r). Lock only the index update — the
+	/// tiny critical section keeps the serial-in-panic deadlock window minimal.
 	if (c != '\r') {
 		uint64_t f = spinlock_acquire_irqsave(&s_log_lock);
 		s_log_buf[s_log_write % LOG_BUF_SZ] = c;
 		s_log_write++;
-		/* If we lapped the read pointer, advance it to drop oldest data. */
+		/// \brief If we lapped the read pointer, advance it to drop oldest data.
 		if (s_log_write - s_log_read > LOG_BUF_SZ)
 			s_log_read = s_log_write - LOG_BUF_SZ;
 		spinlock_release_irqrestore(&s_log_lock, f);
@@ -91,7 +91,10 @@ uint32_t serial_log_read(char *buf, uint32_t size)
 	return avail;
 }
 
-/* Emits `text` with the transmit lock already held. */
+/// \brief Emits `text` with the transmit lock already held.
+///
+/// \param text Text.
+/// \return No value.
 static void serial_write_locked(const char *text)
 {
 	while (*text != '\0') {

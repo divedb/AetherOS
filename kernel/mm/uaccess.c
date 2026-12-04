@@ -1,9 +1,9 @@
 #include "mm/uaccess.h"
 
-/* One exception-table entry: if a fault occurs at `fault` (a kernel RIP inside
-   a user-copy routine), the handler resumes execution at `fixup`. Populated by
-   the inline-asm copy routines below; collected into the .extable section by
-   the linker script (__extable_start/__extable_end). */
+/// \brief One exception-table entry: if a fault occurs at `fault` (a kernel RIP inside
+/// a user-copy routine), the handler resumes execution at `fixup`. Populated by
+/// the inline-asm copy routines below; collected into the .extable section by
+/// the linker script (__extable_start/__extable_end).
 struct extable_entry {
     uint64_t fault;
     uint64_t fixup;
@@ -27,9 +27,9 @@ bool copy_from_user(void *dst, const void *user_src, uint64_t len)
     if (!user_range_ok((uint64_t)(uintptr_t)user_src, len)) {
         return false;
     }
-    /* On fault during `rep movsb`, RCX holds the bytes not yet copied and the
-       handler redirects RIP to label 2; len (RCX) is then non-zero.  The fixup
-       lands inside the SMAP window, so AC is cleared on both paths below. */
+    /// \brief On fault during `rep movsb`, RCX holds the bytes not yet copied and the
+    /// handler redirects RIP to label 2; len (RCX) is then non-zero.  The fixup
+    /// lands inside the SMAP window, so AC is cleared on both paths below.
     user_access_begin();
     __asm__ volatile(
         "1: rep movsb\n"
@@ -76,5 +76,5 @@ int64_t strncpy_from_user(char *dst, const void *user_src, uint64_t maxlen)
             return (int64_t)i;
         }
     }
-    return -1; /* not terminated within maxlen */
+    return -1; ///< \brief not terminated within maxlen
 }

@@ -12,20 +12,20 @@
 
 extern char kernel_stack_top[];
 
-/* One TSS and one double-fault stack per CPU.  A shared TSS cannot work on SMP:
-   rsp[0] is the stack the CPU switches to on a ring3->ring0 transition, so two
-   CPUs sharing one would land on the same kernel stack the moment both took an
-   interrupt from user mode. */
+/// \brief One TSS and one double-fault stack per CPU.  A shared TSS cannot work on SMP:
+/// rsp[0] is the stack the CPU switches to on a ring3->ring0 transition, so two
+/// CPUs sharing one would land on the same kernel stack the moment both took an
+/// interrupt from user mode.
 static struct tss64 tss_pool[MAX_CPUS];
 static uint8_t df_stacks[MAX_CPUS][4096] __attribute__((aligned(16)));
-/* IST2: the NMI watchdog probe's stack.  An NMI must not run on whatever stack
-   the interrupted context was on -- it can interrupt a corrupted one, or the
-   double-fault handler on IST1 -- and must not clobber IST1, so it gets its
-   own per-CPU stack, same discipline as #DF. */
+/// \brief IST2: the NMI watchdog probe's stack.  An NMI must not run on whatever stack
+/// the interrupted context was on -- it can interrupt a corrupted one, or the
+/// double-fault handler on IST1 -- and must not clobber IST1, so it gets its
+/// own per-CPU stack, same discipline as #DF.
 static uint8_t nmi_stacks[MAX_CPUS][4096] __attribute__((aligned(16)));
 
-/* LAPIC id -> that CPU's TSS.  tss_set_rsp0 runs from the scheduler on whichever
-   CPU is switching, and must reach its own TSS, not the BSP's. */
+/// \brief LAPIC id -> that CPU's TSS.  tss_set_rsp0 runs from the scheduler on whichever
+/// CPU is switching, and must reach its own TSS, not the BSP's.
 static struct tss64 *cpu_tss[MAX_CPUS];
 
 static void load_tr(uint16_t selector)
@@ -52,8 +52,13 @@ void tss_set_rsp0(uint64_t rsp0)
 	}
 }
 
-/* Set up slot `slot`'s TSS, install its GDT descriptor, load TR, and bind it to
-   the CPU currently executing.  The GDT for this slot must already be loaded. */
+/// \brief Set up slot `slot`'s TSS, install its GDT descriptor, load TR, and bind it to
+/// the CPU currently executing.  The GDT for this slot must already be loaded.
+///
+/// \param slot Slot index.
+/// \param rsp0 Rsp0.
+/// \param bind_lapic Bind lapic.
+/// \return No value.
 static void tss_setup(uint32_t slot, uint64_t rsp0, bool bind_lapic)
 {
 	if (slot >= MAX_CPUS) {
@@ -68,8 +73,8 @@ static void tss_setup(uint32_t slot, uint64_t rsp0, bool bind_lapic)
 
 	load_tr(gdt_install_tss(slot, t, (uint32_t)sizeof(*t)));
 
-	/* The BSP runs this before the LAPIC is mapped, so it binds later via
-	   tss_bind_current(); an AP already has a usable LAPIC and binds here. */
+	/// \brief The BSP runs this before the LAPIC is mapped, so it binds later via
+	/// tss_bind_current(); an AP already has a usable LAPIC and binds here.
 	if (bind_lapic) {
 		tss_bind_current(slot);
 	}
@@ -97,7 +102,7 @@ void tss_bind_current(uint32_t slot)
 
 void tss_init_ap(uint32_t slot)
 {
-	/* rsp0 is seeded with this AP's current stack and then maintained by the
-	   scheduler, which writes it before dispatching any user thread. */
+	/// \brief rsp0 is seeded with this AP's current stack and then maintained by the
+	/// scheduler, which writes it before dispatching any user thread.
 	tss_setup(slot, current_rsp(), true);
 }

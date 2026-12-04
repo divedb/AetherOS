@@ -45,7 +45,7 @@ bool net_init(void)
         serial_write("net: DHCP failed (continuing without IP)\n");
     }
 
-    /* Start the network polling thread. */
+    /// \brief Start the network polling thread.
     if (thread_create(net_thread_fn, NULL) == NULL) {
         serial_write("net: no memory for the poll thread; networking disabled\n");
         return false;

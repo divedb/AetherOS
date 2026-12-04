@@ -40,22 +40,22 @@ static void dns_recv_cb(uint32_t src_ip, uint16_t src_port,
     if (!(ntohs(hdr->flags) & DNS_QR_RESPONSE)) return;
     if (ntohs(hdr->ancount) == 0) return;
 
-    /* Skip over the question section. */
+    /// \brief Skip over the question section.
     const uint8_t *p   = (const uint8_t *)data + sizeof(dns_hdr_t);
     const uint8_t *end = (const uint8_t *)data + len;
 
-    /* Skip QNAME labels. */
+    /// \brief Skip QNAME labels.
     while (p < end && *p != 0) {
         if ((*p & 0xc0) == 0xc0) { p += 2; goto skip_qname_done; }
         p += 1 + *p;
     }
-    if (p < end) p++; /* null label */
+    if (p < end) p++; ///< \brief null label
 skip_qname_done:
-    p += 4; /* skip QTYPE + QCLASS */
+    p += 4; ///< \brief skip QTYPE + QCLASS
 
-    /* Parse answer records. */
+    /// \brief Parse answer records.
     for (uint16_t i = 0; i < ntohs(hdr->ancount) && p < end; ++i) {
-        /* Skip name (may be pointer). */
+        /// \brief Skip name (may be pointer).
         if (p < end && (*p & 0xc0) == 0xc0) { p += 2; }
         else {
             while (p < end && *p) { p += 1 + *p; }
@@ -82,7 +82,7 @@ bool dns_resolve(const char *hostname, uint32_t *ip_out)
     s_query_id  = 0x1234U;
     s_got_reply = false;
 
-    /* Build DNS query. */
+    /// \brief Build DNS query.
     static uint8_t qbuf[512];
     uint8_t *p = qbuf;
     dns_hdr_t *hdr = (dns_hdr_t *)p;
@@ -94,7 +94,7 @@ bool dns_resolve(const char *hostname, uint32_t *ip_out)
     hdr->nscount = 0;
     hdr->arcount = 0;
 
-    /* Encode QNAME. */
+    /// \brief Encode QNAME.
     const char *host = hostname;
     while (*host) {
         const char *dot = host;
@@ -105,7 +105,7 @@ bool dns_resolve(const char *hostname, uint32_t *ip_out)
         p += lablen;
         host = (*dot) ? dot + 1 : dot;
     }
-    *p++ = 0; /* root */
+    *p++ = 0; ///< \brief root
     *p++ = 0; *p++ = DNS_TYPE_A;
     *p++ = 0; *p++ = DNS_CLASS_IN;
 
@@ -114,11 +114,11 @@ bool dns_resolve(const char *hostname, uint32_t *ip_out)
 
     udp_bind(src_port, dns_recv_cb, NULL);
 
-    /* Try up to 3 times. */
+    /// \brief Try up to 3 times.
     for (int attempt = 0; attempt < 3 && !s_got_reply; ++attempt) {
         udp_send(dns_ip, src_port, DNS_PORT, qbuf, qlen);
 
-        /* Poll for reply (~1s). */
+        /// \brief Poll for reply (~1s).
         static uint8_t pkt[1536];
         nic_t *nic = nic_get();
         for (uint32_t i = 0; i < 200000 && !s_got_reply; ++i) {

@@ -4,15 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Simple synchronous block device abstraction. */
+/// \brief Simple synchronous block device abstraction.
 typedef struct blkdev {
-    uint32_t sector_size;   /* bytes per sector (always 512 here) */
+    uint32_t sector_size;   ///< \brief bytes per sector (always 512 here)
     uint64_t sector_count;
-    /* Read `count` sectors starting at `lba` into `buf`.
-       `buf` must point into the direct-map region (PMM-allocated). */
+    /// \brief Read `count` sectors starting at `lba` into `buf`.
+    /// `buf` must point into the direct-map region (PMM-allocated).
     bool (*read)(struct blkdev *self, uint64_t lba, uint32_t count, void *buf);
-    /* Write `count` sectors from `buf` to `lba`.
-       `buf` must point into the direct-map region (PMM-allocated). */
+    /// \brief Write `count` sectors from `buf` to `lba`.
+    /// `buf` must point into the direct-map region (PMM-allocated).
     bool (*write)(struct blkdev *self, uint64_t lba, uint32_t count, const void *buf);
     void *priv;
     uint64_t stat_reads;    ///< Sectors read; cache tests and telemetry.

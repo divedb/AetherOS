@@ -24,7 +24,7 @@ void icmp_recv(uint32_t src_ip, const void *pkt, uint16_t len)
     const icmp_hdr_t *hdr = (const icmp_hdr_t *)pkt;
 
     if (hdr->type == ICMP_ECHO_REQUEST && hdr->code == 0) {
-        /* Send echo reply. */
+        /// \brief Send echo reply.
         static uint8_t reply[1024];
         if (len > sizeof(reply)) return;
         memcpy(reply, pkt, len);

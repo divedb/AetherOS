@@ -2,7 +2,11 @@
 
 #include <stdint.h>
 
-/* PCI configuration space via I/O ports 0xCF8 (address) / 0xCFC (data). */
+/// \brief PCI configuration space via I/O ports 0xCF8 (address) / 0xCFC (data).
+///
+/// \param port Port number.
+/// \param val Value to write or use.
+/// \return No value.
 
 static inline void outl(uint16_t port, uint32_t val)
 {
@@ -65,13 +69,13 @@ struct pci_addr pci_find_class(uint8_t class_code, uint8_t subclass)
 {
     for (uint16_t bus = 0; bus < 256; ++bus) {
         for (uint8_t dev = 0; dev < 32; ++dev) {
-            /* Check function 0; skip if vendor == 0xFFFF (not present). */
+            /// \brief Check function 0; skip if vendor == 0xFFFF (not present).
             uint32_t id = pci_read32((uint8_t)bus, dev, 0, 0x00);
             if ((id & 0xffff) == 0xffff) continue;
 
             uint8_t max_func = 1;
             uint32_t hdr = pci_read32((uint8_t)bus, dev, 0, 0x0c);
-            if (hdr & 0x800000U) max_func = 8; /* multi-function device */
+            if (hdr & 0x800000U) max_func = 8; ///< \brief multi-function device
 
             for (uint8_t func = 0; func < max_func; ++func) {
                 uint32_t vid = pci_read32((uint8_t)bus, dev, func, 0x00);
@@ -94,12 +98,12 @@ uint64_t pci_read_bar(struct pci_addr a, uint8_t bar_index)
     uint8_t offset = (uint8_t)(0x10 + bar_index * 4);
     uint32_t bar_lo = pci_read32(a.bus, a.dev, a.func, offset);
 
-    /* Memory-mapped BAR; check for 64-bit. */
-    if (bar_lo & 1U) return 0; /* I/O bar, not supported here */
+    /// \brief Memory-mapped BAR; check for 64-bit.
+    if (bar_lo & 1U) return 0; ///< \brief I/O bar, not supported here
 
     uint64_t addr = bar_lo & 0xfffffff0U;
     if (((bar_lo >> 1) & 3U) == 2 && bar_index < 5) {
-        /* 64-bit BAR: upper half in next register. */
+        /// \brief 64-bit BAR: upper half in next register.
         uint32_t bar_hi = pci_read32(a.bus, a.dev, a.func, (uint8_t)(offset + 4));
         addr |= (uint64_t)bar_hi << 32;
     }

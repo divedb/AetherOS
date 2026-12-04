@@ -7,7 +7,7 @@
 
 #include "lib/string.h"
 
-/* ---- Color palette ------------------------------------------------------- */
+/// \brief Color palette
 #define COL_TITLE_ACTIVE   0xFF3366CCU
 #define COL_TITLE_INACTIVE 0xFF666688U
 #define COL_TITLE_TEXT     0xFFFFFFFFU
@@ -54,7 +54,14 @@ void win_destroy(window_t *w)
     if (w) w->in_use = false;
 }
 
-/* Client area rect (inside title bar and borders). */
+/// \brief Client area rect (inside title bar and borders).
+///
+/// \param w W.
+/// \param cx Cx.
+/// \param cy Cy.
+/// \param cw Cw.
+/// \param ch Ch.
+/// \return No value.
 static void client_rect(const window_t *w, int *cx, int *cy, int *cw, int *ch)
 {
     *cx = w->x + WIN_BORDER;
@@ -67,10 +74,10 @@ void win_draw(window_t *w)
 {
     if (!w->in_use) return;
 
-    /* Outer border */
+    /// \brief Outer border
     fb_draw_rect(w->x, w->y, w->w, w->h, COL_BORDER_DARK);
 
-    /* Title bar */
+    /// \brief Title bar
     uint32_t tc = w->focused ? w->title_active : w->title_inactive;
     fb_draw_rect(w->x + WIN_BORDER, w->y + WIN_BORDER,
                  w->w - WIN_BORDER * 2, WIN_TITLE_H - WIN_BORDER,
@@ -79,7 +86,7 @@ void win_draw(window_t *w)
                    w->y + WIN_BORDER + (WIN_TITLE_H - WIN_BORDER - FONT_H) / 2,
                    w->title, COL_TITLE_TEXT, tc);
 
-    /* Client area background */
+    /// \brief Client area background
     int cx, cy, cw, ch;
     client_rect(w, &cx, &cy, &cw, &ch);
     fb_draw_rect(cx, cy, cw, ch, w->client_bg);
@@ -91,7 +98,11 @@ void win_draw_all(void)
         if (s_windows[i].in_use) win_draw(&s_windows[i]);
 }
 
-/* Print text into the window's client console area. */
+/// \brief Print text into the window's client console area.
+///
+/// \param w W.
+/// \param s S.
+/// \return No value.
 void win_print(window_t *w, const char *s)
 {
     if (!w || !w->in_use) return;
@@ -103,7 +114,7 @@ void win_print(window_t *w, const char *s)
 
     while (*s) {
         if (*s == '\n') {
-            /* Fill rest of line with bg. */
+            /// \brief Fill rest of line with bg.
             int fill_x = cx + w->cursor_x * FONT_W;
             int fill_w = cw - w->cursor_x * FONT_W;
             if (fill_w > 0)
@@ -117,10 +128,10 @@ void win_print(window_t *w, const char *s)
             w->cursor_x++;
         }
 
-        /* Wrap */
+        /// \brief Wrap
         if (w->cursor_x >= cols) { w->cursor_x = 0; w->cursor_y++; }
 
-        /* Scroll: simple — just reset cursor for now (no scroll buffer). */
+        /// \brief Scroll: simple — just reset cursor for now (no scroll buffer).
         if (w->cursor_y >= rows) {
             w->cursor_y = 0;
             fb_draw_rect(cx, cy, cw, ch, w->bg);

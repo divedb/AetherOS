@@ -15,7 +15,7 @@ struct free_area {
 
 struct zone {
   struct free_area area[PMM_MAX_ORDER + 1U];
-  uint64_t free_pages; /* atomic; buddy plus PCP, excludes live allocations */
+  uint64_t free_pages; ///< \brief atomic; buddy plus PCP, excludes live allocations
   uint64_t pcp_pages;
   uint64_t refills;
   uint64_t drains;
@@ -27,10 +27,9 @@ struct pcp {
   unsigned count;
 };
 
-/* PCP locks may nest buddy_lock; the reverse is forbidden, including drain.
-   All locks are IRQ-safe. There is no sleeping, heap allocation or VMM call
-   on these paths, so VMM -> PMM and ISR reaper callers retain their contract.
- */
+/// \brief PCP locks may nest buddy_lock; the reverse is forbidden, including drain.
+/// All locks are IRQ-safe. There is no sleeping, heap allocation or VMM call
+/// on these paths, so VMM -> PMM and ISR reaper callers retain their contract.
 static spinlock_t buddy_lock = SPINLOCK_INIT;
 static struct zone zones[PMM_ZONE_COUNT];
 static struct pcp pcps[MAX_CPUS][PMM_ZONE_COUNT];
@@ -68,8 +67,12 @@ static void area_remove(struct page *page) {
   page->owner.free.next = page->owner.free.prev = NULL;
 }
 
-/* Called with buddy_lock held (or single-CPU during handoff). Only a free
-   block head can merge; holes, tails, reserved and PCP pages never qualify. */
+/// \brief Called with buddy_lock held (or single-CPU during handoff). Only a free
+/// block head can merge; holes, tails, reserved and PCP pages never qualify.
+///
+/// \param page Page descriptor.
+/// \param order Base-two logarithm of the allocation size in pages.
+/// \return No value.
 static void buddy_return(struct page *page, unsigned order) {
   uint64_t pfn = page_to_pfn(page);
   unsigned zone = page->zone_id;
@@ -129,8 +132,12 @@ static uint64_t own_block(struct page *page, unsigned order) {
   return pfn * OS_PAGE_SIZE;
 }
 
-/* Disable migration before selecting the CPU's cache, including in early
-   boot. pcp_enabled is published only after the BSP maps the LAPIC. */
+/// \brief Disable migration before selecting the CPU's cache, including in early
+/// boot. pcp_enabled is published only after the BSP maps the LAPIC.
+///
+/// \param zone Zone.
+/// \param flags Flags controlling the operation.
+/// \return Result of type struct pcp *.
 static struct pcp *local_pcp_lock(unsigned zone, uint64_t *flags) {
   __asm__ volatile("pushfq; pop %0; cli" : "=r"(*flags)::"memory");
   uint32_t cpu = lapic_id();
@@ -162,7 +169,12 @@ static struct page *pcp_pop(struct pcp *pcp) {
   return page;
 }
 
-/* Caller owns the PCP lock with IRQs disabled. */
+/// \brief Caller owns the PCP lock with IRQs disabled.
+///
+/// \param pcp Pcp.
+/// \param zone Zone.
+/// \param count Number of elements to process.
+/// \return No value.
 static void pcp_drain(struct pcp *pcp, unsigned zone, unsigned count) {
   if (!pcp->count) {
     return;
@@ -219,8 +231,8 @@ void pmm_drain_pcp(void) {
 }
 
 uint64_t pmm_buddy_alloc(unsigned order, unsigned alloc_flags) {
-  /* Retry once after draining remote caches: free order-0 pages must not
-     remain stranded on idle CPUs while a contiguous allocation fails. */
+  /// \brief Retry once after draining remote caches: free order-0 pages must not
+  /// remain stranded on idle CPUs while a contiguous allocation fails.
   for (unsigned attempt = 0; attempt < 2U; ++attempt) {
     if (!(alloc_flags & PMM_DMA32)) {
       uint64_t phys = alloc_from_zone(PMM_ZONE_NORMAL, order);
@@ -255,7 +267,7 @@ void pmm_buddy_put(uint64_t phys, unsigned expected_order) {
   if (!page_note_free(phys)) {
     return;
   }
-  /* The successful 1 -> 0 transition grants exclusive ownership. */
+  /// \brief The successful 1 -> 0 transition grants exclusive ownership.
   for (uint64_t i = 0; i < (1ULL << order); ++i) {
     struct page *p = pfn_to_page(phys / OS_PAGE_SIZE + i);
     __atomic_store_n(&p->usage, PAGE_USAGE_FREE, __ATOMIC_RELAXED);
@@ -320,8 +332,8 @@ void pmm_finish_init(void) {
       ++zones[page->zone_id].free_pages;
     }
   }
-  /* Ascending PFNs make every coalescing partner already initialized.
-     The bootstrap bitmap is never consulted again after this handoff. */
+  /// \brief Ascending PFNs make every coalescing partner already initialized.
+  /// The bootstrap bitmap is never consulted again after this handoff.
   for (uint64_t pfn = 0; pfn < nr_pages; ++pfn) {
     struct page *page = pfn_to_page(pfn);
     if (!page_is_reserved(page) && page_count(page) == 0) {

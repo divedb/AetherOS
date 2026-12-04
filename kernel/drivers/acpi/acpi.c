@@ -7,15 +7,15 @@
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
 
-/* ---- ACPI table structures -------------------------------------------- */
+/// \brief ACPI table structures
 
 struct rsdp {
-	char     signature[8];   /* "RSD PTR " */
+	char     signature[8];   ///< \brief "RSD PTR "
 	uint8_t  checksum;
 	char     oem_id[6];
-	uint8_t  revision;       /* 0 = ACPI 1.0, 2 = ACPI 2.0+ */
+	uint8_t  revision;       ///< \brief 0 = ACPI 1.0, 2 = ACPI 2.0+
 	uint32_t rsdt_address;
-	/* ACPI 2.0+ fields */
+	/// \brief ACPI 2.0+ fields
 	uint32_t length;
 	uint64_t xsdt_address;
 	uint8_t  extended_checksum;
@@ -36,38 +36,38 @@ struct sdt_header {
 
 struct xsdt {
 	struct sdt_header header;
-	/* Followed by (length - sizeof(header)) / 8 uint64_t physical addresses. */
+	/// \brief Followed by (length - sizeof(header)) / 8 uint64_t physical addresses.
 } __attribute__((packed));
 
 struct madt {
 	struct sdt_header header;
 	uint32_t local_apic_address;
 	uint32_t flags;
-	/* Followed by variable-length interrupt controller structures. */
+	/// \brief Followed by variable-length interrupt controller structures.
 } __attribute__((packed));
 
-/* Fixed ACPI Description Table (FACP) — key fields only. */
+/// \brief Fixed ACPI Description Table (FACP) — key fields only.
 struct fadt {
-	struct sdt_header header;   /* 0 — 36 bytes */
-	uint32_t firmware_ctrl;     /* 36 */
-	uint32_t dsdt;              /* 40 — 32-bit physical address of DSDT */
-	uint8_t  pad1[20];          /* 44 — skip to pm1a_cnt_blk */
-	uint32_t pm1a_cnt_blk;      /* 64 — I/O port for PM1a control (16-bit wide) */
-	uint32_t pm1b_cnt_blk;      /* 68 — I/O port for PM1b control, 0 if absent */
-	uint8_t  pad2[44];          /* 72 — skip to reset_reg at 116 */
-	/* ACPI 2.0+ reset register (Generic Address Structure = 12 bytes): */
-	uint8_t  reset_reg_space;   /* 116 — 0=memory, 1=I/O */
-	uint8_t  reset_reg_bw;      /* 117 */
-	uint8_t  reset_reg_bo;      /* 118 */
-	uint8_t  reset_reg_acc;     /* 119 */
-	uint64_t reset_reg_addr;    /* 120 */
-	uint8_t  reset_value;       /* 128 */
+	struct sdt_header header;   ///< \brief 0 — 36 bytes
+	uint32_t firmware_ctrl;     ///< \brief 36
+	uint32_t dsdt;              ///< \brief 40 — 32-bit physical address of DSDT
+	uint8_t  pad1[20];          ///< \brief 44 — skip to pm1a_cnt_blk
+	uint32_t pm1a_cnt_blk;      ///< \brief 64 — I/O port for PM1a control (16-bit wide)
+	uint32_t pm1b_cnt_blk;      ///< \brief 68 — I/O port for PM1b control, 0 if absent
+	uint8_t  pad2[44];          ///< \brief 72 — skip to reset_reg at 116
+	/// \brief ACPI 2.0+ reset register (Generic Address Structure = 12 bytes):
+	uint8_t  reset_reg_space;   ///< \brief 116 — 0=memory, 1=I/O
+	uint8_t  reset_reg_bw;      ///< \brief 117
+	uint8_t  reset_reg_bo;      ///< \brief 118
+	uint8_t  reset_reg_acc;     ///< \brief 119
+	uint64_t reset_reg_addr;    ///< \brief 120
+	uint8_t  reset_value;       ///< \brief 128
 } __attribute__((packed));
 
-/* MADT interrupt controller structure types. */
+/// \brief MADT interrupt controller structure types.
 #define MADT_TYPE_LOCAL_APIC  0
 #define MADT_TYPE_IOAPIC      1
-#define MADT_TYPE_ISO         2   /* interrupt source override */
+#define MADT_TYPE_ISO         2   ///< \brief interrupt source override
 
 struct madt_record_header {
 	uint8_t type;
@@ -86,22 +86,25 @@ struct madt_local_apic {
 	struct madt_record_header header;
 	uint8_t  acpi_processor_id;
 	uint8_t  apic_id;
-	uint32_t flags;   /* bit 0: enabled, bit 1: online capable */
+	uint32_t flags;   ///< \brief bit 0: enabled, bit 1: online capable
 } __attribute__((packed));
 
-/* ---- Module state ----------------------------------------------------- */
+/// \brief Module state
 
 static uint64_t dm_base;
 static struct acpi_madt_info madt_info;
 static bool madt_valid;
 
-/* FADT-derived state for poweroff / reboot */
-static uint16_t s_pm1a_cnt;    /* I/O port; 0 = not found */
-static uint16_t s_pm1b_cnt;    /* I/O port; 0 = absent */
-static uint8_t  s_slp_typ_s5 = 5u; /* default covers QEMU; updated by DSDT scan */
+/// \brief FADT-derived state for poweroff / reboot
+static uint16_t s_pm1a_cnt;    ///< \brief I/O port; 0 = not found
+static uint16_t s_pm1b_cnt;    ///< \brief I/O port; 0 = absent
+static uint8_t  s_slp_typ_s5 = 5u; ///< \brief default covers QEMU; updated by DSDT scan
 static bool     s_fadt_valid;
 
-/* ---- Helpers ---------------------------------------------------------- */
+/// \brief Helpers
+///
+/// \param addr Address to check or access.
+/// \return Result of type void *.
 
 static void *phys(uint64_t addr)
 {
@@ -185,10 +188,10 @@ static void parse_fadt(const struct fadt *f)
 	s_pm1a_cnt = (uint16_t)(f->pm1a_cnt_blk & 0xffffu);
 	s_pm1b_cnt = (uint16_t)(f->pm1b_cnt_blk & 0xffffu);
 
-	/* Best-effort _S5_ scan in the DSDT to find SLP_TYP for S5 sleep.
-	   AML: NameOp "_S5_" PackageOp PkgLength NumElems BytePrefix SLP_TYP ...
-	   We look for the "_S5_" bytes then find the first 0x0A (BytePrefix) within
-	   14 bytes and take the following byte as SLP_TYP_S5. */
+	/// \brief Best-effort _S5_ scan in the DSDT to find SLP_TYP for S5 sleep.
+	/// AML: NameOp "_S5_" PackageOp PkgLength NumElems BytePrefix SLP_TYP ...
+	/// We look for the "_S5_" bytes then find the first 0x0A (BytePrefix) within
+	/// 14 bytes and take the following byte as SLP_TYP_S5.
 	if (f->dsdt != 0) {
 		const struct sdt_header *dsdt =
 			(const struct sdt_header *)phys((uint64_t)f->dsdt);
@@ -263,7 +266,11 @@ static void parse_rsdt(const struct sdt_header *r)
 	scan_sdt_entries(r + 1, count, 4U);
 }
 
-/* ---- Public API ------------------------------------------------------- */
+/// \brief Public API
+///
+/// \param rsdp_phys Rsdp phys.
+/// \param direct_map_base Direct map base.
+/// \return No value.
 
 void acpi_init(uint64_t rsdp_phys, uint64_t direct_map_base)
 {
@@ -330,6 +337,6 @@ void acpi_poweroff(void)
 
 void acpi_reboot(void)
 {
-	outb(0xCF9u, 0x06u);   /* PCI hard reset */
+	outb(0xCF9u, 0x06u);   ///< \brief PCI hard reset
 	for (;;) __asm__ volatile("hlt");
 }

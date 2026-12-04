@@ -10,23 +10,23 @@
 #include "os/bootinfo.h"
 #include "core/spinlock.h"
 
-/* IRQ-safe: kfree() is reached from the timer ISR's deferred reaper, so a
-   thread preempted mid-allocation must not deadlock the ISR on the same CPU. */
+/// \brief IRQ-safe: kfree() is reached from the timer ISR's deferred reaper, so a
+/// thread preempted mid-allocation must not deadlock the ISR on the same CPU.
 static spinlock_t heap_lock = SPINLOCK_INIT;
 
-/* First virtual page of the kernel heap — well above the 64 GiB direct map. */
+/// \brief First virtual page of the kernel heap — well above the 64 GiB direct map.
 #define HEAP_VIRT_BASE 0xffff900000000000ULL
 #define HEAP_MAGIC     0xc0de4ea1UL
 #define BLOCK_FREE     0U
 #define BLOCK_USED     1U
-/* Minimum leftover size to justify splitting a free block. */
+/// \brief Minimum leftover size to justify splitting a free block.
 #define MIN_SPLIT      (sizeof(struct block) + 16U)
 
 struct block {
 	uint32_t magic;
 	uint32_t flags;
-	uint64_t size;         /* total block size including this header */
-	struct block *prev;    /* previous block in address order */
+	uint64_t size;         ///< \brief total block size including this header
+	struct block *prev;    ///< \brief previous block in address order
 	struct block *next_free;
 	struct block *prev_free;
 };
@@ -59,7 +59,10 @@ static void free_list_remove(struct block *b)
 	b->prev_free = NULL;
 }
 
-/* Returns the next block in address order, or NULL if b is the last. */
+/// \brief Returns the next block in address order, or NULL if b is the last.
+///
+/// \param b B.
+/// \return the next block in address order, or NULL if b is the last.
 static struct block *block_next_mem(struct block *b)
 {
 	struct block *n = (struct block *)((char *)b + b->size);
@@ -84,7 +87,7 @@ static bool expand(void)
 	heap_end += OS_PAGE_SIZE;
 
 	if (heap_last && heap_last->flags == BLOCK_FREE) {
-		/* Coalesce: extend the trailing free block into the new page. */
+		/// \brief Coalesce: extend the trailing free block into the new page.
 		free_list_remove(heap_last);
 		heap_last->size += OS_PAGE_SIZE;
 		free_list_add(heap_last);
@@ -116,18 +119,21 @@ void heap_init(void)
 	serial_write("\n");
 }
 
-/* Core allocator; caller must hold heap_lock. */
+/// \brief Core allocator; caller must hold heap_lock.
+///
+/// \param size Size in bytes.
+/// \return Result of type void *.
 static void *kmalloc_locked(uint64_t size)
 {
-	/* Reject sizes so large that rounding up or adding the block header would
-	   overflow uint64 and wrap to a tiny allocation. */
+	/// \brief Reject sizes so large that rounding up or adding the block header would
+	/// overflow uint64 and wrap to a tiny allocation.
 	if (size > UINT64_MAX - sizeof(struct block) - 16U) {
 		return NULL;
 	}
-	size = (size + 15U) & ~15ULL;  /* 16-byte alignment */
+	size = (size + 15U) & ~15ULL;  ///< \brief 16-byte alignment
 	uint64_t total = size + sizeof(struct block);
 
-	/* First fit. */
+	/// \brief First fit.
 	struct block *b = free_list;
 	while (b && b->size < total) {
 		b = b->next_free;
@@ -187,7 +193,10 @@ void *kmalloc(uint64_t size)
 	return p;
 }
 
-/* Core free; caller must hold heap_lock. */
+/// \brief Core free; caller must hold heap_lock.
+///
+/// \param ptr Ptr.
+/// \return No value.
 static void kfree_locked(void *ptr)
 {
 	struct block *b = (struct block *)((char *)ptr - sizeof(struct block));
@@ -196,7 +205,7 @@ static void kfree_locked(void *ptr)
 	}
 	b->flags = BLOCK_FREE;
 
-	/* Coalesce with next block if free. */
+	/// \brief Coalesce with next block if free.
 	struct block *n = block_next_mem(b);
 	if (n && n->magic == HEAP_MAGIC && n->flags == BLOCK_FREE) {
 		free_list_remove(n);
@@ -210,7 +219,7 @@ static void kfree_locked(void *ptr)
 		}
 	}
 
-	/* Coalesce with previous block if free. */
+	/// \brief Coalesce with previous block if free.
 	struct block *p = b->prev;
 	if (p && p->magic == HEAP_MAGIC && p->flags == BLOCK_FREE) {
 		free_list_remove(p);

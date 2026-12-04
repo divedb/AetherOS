@@ -4,21 +4,37 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Find the AHCI controller via PCI and initialise it.
-   Returns true if at least one disk was found. */
+/// \brief Find the AHCI controller via PCI and initialise it.
+/// Returns true if at least one disk was found.
+///
+/// \return true if at least one disk was found.
 bool ahci_init(void);
 
-/* Read `count` 512-byte sectors from `port` starting at `lba` into `buf`.
-   `buf` must be physically contiguous (one PMM page, max 4 KiB = 8 sectors).
-   Returns true on success. */
+/// \brief Read `count` 512-byte sectors from `port` starting at `lba` into `buf`.
+/// `buf` must be physically contiguous (one PMM page, max 4 KiB = 8 sectors).
+/// Returns true on success.
+///
+/// \param port Port number.
+/// \param lba Starting logical block address.
+/// \param count Number of elements to process.
+/// \param buf Data buffer.
+/// \return true on success.
 bool ahci_read_sectors(uint8_t port, uint64_t lba, uint16_t count, void *buf);
 
-/* Write `count` 512-byte sectors to `port` starting at `lba` from `buf`.
-   `buf` must be physically contiguous (one PMM page, max 4 KiB = 8 sectors).
-   Returns true on success. */
+/// \brief Write `count` 512-byte sectors to `port` starting at `lba` from `buf`.
+/// `buf` must be physically contiguous (one PMM page, max 4 KiB = 8 sectors).
+/// Returns true on success.
+///
+/// \param port Port number.
+/// \param lba Starting logical block address.
+/// \param count Number of elements to process.
+/// \param buf Data buffer.
+/// \return true on success.
 bool ahci_write_sectors(uint8_t port, uint64_t lba, uint16_t count, const void *buf);
 
-/* Return the port index of the first present disk, or -1 if none. */
+/// \brief Return the port index of the first present disk, or -1 if none.
+///
+/// \return the port index of the first present disk, or -1 if none.
 int ahci_first_disk(void);
 
 #endif

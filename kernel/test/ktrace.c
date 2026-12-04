@@ -46,7 +46,7 @@ void ktrace(enum ktrace_ev ev, uint32_t a, uint32_t b)
     r->ev  = (uint32_t)ev;
     r->a   = a;
     r->b   = b;
-    /* seq last: a record is only readable once its seq matches its slot. */
+    /// \brief seq last: a record is only readable once its seq matches its slot.
     __atomic_store_n(&r->seq, slot, __ATOMIC_RELEASE);
 }
 

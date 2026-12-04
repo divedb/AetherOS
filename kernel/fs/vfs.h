@@ -392,7 +392,7 @@ struct vfs_file {
     int ref;                     ///< Reference count (spinlock-guarded).
 };
 
-/* ---- mount / init --------------------------------------------------------- */
+/// \brief mount / init
 
 /// \brief Scan block devices (USB, AHCI, NVMe) and mount the root filesystem.
 ///
@@ -407,7 +407,7 @@ bool vfs_init(void);
 ///         (which every permission check treats as unrestricted).
 const cred_t *vfs_cred_current(void);
 
-/* ---- nodes ---------------------------------------------------------------- */
+/// \brief nodes
 
 /// \brief Acquire an additional reference to a node.
 /// \param n  the node to pin; NULL is tolerated.
@@ -448,7 +448,7 @@ void vfs_node_forget(vfs_sb_t *sb, uint32_t ino);
 /// \param type  driver description; must have static storage duration.
 void vfs_register_fs(vfs_fs_type_t *type);
 
-/* ---- open file descriptions ------------------------------------------------ */
+/// \brief open file descriptions
 
 /// \brief Resolve `path` and open it per `flags`.
 ///
@@ -522,11 +522,11 @@ int vfs_file_stat(vfs_file_t *f, vfs_stat_t *out);
 /// \return 0 on success, -VFS_EBADF for a stream description.
 int vfs_file_chmod(vfs_file_t *f, uint16_t mode);
 
-/* ---- path operations (explicit credentials) ---------------------------------
- * Every operation resolves the path once, checking search permission on each
- * directory component; mutators additionally require write+search on the
- * containing directory (this is the check that stops an unprivileged user
- * from unlinking /etc/passwd and recreating it). */
+/// \brief path operations (explicit credentials)
+/// Every operation resolves the path once, checking search permission on each
+/// directory component; mutators additionally require write+search on the
+/// containing directory (this is the check that stops an unprivileged user
+/// from unlinking /etc/passwd and recreating it).
 
 /// \brief Look up a path and return its node.
 /// \param path  absolute or cwd-relative path.

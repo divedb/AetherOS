@@ -18,8 +18,8 @@
 #include "core/spinlock.h"
 #include "test/ktrace.h"
 
-/* Each worker owns a reference supplied before publication to the scheduler.
-   Temporary gets/puts contend on one descriptor while that owner stays live. */
+/// \brief Each worker owns a reference supplied before publication to the scheduler.
+/// Temporary gets/puts contend on one descriptor while that owner stays live.
 static uint32_t page_refs_done;
 static uint32_t page_alloc_bad;
 
@@ -46,7 +46,7 @@ static void page_refs_worker(void *arg)
 			if (data[0] != magic || data[last] != ~magic) {
 				__atomic_fetch_add(&page_alloc_bad, 1U, __ATOMIC_RELAXED);
 			}
-			/* A yield may move us to another CPU: free into that CPU's PCP. */
+			/// \brief A yield may move us to another CPU: free into that CPU's PCP.
 			pmm_free_contig(phys, order);
 		}
 		put_page(page);
@@ -55,12 +55,12 @@ static void page_refs_worker(void *arg)
 	__atomic_fetch_add(&page_refs_done, 1U, __ATOMIC_RELEASE);
 }
 
-/* ---- Basic thread completion test ------------------------------------- */
+/// \brief Basic thread completion test
 
-/* Every wait in this suite is bounded on the wall clock.  They used to be bare
-   `while (cond) yield;` spins, so a condition that never came true hung the boot
-   forever and CI reported only a 60-second timeout with no clue which of a dozen
-   waits was stuck.  Bounded, the same hiccup fails a named assertion instead. */
+/// \brief Every wait in this suite is bounded on the wall clock.  They used to be bare
+/// `while (cond) yield;` spins, so a condition that never came true hung the boot
+/// forever and CI reported only a 60-second timeout with no clue which of a dozen
+/// waits was stuck.  Bounded, the same hiccup fails a named assertion instead.
 #define KTEST_WAIT_MS(cond, ms) do {                                           \
 	uint64_t _dl = apic_now_tsc() + apic_tsc_per_ms() * (uint64_t)(ms);    \
 	while (!(cond) && apic_now_tsc() < _dl) {                              \
@@ -68,7 +68,7 @@ static void page_refs_worker(void *arg)
 	}                                                                      \
 } while (0)
 
-#define KTEST_WAIT_WW 5000U   /* generous: these tests need milliseconds */
+#define KTEST_WAIT_WW 5000U   ///< \brief generous: these tests need milliseconds
 
 #define NUM_THREADS 4
 
@@ -81,17 +81,17 @@ static void counter_thread(void *arg)
 	thread_exit();
 }
 
-/* ---- Mutex-protected shared counter test ------------------------------ */
+/// \brief Mutex-protected shared counter test
 
 static volatile uint32_t mutex_counter;
 static mutex_t test_mutex = MUTEX_INIT;
-/* Per-thread progress and an overlap counter.  Kept deliberately: this suite has
-   a known intermittent failure (mutex_counter == 20U, roughly 1 boot in 15-20)
-   and these are what distinguish "a worker got stuck" from "the mutex stopped
-   excluding".  See the follow-up section of docs/audit-2026-08-14.md. */
+/// \brief Per-thread progress and an overlap counter.  Kept deliberately: this suite has
+/// a known intermittent failure (mutex_counter == 20U, roughly 1 boot in 15-20)
+/// and these are what distinguish "a worker got stuck" from "the mutex stopped
+/// excluding".  See the follow-up section of docs/audit-2026-08-14.md.
 static volatile uint32_t mutex_iters[2];
-static volatile uint32_t mutex_inside;      /* threads inside the critical section */
-static volatile uint32_t mutex_overlap;     /* times that count exceeded 1 */
+static volatile uint32_t mutex_inside;      ///< \brief threads inside the critical section
+static volatile uint32_t mutex_overlap;     ///< \brief times that count exceeded 1
 static struct thread *mutex_thr[2];
 
 static void mutex_thread(void *arg)
@@ -99,13 +99,13 @@ static void mutex_thread(void *arg)
 	uint32_t idx = (uint32_t)(uintptr_t)arg;
 	for (uint32_t i = 0; i < 10U; ++i) {
 		mutex_lock(&test_mutex);
-		/* Catch two threads inside at once, which is the only way an increment
-		   can be lost given the read/yield/write below. */
+		/// \brief Catch two threads inside at once, which is the only way an increment
+		/// can be lost given the read/yield/write below.
 		if (__atomic_add_fetch(&mutex_inside, 1U, __ATOMIC_SEQ_CST) > 1U) {
 			__atomic_add_fetch(&mutex_overlap, 1U, __ATOMIC_SEQ_CST);
 		}
 		uint32_t v = mutex_counter;
-		thread_yield();   /* force interleaving */
+		thread_yield();   ///< \brief force interleaving
 		mutex_counter = v + 1U;
 		__atomic_sub_fetch(&mutex_inside, 1U, __ATOMIC_SEQ_CST);
 		mutex_unlock(&test_mutex);
@@ -114,7 +114,7 @@ static void mutex_thread(void *arg)
 	thread_exit();
 }
 
-/* ---- Yield test: threads should interleave ---------------------------- */
+/// \brief Yield test: threads should interleave
 
 static volatile uint32_t yield_counter;
 
@@ -128,7 +128,7 @@ static void yield_thread(void *arg)
 	thread_exit();
 }
 
-/* ---- Heap concurrency stress (Phase 2 IRQ-safe heap lock) -------------- */
+/// \brief Heap concurrency stress (Phase 2 IRQ-safe heap lock)
 
 #define HEAP_STRESS_THREADS 4
 #define HEAP_STRESS_ITERS   200
@@ -145,7 +145,7 @@ static void heap_stress_thread(void *arg)
 		if (!a || !b) {
 			__sync_add_and_fetch(&heap_stress_bad, 1U);
 		} else {
-			a[0] = 0xAA; a[63] = 0x55;   /* touch to catch overlap */
+			a[0] = 0xAA; a[63] = 0x55;   ///< \brief touch to catch overlap
 		}
 		kfree(a);
 		kfree(b);
@@ -155,26 +155,25 @@ static void heap_stress_thread(void *arg)
 	thread_exit();
 }
 
-/* ---- Killing a sleeping thread must be final --------------------------- */
+/// \brief Killing a sleeping thread must be final
 
-/* The victim parks on a 40 ms sleep forever, counting the cycles it completes.
-   A 40 ms park is deliberate: a corpse left on the sleep list by a broken
-   unlink, or a corpse the sleeper loop requeues despite THREAD_DEAD (the bug
-   this section was written for — expiry used to set THREAD_READY
-   unconditionally), gets a visit from the expiry loop well inside the test's
-   200 ms window, and a corpse that runs at all moves the counter.
-
-   The old shape — one 40 ms sleep followed by the forbidden code — raced
-   itself: the counter started when the victim set a flag, and the test had to
-   observe the flag, yield, and reach sched_kill within 40 ms of guest time.
-   On a 2-CPU TCG boot that is not guaranteed — one USB leg in ~50 booted
-   exactly once with the test thread stalled past the deadline, the victim
-   woke legitimately, ran the "unreachable" code, and the kill landed on an
-   already-dead thread.  Delaying the kill by 100 ms reproduced it on every
-   boot, so the failure was the test's window, not a scheduler resurrection.
-   A cycling victim has no window: the kill lands wherever it lands — parked,
-   mid-cycle, or about to park — and only resurrection can move the counter
-   afterwards. */
+/// \brief The victim parks on a 40 ms sleep forever, counting the cycles it completes.
+/// A 40 ms park is deliberate: a corpse left on the sleep list by a broken
+/// unlink, or a corpse the sleeper loop requeues despite THREAD_DEAD (the bug
+/// this section was written for — expiry used to set THREAD_READY
+/// unconditionally), gets a visit from the expiry loop well inside the test's
+/// 200 ms window, and a corpse that runs at all moves the counter.
+/// The old shape — one 40 ms sleep followed by the forbidden code — raced
+/// itself: the counter started when the victim set a flag, and the test had to
+/// observe the flag, yield, and reach sched_kill within 40 ms of guest time.
+/// On a 2-CPU TCG boot that is not guaranteed — one USB leg in ~50 booted
+/// exactly once with the test thread stalled past the deadline, the victim
+/// woke legitimately, ran the "unreachable" code, and the kill landed on an
+/// already-dead thread.  Delaying the kill by 100 ms reproduced it on every
+/// boot, so the failure was the test's window, not a scheduler resurrection.
+/// A cycling victim has no window: the kill lands wherever it lands — parked,
+/// mid-cycle, or about to park — and only resurrection can move the counter
+/// afterwards.
 static volatile uint32_t sleeper_cycles;
 
 static void sleeper_victim(void *arg)
@@ -186,7 +185,7 @@ static void sleeper_victim(void *arg)
 	}
 }
 
-/* ---- A kill must not strand a held lock -------------------------------- */
+/// \brief A kill must not strand a held lock
 
 static volatile uint32_t defer_ready;
 static volatile uint32_t defer_release;
@@ -206,9 +205,9 @@ static void defer_victim(void *arg)
 	thread_exit();
 }
 
-/* ---- Test runner ------------------------------------------------------- */
+/// \brief Test runner
 
-/* ---- Threads must actually run on more than one CPU ----------------------- */
+/// \brief Threads must actually run on more than one CPU
 
 #define SMP_PROBE_THREADS 4
 #define SMP_PROBE_ITERS   64
@@ -221,11 +220,11 @@ static volatile uint32_t s_smp_finished;
 static void smp_probe_thread(void *arg)
 {
 	(void)arg;
-	/* Run long enough to be preempted and possibly migrate, recording every CPU
-	   this thread is observed on.  Stop as soon as a second CPU has been seen by
-	   anyone: the whole point is proving work reaches more than one core, and
-	   the USB boot path is slow enough that spinning past that wastes most of
-	   the smoke test's time budget. */
+	/// \brief Run long enough to be preempted and possibly migrate, recording every CPU
+	/// this thread is observed on.  Stop as soon as a second CPU has been seen by
+	/// anyone: the whole point is proving work reaches more than one core, and
+	/// the USB boot path is slow enough that spinning past that wastes most of
+	/// the smoke test's time budget.
 	for (int i = 0; i < SMP_PROBE_ITERS; ++i) {
 		uint32_t id = lapic_id();
 		if (id < MAX_CPUS && s_smp_seen[id] == 0U) {
@@ -240,15 +239,20 @@ static void smp_probe_thread(void *arg)
 	__atomic_fetch_add(&s_smp_finished, 1U, __ATOMIC_SEQ_CST);
 }
 
-/* Every AP used to arm its timer with a period read from its own (zeroed)
-   LAPIC register, which disabled the timer outright, so no AP ever ran a
-   thread and the second core was decorative.  Assert that work really does
-   land on more than one CPU when more than one is online. */
+/// \brief Every AP used to arm its timer with a period read from its own (zeroed)
+/// LAPIC register, which disabled the timer outright, so no AP ever ran a
+/// thread and the second core was decorative.  Assert that work really does
+/// land on more than one CPU when more than one is online.
+///
+/// \return No value.
 static void test_smp_threads_run_on_all_cpus(void)
 {
 	uint32_t cpus = smp_cpus_online();
 
-	/* Preemption (and therefore any migration to an AP) needs interrupts. */
+	/// \brief Preemption (and therefore any migration to an AP) needs interrupts.
+	///
+	/// \param memory Memory region to operate on.
+	/// \return Result of type __asm__.
 	__asm__ volatile("sti" ::: "memory");
 
 	for (uint32_t i = 0; i < MAX_CPUS; ++i) {
@@ -261,10 +265,10 @@ static void test_smp_threads_run_on_all_cpus(void)
 		KTEST_ASSERT(thread_create(smp_probe_thread, NULL) != NULL);
 	}
 
-	/* Wall-clock bound, not a yield count: with more than one CPU actually
-	   running threads, this thread can burn any fixed number of yields against
-	   itself while the probes make progress elsewhere, so a count says nothing
-	   about how much work has happened. */
+	/// \brief Wall-clock bound, not a yield count: with more than one CPU actually
+	/// running threads, this thread can burn any fixed number of yields against
+	/// itself while the probes make progress elsewhere, so a count says nothing
+	/// about how much work has happened.
 	uint64_t deadline = apic_now_tsc() + apic_tsc_per_ms() * SMP_PROBE_TIMEOUT_MS;
 	while (__atomic_load_n(&s_smp_finished, __ATOMIC_SEQ_CST) < SMP_PROBE_THREADS
 	       && apic_now_tsc() < deadline) {
@@ -286,12 +290,12 @@ static void test_smp_threads_run_on_all_cpus(void)
 	serial_write_dec(cpus);
 	serial_write(" cpus\n");
 
-	/* With a single CPU online, one is the correct answer. */
+	/// \brief With a single CPU online, one is the correct answer.
 	if (cpus > 1U && distinct <= 1U) {
-		/* Diagnose which CPUs the scheduler was actually serving during
-		   the probe window: the ktrace tail's cpu fields answer whether
-		   the AP ever entered schedule() at all, and the per-CPU quiet
-		   time says whether its timer is even firing. */
+		/// \brief Diagnose which CPUs the scheduler was actually serving during
+		/// the probe window: the ktrace tail's cpu fields answer whether
+		/// the AP ever entered schedule() at all, and the per-CPU quiet
+		/// time says whether its timer is even firing.
 		sched_report_timer_state();
 		ktrace_dump_tail(96);
 	}
@@ -307,27 +311,30 @@ static void test_smp_threads_run_on_all_cpus(void)
 void test_sched_run(void)
 {
 	ktest_suite("sched");
-	/* Scheduler-event tracing only for this suite's window: the events flood
-	   the ring in microseconds, and their failure dump (smp distribution)
-	   needs them.  The low-volume mutex/lifecycle events run always. */
+	/// \brief Scheduler-event tracing only for this suite's window: the events flood
+	/// the ring in microseconds, and their failure dump (smp distribution)
+	/// needs them.  The low-volume mutex/lifecycle events run always.
 	ktrace_set_sched(1);
 
-	/* --- Thread completion --- */
+	/// \brief Thread completion
 	completion_count = 0;
 	for (uint32_t i = 0; i < NUM_THREADS; ++i) {
 		thread_create(counter_thread, NULL);
 	}
 
-	/* Enable interrupts so the APIC timer can drive scheduling. */
+	/// \brief Enable interrupts so the APIC timer can drive scheduling.
+	///
+	/// \param memory Memory region to operate on.
+	/// \return Result of type __asm__.
 	__asm__ volatile("sti" ::: "memory");
 
-	/* Wait until all threads have exited. */
+	/// \brief Wait until all threads have exited.
 	KTEST_WAIT_MS(completion_count >= NUM_THREADS, KTEST_WAIT_WW);
 
 	__asm__ volatile("cli" ::: "memory");
 	KTEST_ASSERT(completion_count == NUM_THREADS);
 
-	/* --- Mutex-protected counter --- */
+	/// \brief Mutex-protected counter
 	mutex_counter = 0;
 	mutex_iters[0] = mutex_iters[1] = 0;
 	mutex_inside = 0;
@@ -337,11 +344,11 @@ void test_sched_run(void)
 	mutex_thr[0] = thread_create(mutex_thread, (void *)(uintptr_t)0U);
 	mutex_thr[1] = thread_create(mutex_thread, (void *)(uintptr_t)1U);
 
-	/* Yield this thread so the mutex threads can run. */
+	/// \brief Yield this thread so the mutex threads can run.
 	KTEST_WAIT_MS(mutex_counter >= 20U, KTEST_WAIT_WW);
 	__asm__ volatile("cli" ::: "memory");
-	/* Report what the participants were doing, so the known intermittent
-	   failure arrives with evidence rather than just a count. */
+	/// \brief Report what the participants were doing, so the known intermittent
+	/// failure arrives with evidence rather than just a count.
 	if (mutex_counter != 20U) {
 		serial_write("ktest: mutex counter="); serial_write_dec(mutex_counter);
 		serial_write(" iters=");  serial_write_dec(mutex_iters[0]);
@@ -371,13 +378,13 @@ void test_sched_run(void)
 		}
 		if (nw == 0) serial_write("(none)");
 		serial_write("\n");
-		/* The audit's prescribed next step: what the scheduler and mutex
-		   actually did, not a post-mortem sample. */
+		/// \brief The audit's prescribed next step: what the scheduler and mutex
+		/// actually did, not a post-mortem sample.
 		ktrace_dump_tail(96);
 	}
 	KTEST_ASSERT(mutex_counter == 20U);
 
-	/* --- Yield interleaving --- */
+	/// \brief Yield interleaving
 	yield_counter = 0;
 
 	__asm__ volatile("sti" ::: "memory");
@@ -388,11 +395,11 @@ void test_sched_run(void)
 	__asm__ volatile("cli" ::: "memory");
 	KTEST_ASSERT(yield_counter == 10U);
 
-	/* --- Heap concurrency stress ---
-	   Several threads hammer kmalloc/kfree while the timer ISR's deferred
-	   reaper also calls kfree. If the heap lock weren't IRQ-safe, a thread
-	   preempted mid-allocation would deadlock the ISR on the same CPU and
-	   this loop would hang (smoke test timeout). */
+	/// \brief Heap concurrency stress
+	/// Several threads hammer kmalloc/kfree while the timer ISR's deferred
+	/// reaper also calls kfree. If the heap lock weren't IRQ-safe, a thread
+	/// preempted mid-allocation would deadlock the ISR on the same CPU and
+	/// this loop would hang (smoke test timeout).
 	heap_stress_done = 0;
 	heap_stress_bad  = 0;
 
@@ -408,37 +415,40 @@ void test_sched_run(void)
 	KTEST_ASSERT(heap_stress_done == HEAP_STRESS_THREADS);
 	KTEST_ASSERT(heap_stress_bad == 0U);
 
-	/* --- THREAD_DEAD is terminal, even for a sleeper --- */
+	/// \brief THREAD_DEAD is terminal, even for a sleeper
 	sleeper_cycles = 0;
 
 	__asm__ volatile("sti" ::: "memory");
 	struct thread *victim = thread_create(sleeper_victim, NULL);
 	KTEST_ASSERT(victim != NULL);
-	/* One completed park-and-wake cycle proves the victim really sleeps. */
+	/// \brief One completed park-and-wake cycle proves the victim really sleeps.
 	KTEST_WAIT_MS(sleeper_cycles >= 1U, KTEST_WAIT_WW);
-	/* Let it settle back onto the sleep list, so the kill usually exercises
-	   the sleeper-unlink path rather than the kill-while-running one. */
+	/// \brief Let it settle back onto the sleep list, so the kill usually exercises
+	/// the sleeper-unlink path rather than the kill-while-running one.
 	for (uint32_t i = 0; i < 8U; ++i) {
 		thread_yield();
 	}
 	KTEST_ASSERT(sched_kill(victim) == true);
-	/* Sleep well past one whole cycle: a corpse resurrected by any path —
-	   expiry requeueing it, a sleep overwriting THREAD_DEAD, a kill that does
-	   nothing — keeps cycling every 40 ms. */
+	/// \brief Sleep well past one whole cycle: a corpse resurrected by any path —
+	/// expiry requeueing it, a sleep overwriting THREAD_DEAD, a kill that does
+	/// nothing — keeps cycling every 40 ms.
 	uint32_t snap = sleeper_cycles;
 	sched_sleep_ms(200);
 	__asm__ volatile("cli" ::: "memory");
-	/* The victim runs on the other CPU, so the kill can land mid-cycle: it
-	   then finishes the cycle it is in — at most +1 — before its next
-	   sched_sleep_ms refuses a dead thread and it never runs again.  A real
-	   resurrection manages ~5 cycles in this window; 1 is the price of
-	   shooting a running thread, 0 is the parked case. */
+	/// \brief The victim runs on the other CPU, so the kill can land mid-cycle: it
+	/// then finishes the cycle it is in — at most +1 — before its next
+	/// sched_sleep_ms refuses a dead thread and it never runs again.  A real
+	/// resurrection manages ~5 cycles in this window; 1 is the price of
+	/// shooting a running thread, 0 is the parked case.
 KTEST_ASSERT(sleeper_cycles - snap <= 1U);
-	/* --- A voluntary yield is not a timer interrupt ---
-	   Both used to arrive on vector 0x20, so g_ticks counted yields as ticks (and
-	   every yield sent the LAPIC an end-of-interrupt for something it had never
-	   delivered).  Yields now come in on their own vector: a few thousand of them
-	   must barely move the tick count, where before each one added exactly 1. */
+	/// \brief A voluntary yield is not a timer interrupt
+	/// Both used to arrive on vector 0x20, so g_ticks counted yields as ticks (and
+	/// every yield sent the LAPIC an end-of-interrupt for something it had never
+	/// delivered).  Yields now come in on their own vector: a few thousand of them
+	/// must barely move the tick count, where before each one added exactly 1.
+	///
+	/// \param memory Memory region to operate on.
+	/// \return Result of type __asm__.
 	__asm__ volatile("sti" ::: "memory");
 	uint64_t ticks_before = sched_ticks();
 	for (uint32_t i = 0; i < 2000U; ++i) {
@@ -446,16 +456,16 @@ KTEST_ASSERT(sleeper_cycles - snap <= 1U);
 	}
 	uint64_t ticks_delta = sched_ticks() - ticks_before;
 	__asm__ volatile("cli" ::: "memory");
-	/* Real interrupts in that window are on the order of tens per CPU at ~1 kHz;
-	   the bound is loose, but it fails hard (delta >= 2000) if yields are counted. */
+	/// \brief Real interrupts in that window are on the order of tens per CPU at ~1 kHz;
+	/// the bound is loose, but it fails hard (delta >= 2000) if yields are counted.
 KTEST_ASSERT(ticks_delta < 500U);
-	/* --- The NMI watchdog probe lands, and reports what it landed on ---
-	   The probe (nmi_probe.c) exists to classify the ~2-in-100-boots failure
-	   where one CPU stops taking timer interrupts; it is only as trustworthy
-	   as its record.  Fire it at this CPU with interrupts disabled — where the
-	   timer tick must show up pending in IRR, the exact signature it must
-	   read off a stuck CPU — then with interrupts enabled, then at every
-	   other CPU, which are the ones it will actually be diagnosing. */
+	/// \brief The NMI watchdog probe lands, and reports what it landed on
+	/// The probe (nmi_probe.c) exists to classify the ~2-in-100-boots failure
+	/// where one CPU stops taking timer interrupts; it is only as trustworthy
+	/// as its record.  Fire it at this CPU with interrupts disabled — where the
+	/// timer tick must show up pending in IRR, the exact signature it must
+	/// read off a stuck CPU — then with interrupts enabled, then at every
+	/// other CPU, which are the ones it will actually be diagnosing.
 	{
 		nmi_probe_record_t rec;
 		bool landed = false;
@@ -464,8 +474,8 @@ KTEST_ASSERT(ticks_delta < 500U);
 		uint32_t me = lapic_id();
 
 		__asm__ volatile("cli" ::: "memory");
-		/* Latch a pending tick: burn 2 ms with IF clear, longer than the
-		   ~1 kHz period. */
+		/// \brief Latch a pending tick: burn 2 ms with IF clear, longer than the
+		/// ~1 kHz period.
 		deadline = apic_now_tsc() + 2U * apic_tsc_per_ms();
 		while (apic_now_tsc() < deadline) { }
 		before = nmi_probe_seq(me);
@@ -475,15 +485,18 @@ KTEST_ASSERT(ticks_delta < 500U);
 		       !(landed = nmi_probe_read(me, before, &rec))) { }
 		KTEST_ASSERT(landed);
 		KTEST_ASSERT(rec.rip != 0);
-		/* The NMI landed despite IF clear, and the frame says so. */
+		/// \brief The NMI landed despite IF clear, and the frame says so.
 		KTEST_ASSERT((rec.rflags & (1U << 9U)) == 0U);
-		/* The tick the burn latched is pending but undelivered. */
+		/// \brief The tick the burn latched is pending but undelivered.
 		KTEST_ASSERT(rec.irr[APIC_TIMER_VECTOR / 32U] &
 		             (1U << (APIC_TIMER_VECTOR % 32U)));
 
-		/* With interrupts enabled the probe must land too.  Where exactly
-		   the NMI finds this CPU is timing (a timer ISR may be running),
-		   so only the landing itself is asserted. */
+		/// \brief With interrupts enabled the probe must land too.  Where exactly
+		/// the NMI finds this CPU is timing (a timer ISR may be running),
+		/// so only the landing itself is asserted.
+		///
+		/// \param memory Memory region to operate on.
+		/// \return Result of type __asm__.
 		__asm__ volatile("sti" ::: "memory");
 		before = nmi_probe_seq(me);
 		nmi_probe_send(me);
@@ -494,7 +507,7 @@ KTEST_ASSERT(ticks_delta < 500U);
 		KTEST_ASSERT(landed);
 		KTEST_ASSERT(rec.rip != 0);
 
-		/* And every other CPU must answer, whatever it is running. */
+		/// \brief And every other CPU must answer, whatever it is running.
 		for (uint32_t c = 0; c < smp_cpus_online() && c < 64u; c++) {
 			if (c == me) continue;
 			before = nmi_probe_seq(c);
@@ -508,31 +521,31 @@ KTEST_ASSERT(ticks_delta < 500U);
 		}
 	}
 
-	/* --- Killing a lock holder is deferred, not immediate ---
-	   Stopping a thread dead while it holds a mutex left that mutex locked
-	   forever, and a victim killed inside the VFS wedged the filesystem for every
-	   other process.  sched_kill must refuse, letting the thread reach a point
-	   where it holds nothing. */
+	/// \brief Killing a lock holder is deferred, not immediate
+	/// Stopping a thread dead while it holds a mutex left that mutex locked
+	/// forever, and a victim killed inside the VFS wedged the filesystem for every
+	/// other process.  sched_kill must refuse, letting the thread reach a point
+	/// where it holds nothing.
 	defer_ready = defer_release = defer_done = 0;
 
 	__asm__ volatile("sti" ::: "memory");
 	struct thread *holder = thread_create(defer_victim, NULL);
 	KTEST_ASSERT(holder != NULL);
 	KTEST_WAIT_MS(defer_ready, KTEST_WAIT_WW);
-	/* The victim is holding defer_mutex at this point. */
-	KTEST_ASSERT(sched_kill(holder) == false);   /* deferred */
+	/// \brief The victim is holding defer_mutex at this point.
+	KTEST_ASSERT(sched_kill(holder) == false);   ///< \brief deferred
 	KTEST_ASSERT(holder->kill_pending);
-	KTEST_ASSERT(holder->state != THREAD_DEAD);  /* still alive to unlock */
+	KTEST_ASSERT(holder->state != THREAD_DEAD);  ///< \brief still alive to unlock
 
 	defer_release = 1U;
 	KTEST_WAIT_MS(defer_done, KTEST_WAIT_WW);
 	__asm__ volatile("cli" ::: "memory");
-	/* It released the mutex on its way out, so the lock is usable again — this is
-	   the assertion the filesystem wedge would have failed. */
+	/// \brief It released the mutex on its way out, so the lock is usable again — this is
+	/// the assertion the filesystem wedge would have failed.
 	KTEST_ASSERT(mutex_try_lock(&defer_mutex));
 	mutex_unlock(&defer_mutex);
 
-	/* Concurrent get/put must preserve the main thread's final reference. */
+	/// \brief Concurrent get/put must preserve the main thread's final reference.
 	uint64_t ref_phys = pmm_alloc_page();
 	KTEST_ASSERT(ref_phys != PMM_ALLOC_FAILED);
 	if (ref_phys != PMM_ALLOC_FAILED) {
@@ -560,7 +573,7 @@ KTEST_ASSERT(ticks_delta < 500U);
 			KTEST_ASSERT(page_count(ref_page) == 1U);
 			KTEST_ASSERT(__atomic_load_n(&page_alloc_bad, __ATOMIC_RELAXED) == 0U);
 		}
-		/* Worker-owned references also make the timeout path safe. */
+		/// \brief Worker-owned references also make the timeout path safe.
 		put_page(ref_page);
 	}
 

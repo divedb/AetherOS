@@ -9,23 +9,23 @@
 #include "mm/page.h"
 #include "mm/pmm_internal.h"
 
-/* IRQ-safe: reached from the heap's expand() which can run in the timer ISR. */
+/// \brief IRQ-safe: reached from the heap's expand() which can run in the timer ISR.
 static spinlock_t pmm_lock = SPINLOCK_INIT;
 
 #define PMM_MAX_PHYS_BYTES OS_EARLY_DIRECT_MAP_SIZE
 #define PMM_MAX_PAGES (PMM_MAX_PHYS_BYTES / OS_PAGE_SIZE)
 #define BITMAP_WORD_BITS 64ULL
 #define PMM_BITMAP_WORDS (PMM_MAX_PAGES / BITMAP_WORD_BITS)
-/* Firmware maps on real UEFI machines stay well under this; overflowing it
-   would mean silently dropping a usable range from the memmap derive. */
+/// \brief Firmware maps on real UEFI machines stay well under this; overflowing it
+/// would mean silently dropping a usable range from the memmap derive.
 #define PMM_MAX_USABLE_RANGES 128U
 
 static uint64_t pmm_bitmap[PMM_BITMAP_WORDS];
 static uint64_t pmm_total;
 static uint64_t pmm_free;
 
-/* The usable ranges the bitmap was built from, and the highest byte they
-   reach: the memmap's span and derive source (read at boot, before SMP). */
+/// \brief The usable ranges the bitmap was built from, and the highest byte they
+/// reach: the memmap's span and derive source (read at boot, before SMP).
 static struct {
 	uint64_t start;
 	uint64_t end;
@@ -93,7 +93,7 @@ void pmm_init(const struct os_boot_info *boot_info)
 	for (uint64_t i = 0; i < PMM_BITMAP_WORDS; ++i) {
 		pmm_bitmap[i] = UINT64_MAX;
 	}
-	pmm_total = 0;   /* set from the memory map below, not from the bitmap span */
+	pmm_total = 0;   ///< \brief set from the memory map below, not from the bitmap span
 	pmm_free = 0;
 
 	const uint8_t *map = (const uint8_t *)(uintptr_t)boot_info->memory_map;
@@ -101,12 +101,12 @@ void pmm_init(const struct os_boot_info *boot_info)
 		offset += boot_info->memory_descriptor_size) {
 		const struct os_uefi_memory_descriptor *desc =
 			(const struct os_uefi_memory_descriptor *)(map + offset);
-		/* EFI_LOADER_DATA is deliberately NOT reclaimed: the bootloader
-		   allocates the kernel's page tables, boot_info, and the UEFI
-		   memory map there, and the kernel keeps using them after
-		   ExitBootServices.  Freeing them would let the PMM hand out the
-		   kernel's own live page tables. LOADER_CODE (the bootloader image)
-		   and boot-services memory are safe to reclaim. */
+		/// \brief EFI_LOADER_DATA is deliberately NOT reclaimed: the bootloader
+		/// allocates the kernel's page tables, boot_info, and the UEFI
+		/// memory map there, and the kernel keeps using them after
+		/// ExitBootServices.  Freeing them would let the PMM hand out the
+		/// kernel's own live page tables. LOADER_CODE (the bootloader image)
+		/// and boot-services memory are safe to reclaim.
 		if (desc->type == OS_EFI_CONVENTIONAL_MEMORY ||
 			desc->type == OS_EFI_LOADER_CODE ||
 			desc->type == OS_EFI_BOOT_SERVICES_CODE ||
@@ -130,10 +130,10 @@ void pmm_init(const struct os_boot_info *boot_info)
 		}
 	}
 
-	/* Everything the memory map said was usable: this, not PMM_MAX_PAGES, is the
-	   machine's installed RAM.  Reporting the bitmap span made `free` claim 64 GiB
-	   on a 512 MiB machine.  Memory above the bitmap's reach is not counted, since
-	   the PMM cannot hand it out either. */
+	/// \brief Everything the memory map said was usable: this, not PMM_MAX_PAGES, is the
+	/// machine's installed RAM.  Reporting the bitmap span made `free` claim 64 GiB
+	/// on a 512 MiB machine.  Memory above the bitmap's reach is not counted, since
+	/// the PMM cannot hand it out either.
 	pmm_total = pmm_free;
 
 	mark_range_used(0, 0x100000ULL);
@@ -175,8 +175,8 @@ uint64_t pmm_alloc_pages(unsigned order, unsigned alloc_flags)
 		uint64_t page = word * BITMAP_WORD_BITS + bit;
 		pmm_bitmap[word] |= 1ULL << bit;
 		--pmm_free;
-		/* Stamps refcount 1 (once the memmap exists): the allocation's own
-		   reference, dropped by a matching pmm_free_page. */
+		/// \brief Stamps refcount 1 (once the memmap exists): the allocation's own
+		/// reference, dropped by a matching pmm_free_page.
 		page_note_alloc(page * OS_PAGE_SIZE);
 		spinlock_release_irqrestore(&pmm_lock, flags);
 		return page * OS_PAGE_SIZE;
@@ -210,11 +210,14 @@ void pmm_free_contig(uint64_t phys, unsigned order)
 	pmm_buddy_put(phys, order);
 }
 
-/* Drops one reference.  A page only returns to the pool when its last
-   reference goes: page_ref_get'd pages survive their allocator's free,
-   which is the hook copy-on-write and shared mappings later hang from.
-   Single-referenced pages -- every allocation today -- free exactly as
-   before, and a free of an already-pooled page still panics. */
+/// \brief Drops one reference.  A page only returns to the pool when its last
+/// reference goes: page_ref_get'd pages survive their allocator's free,
+/// which is the hook copy-on-write and shared mappings later hang from.
+/// Single-referenced pages -- every allocation today -- free exactly as
+/// before, and a free of an already-pooled page still panics.
+///
+/// \param physical_address Physical address.
+/// \return No value.
 void pmm_free_page(uint64_t physical_address)
 {
 	if (pmm_buddy_ready()) {
@@ -254,9 +257,11 @@ bool pmm_address_in_range(uint64_t physical_address)
 	return physical_address < PMM_MAX_PHYS_BYTES;
 }
 
-/* ---- Firmware-range bookkeeping, consumed by the memmap (mm/page.c) ----
-   Boot-time, single-CPU, unlocked by construction: page_init runs well
-   before smp_init brings the APs up. */
+/// \brief Firmware-range bookkeeping, consumed by the memmap (mm/page.c)
+/// Boot-time, single-CPU, unlocked by construction: page_init runs well
+/// before smp_init brings the APs up.
+///
+/// \return Result of type uint64_t.
 
 uint64_t pmm_managed_top(void)
 {

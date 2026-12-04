@@ -15,15 +15,15 @@
 #define ARP_OP_REPLY    2U
 
 typedef struct {
-    uint16_t hw_type;     /* big-endian */
-    uint16_t proto_type;  /* big-endian */
+    uint16_t hw_type;     ///< \brief big-endian
+    uint16_t proto_type;  ///< \brief big-endian
     uint8_t  hw_len;
     uint8_t  proto_len;
-    uint16_t op;          /* big-endian */
+    uint16_t op;          ///< \brief big-endian
     uint8_t  sender_mac[6];
-    uint32_t sender_ip;   /* big-endian */
+    uint32_t sender_ip;   ///< \brief big-endian
     uint8_t  target_mac[6];
-    uint32_t target_ip;   /* big-endian */
+    uint32_t target_ip;   ///< \brief big-endian
 } __attribute__((packed)) arp_pkt_t;
 
 typedef struct {
@@ -49,7 +49,7 @@ void arp_insert(uint32_t ip, const uint8_t mac[6])
             if (!s_table[i].valid) { e = &s_table[i]; break; }
         }
     }
-    if (!e) e = &s_table[0]; /* overwrite oldest */
+    if (!e) e = &s_table[0]; ///< \brief overwrite oldest
     e->ip    = ip;
     e->valid = true;
     memcpy(e->mac, mac, 6);
@@ -62,11 +62,11 @@ void arp_recv(const void *pkt, uint16_t len)
     if (ntohs(a->hw_type)    != ARP_HW_ETHERNET) return;
     if (ntohs(a->proto_type) != ARP_PROTO_IP)    return;
 
-    /* Cache the sender. */
+    /// \brief Cache the sender.
     arp_insert(a->sender_ip, a->sender_mac);
 
     if (ntohs(a->op) == ARP_OP_REQUEST) {
-        /* Reply if it's for our IP. */
+        /// \brief Reply if it's for our IP.
         uint32_t our_ip = ipv4_our_ip();
         if (our_ip == 0 || a->target_ip != our_ip) return;
 
@@ -92,7 +92,7 @@ bool arp_lookup(uint32_t ip, uint8_t mac_out[6])
     arp_entry_t *e = find_entry(ip);
     if (e) { memcpy(mac_out, e->mac, 6); return true; }
 
-    /* Send ARP request. */
+    /// \brief Send ARP request.
     nic_t *nic = nic_get();
     if (!nic) return false;
 

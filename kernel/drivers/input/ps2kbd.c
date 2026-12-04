@@ -14,18 +14,18 @@
 
 #define KBD_DATA_PORT  0x60U
 #define KBD_STATUS_PORT 0x64U
-#define KBD_VECTOR      0x21U  /* IRQ1 = GSI1 → vector 0x21 */
+#define KBD_VECTOR      0x21U  ///< \brief IRQ1 = GSI1 → vector 0x21
 
-/* Minimal US QWERTY scancode → ASCII map (set 1, make codes). */
+/// \brief Minimal US QWERTY scancode → ASCII map (set 1, make codes).
 static const char s_scan_ascii[128] = {
-    0,   0,  '1','2','3','4','5','6','7','8','9','0','-','=', 8,  '\t', /* 0x00-0x0F */
-  'q','w','e','r','t','y','u','i','o','p','[',']','\n',  0, 'a', 's',  /* 0x10-0x1F */
-  'd','f','g','h','j','k','l',';','\'','`',  0, '\\','z','x','c','v', /* 0x20-0x2F */
-  'b','n','m',',','.','/',  0, '*',  0, ' ',  0,  0,  0,  0,  0,  0,  /* 0x30-0x3F */
-    0,  0,  0,  0,  0,  0,  0, '7','8','9','-','4','5','6','+','1',   /* 0x40-0x4F */
-  '2','3','0','.',  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   /* 0x50-0x5F */
-    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   /* 0x60-0x6F */
-    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   /* 0x70-0x7F */
+    0,   0,  '1','2','3','4','5','6','7','8','9','0','-','=', 8,  '\t', ///< \brief 0x00-0x0F
+  'q','w','e','r','t','y','u','i','o','p','[',']','\n',  0, 'a', 's',  ///< \brief 0x10-0x1F
+  'd','f','g','h','j','k','l',';','\'','`',  0, '\\','z','x','c','v', ///< \brief 0x20-0x2F
+  'b','n','m',',','.','/',  0, '*',  0, ' ',  0,  0,  0,  0,  0,  0,  ///< \brief 0x30-0x3F
+    0,  0,  0,  0,  0,  0,  0, '7','8','9','-','4','5','6','+','1',   ///< \brief 0x40-0x4F
+  '2','3','0','.',  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   ///< \brief 0x50-0x5F
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   ///< \brief 0x60-0x6F
+    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,   ///< \brief 0x70-0x7F
 };
 
 static const char s_scan_ascii_shift[128] = {
@@ -39,8 +39,8 @@ static const char s_scan_ascii_shift[128] = {
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
 };
 
-/* Decoded characters go straight into the shared console ring (drivers/input/input.c);
-   this driver keeps no buffer of its own. */
+/// \brief Decoded characters go straight into the shared console ring (drivers/input/input.c);
+/// this driver keeps no buffer of its own.
 static volatile bool    s_shift;
 static volatile bool    s_caps;
 
@@ -51,21 +51,25 @@ static inline uint8_t inb(uint16_t port)
     return v;
 }
 
-/* Declared in IDT. */
+/// \brief Declared in IDT.
+///
+/// \return No value.
 extern void ps2kbd_isr(void);
 
-/* C handler called from assembly stub. */
+/// \brief C handler called from assembly stub.
+///
+/// \return No value.
 void ps2kbd_handler(void)
 {
     uint8_t scan = inb(KBD_DATA_PORT);
     bool release = (scan & 0x80U) != 0;
     uint8_t code = scan & 0x7fU;
 
-    if (code == 0x2a || code == 0x36) { /* left/right shift */
+    if (code == 0x2a || code == 0x36) { ///< \brief left/right shift
         s_shift = !release;
         goto eoi;
     }
-    if (code == 0x3a && !release) { /* caps lock */
+    if (code == 0x3a && !release) { ///< \brief caps lock
         s_caps = !s_caps;
         goto eoi;
     }
@@ -75,7 +79,7 @@ void ps2kbd_handler(void)
     if (c >= 'a' && c <= 'z' && s_caps) c = (char)(c - 32);
     if (c == 0) goto eoi;
 
-    /* Feed the shared console input ring that sys_read(fd=0) drains. */
+    /// \brief Feed the shared console input ring that sys_read(fd=0) drains.
     input_push(c);
 eoi:
     lapic_eoi();
@@ -83,14 +87,14 @@ eoi:
 
 void ps2kbd_init(void)
 {
-    /* Flush any pending bytes. */
+    /// \brief Flush any pending bytes.
     while (inb(KBD_STATUS_PORT) & 1) inb(KBD_DATA_PORT);
 
-    /* Register ISR — ps2kbd_isr is defined in an ASM stub below.
-       We register as a simple C handler via a small trampoline. */
+    /// \brief Register ISR — ps2kbd_isr is defined in an ASM stub below.
+    /// We register as a simple C handler via a small trampoline.
     idt_install_gate(KBD_VECTOR, ps2kbd_isr, 0);
 
-    /* Route IRQ1 (GSI1) to this CPU at vector 0x21. */
+    /// \brief Route IRQ1 (GSI1) to this CPU at vector 0x21.
     ioapic_route(1, KBD_VECTOR, 0, false, false);
     ioapic_unmask(1);
 

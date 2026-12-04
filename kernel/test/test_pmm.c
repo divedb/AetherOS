@@ -12,7 +12,7 @@ void test_pmm_run(void)
 
 	uint64_t before = pmm_free_pages();
 
-	/* basic alloc/free round-trip */
+	/// \brief basic alloc/free round-trip
 	uint64_t page = pmm_alloc_page();
 	KTEST_ASSERT(page != PMM_ALLOC_FAILED);
 	KTEST_ASSERT(pmm_address_in_range(page));
@@ -20,7 +20,7 @@ void test_pmm_run(void)
 	pmm_free_page(page);
 	KTEST_ASSERT(pmm_free_pages() == before);
 
-	/* multiple allocs produce distinct, in-range addresses */
+	/// \brief multiple allocs produce distinct, in-range addresses
 	uint64_t pages[16];
 	for (uint64_t i = 0; i < 16U; ++i) {
 		pages[i] = pmm_alloc_page();
@@ -37,11 +37,11 @@ void test_pmm_run(void)
 	}
 	KTEST_ASSERT(pmm_free_pages() == before);
 
-	/* address_in_range: known-good and known-bad */
+	/// \brief address_in_range: known-good and known-bad
 	KTEST_ASSERT(pmm_address_in_range(0x1000U));
 	KTEST_ASSERT(!pmm_address_in_range(UINT64_MAX));
 
-	/* --- refcounts: a page outlives its allocator's free --- */
+	/// \brief refcounts: a page outlives its allocator's free
 
 	uint64_t rp = pmm_alloc_page();
 	KTEST_ASSERT(rp != PMM_ALLOC_FAILED);
@@ -51,18 +51,18 @@ void test_pmm_run(void)
 	KTEST_ASSERT(page_refcount(rp) == 2U);
 
 	uint64_t refs_free = pmm_free_pages();
-	pmm_free_page(rp);   /* drops the allocation's ref; one is outstanding */
+	pmm_free_page(rp);   ///< \brief drops the allocation's ref; one is outstanding
 	KTEST_ASSERT(page_refcount(rp) == 1U);
-	KTEST_ASSERT(pmm_free_pages() == refs_free);   /* not pooled yet */
-	pmm_free_page(rp);   /* last reference: back to the pool */
+	KTEST_ASSERT(pmm_free_pages() == refs_free);   ///< \brief not pooled yet
+	pmm_free_page(rp);   ///< \brief last reference: back to the pool
 	KTEST_ASSERT(page_refcount(rp) == 0U);
 	KTEST_ASSERT(pmm_free_pages() == refs_free + 1U);
 
-	/* Firmware and boot-time-owned pages are flagged reserved: the low page
-	   (realmode trampoline home) and the boot PML4 the loader handed over. */
+	/// \brief Firmware and boot-time-owned pages are flagged reserved: the low page
+	/// (realmode trampoline home) and the boot PML4 the loader handed over.
 	KTEST_ASSERT((page_flags(0x0ULL) & PAGE_FLAG_RESERVED) != 0);
 	KTEST_ASSERT((page_flags(vmm_pml4_phys()) & PAGE_FLAG_RESERVED) != 0);
-	/* Descriptor identity and mixed pointer/physical-address ownership. */
+	/// \brief Descriptor identity and mixed pointer/physical-address ownership.
 	rp = pmm_alloc_page();
 	KTEST_ASSERT(rp != PMM_ALLOC_FAILED);
 	if (rp == PMM_ALLOC_FAILED) {
@@ -84,8 +84,8 @@ void test_pmm_run(void)
 	KTEST_ASSERT(page_count(desc) == 0U);
 	KTEST_ASSERT(pmm_free_pages() == refs_free + 1U);
 
-	/* No intervening allocation: the freed descriptor still identifies
-	   this free page. A failed speculative get must not resurrect it. */
+	/// \brief No intervening allocation: the freed descriptor still identifies
+	/// this free page. A failed speculative get must not resurrect it.
 	KTEST_ASSERT(!page_get_unless_zero(desc));
 	KTEST_ASSERT(page_count(desc) == 0U);
 	KTEST_ASSERT(pmm_free_pages() == refs_free + 1U);

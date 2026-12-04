@@ -11,16 +11,13 @@
 #include "mm/vmm.h"
 #include "core/spinlock.h"
 
-/* ============================================================================
- * xHCI host-controller driver (polling, multi-device).
- *
- * Enumerates every device on a connected root-hub port and configures each
- * device's endpoints (bulk + interrupt), so a mass-storage stick and a HID
- * keyboard can coexist. All transactions share one event ring; a single-reaper
- * + completion table (keyed by TRB physaddr, under xhci_lock) lets concurrent
- * transfers on different endpoints complete without losing each other's events.
- * No hubs, no hot-plug, no UAS.
- * ========================================================================== */
+/// \brief xHCI host-controller driver (polling, multi-device).
+/// Enumerates every device on a connected root-hub port and configures each
+/// device's endpoints (bulk + interrupt), so a mass-storage stick and a HID
+/// keyboard can coexist. All transactions share one event ring; a single-reaper
+/// + completion table (keyed by TRB physaddr, under xhci_lock) lets concurrent
+/// transfers on different endpoints complete without losing each other's events.
+/// No hubs, no hot-plug, no UAS.
 
 #define XHCI_MMIO_VIRT  0xffffa00000018000ULL
 #define XHCI_MMIO_PAGES 16u
@@ -30,7 +27,7 @@
 #define RING_TRBS   64u
 #define MAX_PENDING 16
 
-/* ---- Capability / operational / runtime register offsets ----------------- */
+/// \brief Capability / operational / runtime register offsets
 #define XCAP_CAPLENGTH   0x00u
 #define XCAP_HCSPARAMS1  0x04u
 #define XCAP_HCSPARAMS2  0x08u
@@ -65,7 +62,7 @@
 #define IR_ERDP   0x18u
 #define ERDP_EHB  (1u << 3)
 
-/* ---- TRB types ----------------------------------------------------------- */
+/// \brief TRB types
 #define TRB_NORMAL          1u
 #define TRB_SETUP_STAGE     2u
 #define TRB_DATA_STAGE      3u
@@ -105,7 +102,7 @@ typedef struct {
     uint32_t control;
 } __attribute__((packed)) trb_t;
 
-/* ---- Per-endpoint / per-device state ------------------------------------- */
+/// \brief Per-endpoint / per-device state
 struct ep {
     uint8_t  dci;
     uint8_t  type;
@@ -113,7 +110,7 @@ struct ep {
     uint64_t ring_phys;
     uint32_t enq;
     uint8_t  cycle;
-    int      pending;   /* completion index of an outstanding TRB, or -1 */
+    int      pending;   ///< \brief completion index of an outstanding TRB, or -1
 };
 
 struct xhci_dev {
@@ -126,20 +123,20 @@ struct xhci_dev {
     struct ep ep0;     uint16_t ep0_mps;
     struct ep eps[MAX_EP]; int nep;
     uint8_t  iclass, isub, iproto;
-    int      bulk_in, bulk_out, intr_in;  /* indices into eps[], -1 if absent */
+    int      bulk_in, bulk_out, intr_in;  ///< \brief indices into eps[], -1 if absent
 };
 
-/* ---- Completion table (single reaper) ------------------------------------ */
+/// \brief Completion table (single reaper)
 struct completion {
     bool     used;
     bool     done;
     uint64_t trb_phys;
     uint32_t cc;
     uint32_t residue;
-    uint8_t  slot;      /* slot id from a command-completion event */
+    uint8_t  slot;      ///< \brief slot id from a command-completion event
 };
 
-/* ---- Controller state ---------------------------------------------------- */
+/// \brief Controller state
 static volatile uint8_t  *s_cap;
 static volatile uint8_t  *s_op;
 static volatile uint8_t  *s_rt;
@@ -150,10 +147,10 @@ static uint32_t s_max_ports;
 static uint64_t *s_dcbaa;      static uint64_t s_dcbaa_phys;
 static trb_t    *s_cmd_ring;   static uint64_t s_cmd_ring_phys;
 static uint32_t  s_cmd_enq;    static uint8_t  s_cmd_cycle;
-/* Controller-written DMA: volatile so the cycle-bit load below cannot be
-   hoisted.  Today the spinlock's memory clobber inside comp_wait's poll
-   loop also forces the reload, but that is a property of where the lock
-   happens to sit, not of the ring — don't depend on it. */
+/// \brief Controller-written DMA: volatile so the cycle-bit load below cannot be
+/// hoisted.  Today the spinlock's memory clobber inside comp_wait's poll
+/// loop also forces the reload, but that is a property of where the lock
+/// happens to sit, not of the ring — don't depend on it.
 static volatile trb_t *s_evt_ring;   static uint64_t s_evt_ring_phys;
 static uint32_t  s_evt_deq;    static uint8_t  s_evt_cycle;
 static uint64_t  s_erst_phys;
@@ -164,7 +161,10 @@ static int s_ndev;
 static struct completion s_comp[MAX_PENDING];
 static spinlock_t s_xlock = SPINLOCK_INIT;
 
-/* ---- MMIO helpers -------------------------------------------------------- */
+/// \brief MMIO helpers
+///
+/// \param o O.
+/// \return Result of type uint32_t.
 static uint32_t cap_rd32(uint32_t o){ return *(volatile uint32_t *)(s_cap + o); }
 static uint32_t op_rd32(uint32_t o){ return *(volatile uint32_t *)(s_op + o); }
 static void     op_wr32(uint32_t o, uint32_t v){ *(volatile uint32_t *)(s_op + o) = v; }
@@ -190,13 +190,18 @@ static void *dma_page(uint64_t *phys_out){
 }
 static void spin(uint32_t n){ for (volatile uint32_t i = 0; i < n * 1000u; ++i) {} }
 
-/* ---- Rings --------------------------------------------------------------- */
+/// \brief Rings
+///
+/// \param ring Ring.
+/// \param ring_phys Ring phys.
+/// \return No value.
 static void ring_init(trb_t *ring, uint64_t ring_phys)
 {
     memset(ring, 0, RING_TRBS * sizeof(trb_t));
     trb_t *link = &ring[RING_TRBS - 1];
     link->param   = ring_phys;
-    link->control = TRB_TYPE(TRB_LINK) | TRB_ENT | (1u << 1) /*Toggle Cycle*/;
+    /// \brief Toggle Cycle
+    link->control = TRB_TYPE(TRB_LINK) | TRB_ENT | (1u << 1)  ;
 }
 
 static uint64_t ring_push(trb_t *ring, uint64_t ring_phys, uint32_t *enq,
@@ -218,7 +223,10 @@ static uint64_t ring_push(trb_t *ring, uint64_t ring_phys, uint32_t *enq,
     return phys;
 }
 
-/* ---- Completion table + event reaper (caller holds s_xlock) -------------- */
+/// \brief Completion table + event reaper (caller holds s_xlock)
+///
+/// \param trb_phys Trb phys.
+/// \return Result of type int.
 static int comp_register(uint64_t trb_phys)
 {
     for (int i = 0; i < MAX_PENDING; ++i) {
@@ -231,7 +239,9 @@ static int comp_register(uint64_t trb_phys)
     return -1;
 }
 
-/* Drain all currently-available events, filing completions by TRB physaddr. */
+/// \brief Drain all currently-available events, filing completions by TRB physaddr.
+///
+/// \return No value.
 static void reap_events(void)
 {
     for (;;) {
@@ -251,7 +261,7 @@ static void reap_events(void)
                 }
             }
         }
-        /* port status change and unmatched events are simply drained */
+        /// \brief port status change and unmatched events are simply drained
         s_evt_deq++;
         if (s_evt_deq == RING_TRBS) { s_evt_deq = 0; s_evt_cycle ^= 1u; }
         rt_wr64(XRT_IR0 + IR_ERDP,
@@ -259,8 +269,14 @@ static void reap_events(void)
     }
 }
 
-/* Wait for a registered completion; returns cc (0xff on timeout). Frees slot.
-   Copies out residue and command-completion slot id before freeing. */
+/// \brief Wait for a registered completion; returns cc (0xff on timeout). Frees slot.
+/// Copies out residue and command-completion slot id before freeing.
+///
+/// \param idx Index of the element.
+/// \param residue Residue.
+/// \param slot Slot index.
+/// \param iters Iters.
+/// \return cc (0xff on timeout).
 static uint32_t comp_wait(int idx, uint32_t *residue, uint8_t *slot, uint32_t iters)
 {
     uint32_t cc = 0xff;
@@ -283,24 +299,36 @@ static uint32_t comp_wait(int idx, uint32_t *residue, uint8_t *slot, uint32_t it
     return cc;
 }
 
-/* ---- Command ring -------------------------------------------------------- */
+/// \brief Command ring
+///
+/// \param param Param.
+/// \param control Control.
+/// \param slot_out Slot out.
+/// \return Result of type uint32_t.
 static uint32_t cmd_exec(uint64_t param, uint32_t control, uint8_t *slot_out)
 {
     uint64_t f = spinlock_acquire_irqsave(&s_xlock);
     uint64_t p = ring_push(s_cmd_ring, s_cmd_ring_phys, &s_cmd_enq, &s_cmd_cycle,
                            param, 0, control);
     int idx = comp_register(p);
-    __asm__ volatile("" ::: "memory");   /* publish the TRB first */
-    s_db[0] = 0;   /* command doorbell */
+    __asm__ volatile("" ::: "memory");   ///< \brief publish the TRB first
+    s_db[0] = 0;   ///< \brief command doorbell
     spinlock_release_irqrestore(&s_xlock, f);
     if (idx < 0) return 0xff;
 
-    /* The reaper captures the slot id (from the event's control field) into the
-       completion entry; comp_wait copies it out for us (Enable Slot needs it). */
+    /// \brief The reaper captures the slot id (from the event's control field) into the
+    /// completion entry; comp_wait copies it out for us (Enable Slot needs it).
     return comp_wait(idx, NULL, slot_out, 500000u);
 }
 
-/* ---- Generic transfer: push TRB(s), doorbell, wait ----------------------- */
+/// \brief Generic transfer: push TRB(s), doorbell, wait
+///
+/// \param d D.
+/// \param e E.
+/// \param buf_phys Physical address of the transfer buffer.
+/// \param len Length in bytes.
+/// \param residue Residue.
+/// \return Result of type uint32_t.
 static uint32_t ep_transfer(struct xhci_dev *d, struct ep *e,
                             uint64_t buf_phys, uint32_t len, uint32_t *residue)
 {
@@ -315,7 +343,12 @@ static uint32_t ep_transfer(struct xhci_dev *d, struct ep *e,
     return comp_wait(idx, residue, NULL, 1000000u);
 }
 
-/* ---- Public device lookup + transfers ------------------------------------ */
+/// \brief Public device lookup + transfers
+///
+/// \param iclass USB interface class.
+/// \param isubclass USB interface subclass.
+/// \param iproto USB interface protocol.
+/// \return Result of type int.
 int xhci_find_device(uint8_t iclass, uint8_t isubclass, uint8_t iproto)
 {
     for (int i = 0; i < s_ndev; ++i)
@@ -348,7 +381,7 @@ int xhci_control(int dev, uint8_t bm_request_type, uint8_t b_request,
                              ((in || w_length == 0) ? 0u : (1u << 16)));
     int idx = comp_register(stp);
     __asm__ volatile("" ::: "memory");
-    s_db[d->slot_id] = 1;   /* EP0 */
+    s_db[d->slot_id] = 1;   ///< \brief EP0
     spinlock_release_irqrestore(&s_xlock, f);
     if (idx < 0) return -1;
 
@@ -369,10 +402,15 @@ static int ep_io(int dev, int ep_index, uint64_t buf_phys, uint32_t len)
 int xhci_bulk_out(int dev, uint64_t buf_phys, uint32_t len){ return ep_io(dev, s_dev[dev].bulk_out, buf_phys, len); }
 int xhci_bulk_in(int dev, uint64_t buf_phys, uint32_t len){ return ep_io(dev, s_dev[dev].bulk_in, buf_phys, len); }
 
-/* Non-blocking interrupt-IN poll with a single outstanding TRB. Returns bytes
-   on a completed report, -2 if still pending (call again later), -1 on error.
-   Keeping one TRB armed (rather than re-arming each call) avoids accumulating
-   pending TRBs on an endpoint that NAKs while idle (a keyboard between keys). */
+/// \brief Non-blocking interrupt-IN poll with a single outstanding TRB. Returns bytes
+/// on a completed report, -2 if still pending (call again later), -1 on error.
+/// Keeping one TRB armed (rather than re-arming each call) avoids accumulating
+/// pending TRBs on an endpoint that NAKs while idle (a keyboard between keys).
+///
+/// \param dev Device handle.
+/// \param buf_phys Physical address of the transfer buffer.
+/// \param len Length in bytes.
+/// \return bytes on a completed report, -2 if still pending (call again later), -1 on error.
 int xhci_intr_poll(int dev, uint64_t buf_phys, uint32_t len)
 {
     if (dev < 0 || dev >= MAX_DEV || !s_dev[dev].used) return -1;
@@ -381,7 +419,7 @@ int xhci_intr_poll(int dev, uint64_t buf_phys, uint32_t len)
     struct ep *e = &d->eps[d->intr_in];
 
     uint64_t f = spinlock_acquire_irqsave(&s_xlock);
-    if (e->pending < 0) {   /* arm one TRB */
+    if (e->pending < 0) {   ///< \brief arm one TRB
         uint64_t p = ring_push(e->ring, e->ring_phys, &e->enq, &e->cycle,
                                buf_phys, len, TRB_TYPE(TRB_NORMAL) | TRB_IOC);
         e->pending = comp_register(p);
@@ -400,7 +438,10 @@ int xhci_intr_poll(int dev, uint64_t buf_phys, uint32_t len)
     return ret;
 }
 
-/* ---- Context helpers ----------------------------------------------------- */
+/// \brief Context helpers
+///
+/// \param base Base.
+/// \return Result of type uint32_t *.
 static uint32_t *slot_ctx(uint8_t *base){ return (uint32_t *)(base + s_ctx_size); }
 static uint32_t *ep_ctx(uint8_t *base, uint8_t dci){ return (uint32_t *)(base + (uint32_t)(dci + 1) * s_ctx_size); }
 static uint32_t *in_ctrl_ctx(uint8_t *base){ return (uint32_t *)base; }
@@ -408,15 +449,17 @@ static uint32_t *in_ctrl_ctx(uint8_t *base){ return (uint32_t *)base; }
 static uint16_t ep0_mps_for_speed(uint32_t speed)
 {
     switch (speed) {
-    case 1: return 64;   /* full speed */
-    case 2: return 8;    /* low speed */
-    case 3: return 64;   /* high speed */
-    case 4: return 512;  /* super speed */
+    case 1: return 64;   ///< \brief full speed
+    case 2: return 8;    ///< \brief low speed
+    case 3: return 64;   ///< \brief high speed
+    case 4: return 512;  ///< \brief super speed
     default: return 64;
     }
 }
 
-/* ============================ bring-up =================================== */
+/// \brief bring-up
+///
+/// \return Result of type bool.
 static bool controller_reset(void)
 {
     uint32_t cmd = op_rd32(XOP_USBCMD);
@@ -444,7 +487,7 @@ static void bios_handoff(uint32_t hccparams1)
     volatile uint32_t *p = (volatile uint32_t *)(s_cap + xecp * 4u);
     for (uint32_t guard = 0; guard < 64u; ++guard) {
         uint32_t cap = p[0];
-        if ((cap & 0xffu) == 1u) {   /* USB Legacy Support */
+        if ((cap & 0xffu) == 1u) {   ///< \brief USB Legacy Support
             p[0] = cap | (1u << 24);
             for (uint32_t i = 0; i < 100000u; ++i) {
                 if (!(p[0] & (1u << 16))) break;
@@ -501,7 +544,10 @@ static bool setup_rings(void)
     return true;
 }
 
-/* Reset a port; returns speed (0 = not usable). */
+/// \brief Reset a port; returns speed (0 = not usable).
+///
+/// \param port Port number.
+/// \return speed (0 = not usable).
 static uint32_t reset_port(uint8_t port)
 {
     uint32_t sc = portsc_rd(port);
@@ -519,7 +565,10 @@ static uint32_t reset_port(uint8_t port)
     return 0;
 }
 
-/* Address a freshly-slotted device (sets up EP0 + input/device contexts). */
+/// \brief Address a freshly-slotted device (sets up EP0 + input/device contexts).
+///
+/// \param d D.
+/// \return Result of type bool.
 static bool address_device(struct xhci_dev *d)
 {
     d->dev_ctx = dma_page(&d->dev_ctx_phys);
@@ -531,7 +580,7 @@ static bool address_device(struct xhci_dev *d)
     d->ep0.enq = 0; d->ep0.cycle = 1; d->ep0.dci = 1;
 
     uint32_t *ic = in_ctrl_ctx(d->in_ctx);
-    ic[1] = (1u << 0) | (1u << 1);   /* add slot + EP0 */
+    ic[1] = (1u << 0) | (1u << 1);   ///< \brief add slot + EP0
     uint32_t *sc = slot_ctx(d->in_ctx);
     sc[0] = ((uint32_t)d->speed << 20) | (1u << 27);
     sc[1] = ((uint32_t)d->root_port << 16);
@@ -545,15 +594,18 @@ static bool address_device(struct xhci_dev *d)
     if (cmd_exec(d->in_ctx_phys, TRB_TYPE(TRB_ADDRESS_DEVICE) |
                  ((uint32_t)d->slot_id << 24), NULL) != CC_SUCCESS)
         return false;
-    /* Mark usable now so the control transfers in configure_device (which go
-       through xhci_control's `used` guard) are accepted. xhci_find_device only
-       scans [0, s_ndev), so a device that later fails configure — and is never
-       counted in s_ndev — is not visible to callers. */
+    /// \brief Mark usable now so the control transfers in configure_device (which go
+    /// through xhci_control's `used` guard) are accepted. xhci_find_device only
+    /// scans [0, s_ndev), so a device that later fails configure — and is never
+    /// counted in s_ndev — is not visible to callers.
     d->used = true;
     return true;
 }
 
-/* Parse config descriptor, configure endpoints, register the device. */
+/// \brief Parse config descriptor, configure endpoints, register the device.
+///
+/// \param d D.
+/// \return Result of type bool.
 static bool configure_device(struct xhci_dev *d)
 {
     uint64_t buf_phys;
@@ -561,11 +613,11 @@ static bool configure_device(struct xhci_dev *d)
     if (!buf) return false;
     int dev_index = (int)(d - s_dev);
 
-    /* device descriptor: refine EP0 max packet size */
+    /// \brief device descriptor: refine EP0 max packet size
     if (xhci_control(dev_index, 0x80, 0x06, 0x0100, 0, 18, buf_phys) != 0) { serial_write("xhci: GET dev-desc failed\n"); return false; }
     if (d->speed <= 3 && buf[7]) d->ep0_mps = buf[7];
 
-    /* config descriptor (9 then full) */
+    /// \brief config descriptor (9 then full)
     if (xhci_control(dev_index, 0x80, 0x06, 0x0200, 0, 9, buf_phys) != 0) { serial_write("xhci: GET cfg9 failed\n"); return false; }
     uint16_t total = (uint16_t)(buf[2] | (buf[3] << 8));
     if (total > 4096) total = 4096;
@@ -579,19 +631,19 @@ static bool configure_device(struct xhci_dev *d)
     while (i + 2 <= total) {
         uint8_t len = buf[i], type = buf[i + 1];
         if (len == 0) break;
-        if (type == 0x04 && i + 9 <= total) {         /* INTERFACE */
-            if (!have_iface) {   /* record first interface's class triple */
+        if (type == 0x04 && i + 9 <= total) {         ///< \brief INTERFACE
+            if (!have_iface) {   ///< \brief record first interface's class triple
                 d->iclass = buf[i + 5]; d->isub = buf[i + 6]; d->iproto = buf[i + 7];
                 have_iface = true;
             }
-        } else if (type == 0x05 && i + 7 <= total && d->nep < MAX_EP) { /* ENDPOINT */
+        } else if (type == 0x05 && i + 7 <= total && d->nep < MAX_EP) { ///< \brief ENDPOINT
             uint8_t eaddr = buf[i + 2];
             uint8_t eattr = buf[i + 3] & 0x03u;
             bool in = (eaddr & 0x80u) != 0;
 
-            /* Only bulk (either dir) and interrupt-IN are supported; determine
-               the type BEFORE allocating a ring so unsupported endpoints don't
-               leak a page. */
+            /// \brief Only bulk (either dir) and interrupt-IN are supported; determine
+            /// the type BEFORE allocating a ring so unsupported endpoints don't
+            /// leak a page.
             uint8_t eptype;
             if      (eattr == 0x02) eptype = in ? EPTYPE_BULK_IN : EPTYPE_BULK_OUT;
             else if (eattr == 0x03 && in) eptype = EPTYPE_INTR_IN;
@@ -616,14 +668,14 @@ static bool configure_device(struct xhci_dev *d)
     }
     if (!have_iface) { serial_write("xhci: no interface\n"); return false; }
 
-    /* SET_CONFIGURATION */
+    /// \brief SET_CONFIGURATION
     if (xhci_control(dev_index, 0x00, 0x09, cfg_value, 0, 0, 0) != 0) { serial_write("xhci: SET_CONFIG failed\n"); return false; }
 
-    /* Configure Endpoint: A0 + every discovered endpoint. Re-parse descriptors
-       for mps/interval so we don't have to carry them in struct ep. */
+    /// \brief Configure Endpoint: A0 + every discovered endpoint. Re-parse descriptors
+    /// for mps/interval so we don't have to carry them in struct ep.
     memset(d->in_ctx, 0, 4096);
     uint32_t *ic = in_ctrl_ctx(d->in_ctx);
-    uint32_t add = 1u;   /* slot */
+    uint32_t add = 1u;   ///< \brief slot
     uint8_t max_dci = 1;
     for (int k = 0; k < d->nep; ++k) {
         add |= (1u << d->eps[k].dci);
@@ -634,7 +686,7 @@ static bool configure_device(struct xhci_dev *d)
     sc[0] = ((uint32_t)d->speed << 20) | ((uint32_t)max_dci << 27);
     sc[1] = ((uint32_t)d->root_port << 16);
 
-    /* second descriptor walk to fetch mps/interval per endpoint */
+    /// \brief second descriptor walk to fetch mps/interval per endpoint
     i = 0;
     while (i + 2 <= total) {
         uint8_t len = buf[i], type = buf[i + 1];
@@ -646,27 +698,27 @@ static bool configure_device(struct xhci_dev *d)
             uint8_t  einter = buf[i + 6];
             bool in = (eaddr & 0x80u) != 0;
             uint8_t dci = (uint8_t)(2u * (eaddr & 0x0fu) + (in ? 1u : 0u));
-            /* find the matching ep record */
+            /// \brief find the matching ep record
             struct ep *e = NULL;
             for (int k = 0; k < d->nep; ++k) if (d->eps[k].dci == dci) e = &d->eps[k];
             if (e) {
                 uint32_t *ec = ep_ctx(d->in_ctx, dci);
                 uint32_t interval = 0;
-                if (eattr == 0x03) {   /* interrupt: pick a safe interval */
+                if (eattr == 0x03) {   ///< \brief interrupt: pick a safe interval
                     interval = (d->speed >= 3)
-                        ? (einter ? (uint32_t)(einter - 1) : 3u)   /* HS/SS exponent */
-                        : 6u;                                       /* FS/LS ~8ms */
+                        ? (einter ? (uint32_t)(einter - 1) : 3u)   ///< \brief HS/SS exponent
+                        : 6u;                                       ///< \brief FS/LS ~8ms
                     if (interval > 15) interval = 15;
                 }
                 ec[0] = interval << 16;
                 ec[1] = ((uint32_t)e->type << 3) | (3u << 1) | ((uint32_t)emps << 16);
                 ec[2] = (uint32_t)(e->ring_phys | 1u);
                 ec[3] = (uint32_t)(e->ring_phys >> 32);
-                /* Max ESIT Payload (high 16) is only valid for periodic
-                   endpoints; leaving it non-zero for bulk trips a parameter
-                   error in Configure Endpoint. Set it only for interrupt. */
+                /// \brief Max ESIT Payload (high 16) is only valid for periodic
+                /// endpoints; leaving it non-zero for bulk trips a parameter
+                /// error in Configure Endpoint. Set it only for interrupt.
                 uint32_t max_esit = (eattr == 0x03) ? (uint32_t)emps : 0u;
-                ec[4] = (uint32_t)emps | (max_esit << 16);  /* avg trb len + ESIT */
+                ec[4] = (uint32_t)emps | (max_esit << 16);  ///< \brief avg trb len + ESIT
             }
         }
         i += len;
@@ -693,11 +745,13 @@ static bool configure_device(struct xhci_dev *d)
     return true;
 }
 
-/* ============================ init ====================================== */
+/// \brief init
+///
+/// \return Result of type int.
 int xhci_init(void)
 {
-    /* Idempotent: the controller is enumerated once; usb_init and usb_hid_init
-       both call this but only the first does the work. */
+    /// \brief Idempotent: the controller is enumerated once; usb_init and usb_hid_init
+    /// both call this but only the first does the work.
     static bool s_inited;
     if (s_inited) return s_ndev;
     s_inited = true;
@@ -744,7 +798,7 @@ int xhci_init(void)
     op_wr32(XOP_USBCMD, op_rd32(XOP_USBCMD) | USBCMD_RS);
     spin(50);
 
-    /* Enumerate every connected port. */
+    /// \brief Enumerate every connected port.
     for (uint8_t port = 1; port <= s_max_ports && s_ndev < MAX_DEV; ++port) {
         uint32_t speed = reset_port(port);
         if (speed == 0) continue;

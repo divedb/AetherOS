@@ -29,7 +29,7 @@ uint16_t ip_pseudo_checksum(uint32_t src_ip, uint32_t dst_ip,
     ph.dst   = dst_ip;
     ph.zero  = 0;
     ph.proto = proto;
-    ph.len   = (uint16_t)((seg_len >> 8) | (seg_len << 8)); /* htons */
+    ph.len   = (uint16_t)((seg_len >> 8) | (seg_len << 8)); ///< \brief htons
 
     uint32_t sum = 0;
     const uint8_t *p = (const uint8_t *)&ph;

@@ -10,26 +10,26 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
-/* ---- AHCI register layout ------------------------------------------------ */
+/// \brief AHCI register layout
 
-#define AHCI_GHC_AE     (1U << 31)  /* AHCI Enable */
-#define AHCI_GHC_HR     (1U << 0)   /* HBA Reset */
+#define AHCI_GHC_AE     (1U << 31)  ///< \brief AHCI Enable
+#define AHCI_GHC_HR     (1U << 0)   ///< \brief HBA Reset
 
-#define AHCI_PxCMD_ST   (1U << 0)   /* Start */
-#define AHCI_PxCMD_FRE  (1U << 4)   /* FIS Receive Enable */
-#define AHCI_PxCMD_FR   (1U << 14)  /* FIS Receive Running */
-#define AHCI_PxCMD_CR   (1U << 15)  /* Command List Running */
+#define AHCI_PxCMD_ST   (1U << 0)   ///< \brief Start
+#define AHCI_PxCMD_FRE  (1U << 4)   ///< \brief FIS Receive Enable
+#define AHCI_PxCMD_FR   (1U << 14)  ///< \brief FIS Receive Running
+#define AHCI_PxCMD_CR   (1U << 15)  ///< \brief Command List Running
 
 #define AHCI_PxTFD_BSY  (1U << 7)
 #define AHCI_PxTFD_DRQ  (1U << 3)
 #define AHCI_PxTFD_ERR  (1U << 0)
 
 #define AHCI_PxSSTS_DET_MASK  0xfU
-#define AHCI_PxSSTS_DET_PRES  3U    /* device present and comm established */
+#define AHCI_PxSSTS_DET_PRES  3U    ///< \brief device present and comm established
 #define AHCI_PxSSTS_IPM_SHIFT 8U
 #define AHCI_PxSSTS_IPM_ACTIVE 1U
 
-#define AHCI_SIG_ATA    0x00000101U  /* SATA drive */
+#define AHCI_SIG_ATA    0x00000101U  ///< \brief SATA drive
 #define AHCI_SIG_ATAPI  0xeb140101U
 
 #define FIS_TYPE_H2D    0x27U
@@ -39,7 +39,7 @@
 
 #define MAX_PORTS 32
 
-/* ---- MMIO structures (volatile, packed) ----------------------------------- */
+/// \brief MMIO structures (volatile, packed)
 
 typedef volatile struct {
     uint32_t clba;
@@ -81,20 +81,20 @@ typedef volatile struct {
     ahci_port_regs_t ports[MAX_PORTS];
 } __attribute__((packed)) ahci_hba_t;
 
-/* ---- DMA structures (non-volatile, must be cache-coherent) ---------------- */
+/// \brief DMA structures (non-volatile, must be cache-coherent)
 
 typedef struct {
-    uint16_t flags;    /* CFL[4:0], ATAPI, Write, Prefetch, Reset, BIST, Clear, PMP[15:12] */
-    uint16_t prdtl;    /* PRD table length in entries */
-    uint32_t prdbc;    /* PRD byte count transferred */
-    uint32_t ctba;     /* Command table base address low */
-    uint32_t ctbau;    /* Command table base address upper */
+    uint16_t flags;    ///< \brief CFL[4:0], ATAPI, Write, Prefetch, Reset, BIST, Clear, PMP[15:12]
+    uint16_t prdtl;    ///< \brief PRD table length in entries
+    uint32_t prdbc;    ///< \brief PRD byte count transferred
+    uint32_t ctba;     ///< \brief Command table base address low
+    uint32_t ctbau;    ///< \brief Command table base address upper
     uint32_t reserved[4];
 } __attribute__((packed)) ahci_cmd_header_t;
 
 typedef struct {
     uint8_t  fis_type;
-    uint8_t  pm_port_c; /* bits[3:0]=port, bit[7]=C */
+    uint8_t  pm_port_c; ///< \brief bits[3:0]=port, bit[7]=C
     uint8_t  command;
     uint8_t  feature_lo;
     uint8_t  lba0, lba1, lba2;
@@ -108,37 +108,39 @@ typedef struct {
 } __attribute__((packed)) ahci_fis_h2d_t;
 
 typedef struct {
-    uint32_t dba;      /* data base address low */
-    uint32_t dbau;     /* data base address high */
+    uint32_t dba;      ///< \brief data base address low
+    uint32_t dbau;     ///< \brief data base address high
     uint32_t reserved;
-    uint32_t dbc;      /* byte count (bit 31 = IRQ, bits 21:0 = count-1) */
+    uint32_t dbc;      ///< \brief byte count (bit 31 = IRQ, bits 21:0 = count-1)
 } __attribute__((packed)) ahci_prd_t;
 
 typedef struct {
-    uint8_t    cfis[64];   /* command FIS */
-    uint8_t    acmd[16];   /* ATAPI command */
+    uint8_t    cfis[64];   ///< \brief command FIS
+    uint8_t    acmd[16];   ///< \brief ATAPI command
     uint8_t    reserved[48];
-    ahci_prd_t prdt[1];    /* one PRD is enough for one 4K page */
+    ahci_prd_t prdt[1];    ///< \brief one PRD is enough for one 4K page
 } __attribute__((packed)) ahci_cmd_table_t;
 
-/* ---- Driver state --------------------------------------------------------- */
+/// \brief Driver state
 
 static ahci_hba_t *s_hba;
 static int s_first_disk = -1;
 
 struct port_state {
     bool present;
-    ahci_cmd_header_t *cmd_list;   /* virt ptr to 1-page command list */
+    ahci_cmd_header_t *cmd_list;   ///< \brief virt ptr to 1-page command list
     uint64_t           cmd_list_phys;
-    uint8_t           *fis_buf;    /* virt ptr to 1-page FIS receive area */
+    uint8_t           *fis_buf;    ///< \brief virt ptr to 1-page FIS receive area
     uint64_t           fis_phys;
-    ahci_cmd_table_t  *cmd_table;  /* virt ptr to 1-page command table */
+    ahci_cmd_table_t  *cmd_table;  ///< \brief virt ptr to 1-page command table
     uint64_t           cmd_table_phys;
 };
 
 static struct port_state s_ports[MAX_PORTS];
 
-/* ---- Helpers -------------------------------------------------------------- */
+/// \brief Helpers
+///
+/// \return Result of type uint64_t.
 
 static uint64_t direct_base(void)
 {
@@ -153,7 +155,7 @@ static void *phys_to_virt_ptr(uint64_t phys)
 static void port_stop(ahci_port_regs_t *p)
 {
     p->cmd &= ~(AHCI_PxCMD_ST | AHCI_PxCMD_FRE);
-    /* Wait for FR + CR to clear (up to ~500ms) */
+    /// \brief Wait for FR + CR to clear (up to ~500ms)
     for (int i = 0; i < 50000; ++i) {
         if (!(p->cmd & (AHCI_PxCMD_FR | AHCI_PxCMD_CR))) break;
         for (volatile int j = 0; j < 1000; ++j) {}
@@ -162,7 +164,7 @@ static void port_stop(ahci_port_regs_t *p)
 
 static void port_start(ahci_port_regs_t *p)
 {
-    /* Wait for CR to clear before setting ST. */
+    /// \brief Wait for CR to clear before setting ST.
     for (int i = 0; i < 50000; ++i) {
         if (!(p->cmd & AHCI_PxCMD_CR)) break;
         for (volatile int j = 0; j < 1000; ++j) {}
@@ -178,30 +180,33 @@ static bool port_is_present(ahci_port_regs_t *p)
     return (det == AHCI_PxSSTS_DET_PRES && ipm == AHCI_PxSSTS_IPM_ACTIVE);
 }
 
-/* ---- Port initialisation -------------------------------------------------- */
+/// \brief Port initialisation
+///
+/// \param port_idx Port idx.
+/// \return Result of type bool.
 
 static bool port_init(uint8_t port_idx)
 {
     ahci_port_regs_t *p = &s_hba->ports[port_idx];
 
     if (!port_is_present(p)) return false;
-    if (p->sig != AHCI_SIG_ATA) return false; /* only plain SATA disks */
+    if (p->sig != AHCI_SIG_ATA) return false; ///< \brief only plain SATA disks
 
     port_stop(p);
 
-    /* Allocate a page for the command list (32 headers * 32 bytes = 1024 bytes). */
+    /// \brief Allocate a page for the command list (32 headers * 32 bytes = 1024 bytes).
     uint64_t cl_phys = pmm_alloc_page();
     if (cl_phys == PMM_ALLOC_FAILED) return false;
     ahci_cmd_header_t *cl = phys_to_virt_ptr(cl_phys);
     memset(cl, 0, 4096);
 
-    /* Allocate a page for the FIS receive area. */
+    /// \brief Allocate a page for the FIS receive area.
     uint64_t fis_phys = pmm_alloc_page();
     if (fis_phys == PMM_ALLOC_FAILED) { pmm_free_page(cl_phys); return false; }
     uint8_t *fis = phys_to_virt_ptr(fis_phys);
     memset(fis, 0, 4096);
 
-    /* Allocate a page for the command table (one slot). */
+    /// \brief Allocate a page for the command table (one slot).
     uint64_t ct_phys = pmm_alloc_page();
     if (ct_phys == PMM_ALLOC_FAILED) {
         pmm_free_page(cl_phys);
@@ -211,18 +216,18 @@ static bool port_init(uint8_t port_idx)
     ahci_cmd_table_t *ct = phys_to_virt_ptr(ct_phys);
     memset(ct, 0, 4096);
 
-    /* Wire command header 0 to the command table. */
+    /// \brief Wire command header 0 to the command table.
     cl[0].ctba  = (uint32_t)(ct_phys & 0xffffffffU);
     cl[0].ctbau = (uint32_t)(ct_phys >> 32);
 
-    /* Program port registers. */
+    /// \brief Program port registers.
     p->clba  = (uint32_t)(cl_phys & 0xffffffffU);
     p->clbau = (uint32_t)(cl_phys >> 32);
     p->fb    = (uint32_t)(fis_phys & 0xffffffffU);
     p->fbu   = (uint32_t)(fis_phys >> 32);
-    p->is    = 0xffffffffU; /* clear interrupts */
-    p->serr  = 0xffffffffU; /* clear errors */
-    p->ie    = 0;           /* polling mode, no IRQs */
+    p->is    = 0xffffffffU; ///< \brief clear interrupts
+    p->serr  = 0xffffffffU; ///< \brief clear errors
+    p->ie    = 0;           ///< \brief polling mode, no IRQs
 
     s_ports[port_idx].present        = true;
     s_ports[port_idx].cmd_list       = cl;
@@ -240,11 +245,13 @@ static bool port_init(uint8_t port_idx)
     return true;
 }
 
-/* ---- Public API ----------------------------------------------------------- */
+/// \brief Public API
+///
+/// \return Result of type bool.
 
 bool ahci_init(void)
 {
-    struct pci_addr addr = pci_find_class(0x01, 0x06); /* Mass Storage, AHCI */
+    struct pci_addr addr = pci_find_class(0x01, 0x06); ///< \brief Mass Storage, AHCI
     if (!addr.valid) {
         serial_write("ahci: no AHCI controller found\n");
         return false;
@@ -268,7 +275,7 @@ bool ahci_init(void)
 
     s_hba = (ahci_hba_t *)(uintptr_t)(direct_base() + abar_phys);
 
-    /* Enable AHCI mode. */
+    /// \brief Enable AHCI mode.
     s_hba->ghc |= AHCI_GHC_AE;
 
     uint32_t pi = s_hba->pi;
@@ -293,18 +300,18 @@ int ahci_first_disk(void)
 bool ahci_read_sectors(uint8_t port, uint64_t lba, uint16_t count, void *buf)
 {
     if (!s_ports[port].present) return false;
-    if (count == 0 || count > 8) return false; /* max 4096 bytes = 8 sectors */
+    if (count == 0 || count > 8) return false; ///< \brief max 4096 bytes = 8 sectors
 
     ahci_port_regs_t  *p  = &s_hba->ports[port];
     ahci_cmd_header_t *cl = s_ports[port].cmd_list;
     ahci_cmd_table_t  *ct = s_ports[port].cmd_table;
 
-    /* Ensure port is not busy. */
+    /// \brief Ensure port is not busy.
     uint32_t tfd = p->tfd;
     if (tfd & (AHCI_PxTFD_BSY | AHCI_PxTFD_DRQ)) return false;
 
-    /* Build PRD entry pointing to caller's buffer.
-       The caller must pass a pointer whose physical address we can compute. */
+    /// \brief Build PRD entry pointing to caller's buffer.
+    /// The caller must pass a pointer whose physical address we can compute.
     uint64_t buf_virt = (uint64_t)(uintptr_t)buf;
     uint64_t buf_phys = buf_virt - direct_base();
 
@@ -312,15 +319,15 @@ bool ahci_read_sectors(uint8_t port, uint64_t lba, uint16_t count, void *buf)
     ct->prdt[0].dba  = (uint32_t)(buf_phys & 0xffffffffU);
     ct->prdt[0].dbau = (uint32_t)(buf_phys >> 32);
     ct->prdt[0].reserved = 0;
-    ct->prdt[0].dbc  = (byte_count - 1) & 0x3fffffU; /* no IRQ */
+    ct->prdt[0].dbc  = (byte_count - 1) & 0x3fffffU; ///< \brief no IRQ
 
-    /* Build H2D FIS in the command table. */
+    /// \brief Build H2D FIS in the command table.
     ahci_fis_h2d_t *fis = (ahci_fis_h2d_t *)ct->cfis;
     memset(ct->cfis, 0, 64);
     fis->fis_type   = FIS_TYPE_H2D;
-    fis->pm_port_c  = 0x80U; /* C=1: command */
+    fis->pm_port_c  = 0x80U; ///< \brief C=1: command
     fis->command    = ATA_CMD_READ_DMA_EXT;
-    fis->device     = 0x40U; /* LBA mode */
+    fis->device     = 0x40U; ///< \brief LBA mode
     fis->lba0       = (uint8_t)(lba);
     fis->lba1       = (uint8_t)(lba >> 8);
     fis->lba2       = (uint8_t)(lba >> 16);
@@ -330,21 +337,22 @@ bool ahci_read_sectors(uint8_t port, uint64_t lba, uint16_t count, void *buf)
     fis->count_lo   = (uint8_t)(count);
     fis->count_hi   = (uint8_t)(count >> 8);
 
-    /* Build command header (slot 0). */
-    cl[0].flags  = (5U) /* CFL=5 DWORDs for H2D */
-                 | (0U << 6) /* read, not write */;
+    /// \brief Build command header (slot 0).
+    cl[0].flags  = (5U) ///< \brief CFL=5 DWORDs for H2D
+                 /// \brief read, not write
+                 | (0U << 6)  ;
     cl[0].prdtl  = 1;
     cl[0].prdbc  = 0;
 
-    /* Issue command in slot 0. */
+    /// \brief Issue command in slot 0.
     p->is = 0xffffffffU;
     p->ci = 1U;
 
-    /* Poll until slot 0 is cleared or error. */
+    /// \brief Poll until slot 0 is cleared or error.
     for (uint32_t i = 0; i < 1000000U; ++i) {
         if (!(p->ci & 1U)) {
-            /* Check for error. */
-            if (p->is & (1U << 30)) return false; /* task file error */
+            /// \brief Check for error.
+            if (p->is & (1U << 30)) return false; ///< \brief task file error
             return true;
         }
         if (p->tfd & AHCI_PxTFD_ERR) return false;
@@ -391,7 +399,7 @@ bool ahci_write_sectors(uint8_t port, uint64_t lba, uint16_t count, const void *
     fis->count_lo  = (uint8_t)(count);
     fis->count_hi  = (uint8_t)(count >> 8);
 
-    cl[0].flags = (5U) | (1U << 6); /* CFL=5, write bit */
+    cl[0].flags = (5U) | (1U << 6); ///< \brief CFL=5, write bit
     cl[0].prdtl = 1;
     cl[0].prdbc = 0;
 

@@ -54,10 +54,12 @@ void idt_install_gate(uint8_t vector, void (*handler)(void), uint8_t ist)
 	idt[vector].ist = ist;
 }
 
-/* The IDT itself is shared -- every CPU wants the same handlers -- but IDTR is a
-   per-CPU register, so each CPU must execute its own lidt.  An AP that skipped
-   this ran with the IDTR left by INIT (base 0, limit 0xffff), so the first
-   interrupt or exception on that core would have been fatal. */
+/// \brief The IDT itself is shared -- every CPU wants the same handlers -- but IDTR is a
+/// per-CPU register, so each CPU must execute its own lidt.  An AP that skipped
+/// this ran with the IDTR left by INIT (base 0, limit 0xffff), so the first
+/// interrupt or exception on that core would have been fatal.
+///
+/// \return No value.
 void x86_64_idt_load(void)
 {
 	struct idtr idtr = {
@@ -72,7 +74,7 @@ void x86_64_idt_init(void)
 	for (uint8_t vector = 0; vector < 32U; ++vector) {
 		idt_set_gate(vector, x86_64_isr_stub_table[vector]);
 	}
-	idt[8].ist = 1;  /* #DF uses IST1 so a corrupt RSP doesn't triple-fault */
+	idt[8].ist = 1;  ///< \brief #DF uses IST1 so a corrupt RSP doesn't triple-fault
 
 	x86_64_idt_load();
 }
@@ -88,9 +90,9 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 {
 	int user_mode = (frame->cs & 3U) == 3U;
 
-	/* Kernel-mode fault inside a user-copy routine (copy_to/from_user): recover
-	   via the exception table and return an error instead of panicking. Covers
-	   #PF (14, unmapped page) and #GP (13, non-canonical user pointer). */
+	/// \brief Kernel-mode fault inside a user-copy routine (copy_to/from_user): recover
+	/// via the exception table and return an error instead of panicking. Covers
+	/// #PF (14, unmapped page) and #GP (13, non-canonical user pointer).
 	if (!user_mode && (frame->vector == 14U || frame->vector == 13U)) {
 		uint64_t fixup = extable_lookup(frame->rip);
 		if (fixup != 0) {

@@ -9,16 +9,16 @@ void test_heap_run(void)
 {
 	ktest_suite("heap");
 
-	/* basic allocation returns non-NULL */
+	/// \brief basic allocation returns non-NULL
 	void *a = kmalloc(64);
 	KTEST_ASSERT(a != NULL);
 
-	/* two allocations must not overlap */
+	/// \brief two allocations must not overlap
 	void *b = kmalloc(64);
 	KTEST_ASSERT(b != NULL);
 	KTEST_ASSERT((char *)b >= (char *)a + 64U);
 
-	/* memory is writable */
+	/// \brief memory is writable
 	volatile uint64_t *pa = (volatile uint64_t *)a;
 	volatile uint64_t *pb = (volatile uint64_t *)b;
 	*pa = 0xaaaaaaaaaaaaaaULL;
@@ -26,18 +26,18 @@ void test_heap_run(void)
 	KTEST_ASSERT(*pa == 0xaaaaaaaaaaaaaaULL);
 	KTEST_ASSERT(*pb == 0xbbbbbbbbbbbbbbULL);
 
-	/* free then re-allocate the same size — must reuse (no leak) */
+	/// \brief free then re-allocate the same size — must reuse (no leak)
 	kfree(b);
 	void *c = kmalloc(64);
 	KTEST_ASSERT(c != NULL);
 
-	/* NULL free is a no-op */
+	/// \brief NULL free is a no-op
 	kfree(NULL);
 
-	/* kmalloc(0) returns NULL */
+	/// \brief kmalloc(0) returns NULL
 	KTEST_ASSERT(kmalloc(0) == NULL);
 
-	/* large allocation spanning multiple pages */
+	/// \brief large allocation spanning multiple pages
 	void *big = kmalloc(8192);
 	KTEST_ASSERT(big != NULL);
 	volatile uint8_t *bp = (volatile uint8_t *)big;
@@ -52,7 +52,7 @@ void test_heap_run(void)
 	kfree(c);
 	kfree(a);
 
-	/* after freeing everything, a fresh allocation should succeed */
+	/// \brief after freeing everything, a fresh allocation should succeed
 	void *d = kmalloc(128);
 	KTEST_ASSERT(d != NULL);
 	kfree(d);

@@ -18,7 +18,7 @@ bool cred_setuid(cred_t *c, uint32_t new_uid)
         return true;
     }
     if (new_uid == c->uid || new_uid == c->suid) {
-        c->euid = new_uid;  /* effective-only change */
+        c->euid = new_uid;  ///< \brief effective-only change
         return true;
     }
     return false;
@@ -60,13 +60,13 @@ bool cred_setegid(cred_t *c, uint32_t new_gid)
 bool cred_check(const cred_t *c, uint32_t fuid, uint32_t fgid,
                 uint16_t mode, uint8_t access)
 {
-    /* root can do anything. */
+    /// \brief root can do anything.
     if (c->euid == 0) return true;
 
     uint8_t bits;
-    if (c->euid == fuid)      bits = (uint8_t)((mode >> 6) & 7U); /* owner */
-    else if (c->egid == fgid) bits = (uint8_t)((mode >> 3) & 7U); /* group */
-    else                      bits = (uint8_t)(mode & 7U);         /* other */
+    if (c->euid == fuid)      bits = (uint8_t)((mode >> 6) & 7U); ///< \brief owner
+    else if (c->egid == fgid) bits = (uint8_t)((mode >> 3) & 7U); ///< \brief group
+    else                      bits = (uint8_t)(mode & 7U);         ///< \brief other
 
     return (bits & access) == access;
 }

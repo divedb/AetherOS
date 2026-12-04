@@ -4,8 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Run the DHCP DISCOVER→OFFER→REQUEST→ACK sequence.
-   Polls the NIC internally.  Returns true if configuration was obtained. */
+/// \brief Run the DHCP DISCOVER→OFFER→REQUEST→ACK sequence.
+/// Polls the NIC internally.  Returns true if configuration was obtained.
+///
+/// \return true if configuration was obtained.
 bool dhcp_discover(void);
 
 #endif

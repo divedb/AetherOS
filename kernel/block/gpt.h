@@ -12,8 +12,13 @@ typedef struct {
     uint8_t  type_guid[16];
 } gpt_partition_t;
 
-/* Read the GPT from `dev` and fill `parts[0..max-1]`.
-   Returns the number of valid partitions found (up to `max`). */
+/// \brief Read the GPT from `dev` and fill `parts[0..max-1]`.
+/// Returns the number of valid partitions found (up to `max`).
+///
+/// \param dev Device handle.
+/// \param parts Parts.
+/// \param max Max.
+/// \return the number of valid partitions found (up to `max`).
 int gpt_read(blkdev_t *dev, gpt_partition_t *parts, int max);
 
 #endif

@@ -9,11 +9,15 @@ static uint32_t s_width;
 static uint32_t s_height;
 static uint32_t s_stride;
 
-/* Called from kernel_main after fb_init. */
+/// \brief Called from kernel_main after fb_init.
+///
+/// \return No value.
 void fb_draw_init(void)
 {
-    /* Read state set by fb_init via the same statics.
-       We re-read from a global symbol exposed by fb.c. */
+    /// \brief Read state set by fb_init via the same statics.
+    /// We re-read from a global symbol exposed by fb.c.
+    ///
+    /// \return Result of type volatile uint32_t *.
     extern volatile uint32_t *fb_get_base(void);
     extern uint32_t fb_get_width(void);
     extern uint32_t fb_get_height(void);

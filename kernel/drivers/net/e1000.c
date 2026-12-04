@@ -12,7 +12,7 @@
 #include "mm/vmm.h"
 #include "core/spinlock.h"
 
-/* ---- e1000 register offsets ---------------------------------------------- */
+/// \brief e1000 register offsets
 #define E1000_CTRL    0x0000U
 #define E1000_STATUS  0x0008U
 #define E1000_EECD    0x0010U
@@ -35,42 +35,42 @@
 #define E1000_TDT     0x3818U
 #define E1000_RAL0    0x5400U
 #define E1000_RAH0    0x5404U
-#define E1000_MTA     0x5200U  /* Multicast Table Array (128 entries) */
+#define E1000_MTA     0x5200U  ///< \brief Multicast Table Array (128 entries)
 
-/* CTRL bits */
-#define CTRL_SLU      (1U << 6)   /* Set Link Up */
-#define CTRL_RST      (1U << 26)  /* Device Reset */
+/// \brief CTRL bits
+#define CTRL_SLU      (1U << 6)   ///< \brief Set Link Up
+#define CTRL_RST      (1U << 26)  ///< \brief Device Reset
 
-/* RCTL bits */
+/// \brief RCTL bits
 #define RCTL_EN       (1U << 1)
-#define RCTL_UPE      (1U << 3)   /* Unicast Promisc */
-#define RCTL_MPE      (1U << 4)   /* Multicast Promisc */
-#define RCTL_LPE      (1U << 5)   /* Long Packet Enable */
-#define RCTL_BAM      (1U << 15)  /* Broadcast Accept Mode */
-#define RCTL_BSIZE_2K 0U          /* 2K buffer size (bits 17:16 = 00) */
-#define RCTL_SECRC    (1U << 26)  /* Strip Ethernet CRC */
+#define RCTL_UPE      (1U << 3)   ///< \brief Unicast Promisc
+#define RCTL_MPE      (1U << 4)   ///< \brief Multicast Promisc
+#define RCTL_LPE      (1U << 5)   ///< \brief Long Packet Enable
+#define RCTL_BAM      (1U << 15)  ///< \brief Broadcast Accept Mode
+#define RCTL_BSIZE_2K 0U          ///< \brief 2K buffer size (bits 17:16 = 00)
+#define RCTL_SECRC    (1U << 26)  ///< \brief Strip Ethernet CRC
 
-/* TCTL bits */
+/// \brief TCTL bits
 #define TCTL_EN       (1U << 1)
-#define TCTL_PSP      (1U << 3)   /* Pad Short Packets */
+#define TCTL_PSP      (1U << 3)   ///< \brief Pad Short Packets
 #define TCTL_CT_DEF   (0x10U << 4)
 #define TCTL_COLD_DEF (0x40U << 12)
 
-/* TX descriptor CMD bits */
-#define TX_CMD_EOP    0x01U  /* End of Packet */
-#define TX_CMD_IFCS   0x02U  /* Insert FCS */
-#define TX_CMD_RS     0x08U  /* Report Status */
+/// \brief TX descriptor CMD bits
+#define TX_CMD_EOP    0x01U  ///< \brief End of Packet
+#define TX_CMD_IFCS   0x02U  ///< \brief Insert FCS
+#define TX_CMD_RS     0x08U  ///< \brief Report Status
 
-/* RX/TX descriptor status */
-#define DESC_STATUS_DD  0x01U  /* Descriptor Done */
-#define DESC_STATUS_EOP 0x02U  /* End of Packet */
+/// \brief RX/TX descriptor status
+#define DESC_STATUS_DD  0x01U  ///< \brief Descriptor Done
+#define DESC_STATUS_EOP 0x02U  ///< \brief End of Packet
 
-/* Ring sizes (must be multiples of 8) */
+/// \brief Ring sizes (must be multiples of 8)
 #define RX_RING_SIZE  32U
 #define TX_RING_SIZE  32U
 #define RX_BUF_SIZE   2048U
 
-/* ---- descriptor types ---------------------------------------------------- */
+/// \brief descriptor types
 
 typedef struct {
     uint64_t addr;
@@ -91,15 +91,15 @@ typedef struct {
     uint16_t special;
 } __attribute__((packed)) tx_desc_t;
 
-/* ---- driver state --------------------------------------------------------- */
+/// \brief driver state
 
 static volatile uint32_t *s_mmio;
 static uint64_t           s_dmap;
 
-/* Descriptor rings are written by the NIC via DMA.  Without volatile, -O2
-   hoists the status-bit load out of the completion poll below and the loop
-   spins on a stale value — it happens to work in QEMU only because the
-   descriptor is usually already done on the first read. */
+/// \brief Descriptor rings are written by the NIC via DMA.  Without volatile, -O2
+/// hoists the status-bit load out of the completion poll below and the loop
+/// spins on a stale value — it happens to work in QEMU only because the
+/// descriptor is usually already done on the first read.
 static volatile rx_desc_t *s_rx_ring;
 static uint64_t   s_rx_ring_phys;
 static uint8_t   *s_rx_bufs[RX_RING_SIZE];
@@ -108,13 +108,16 @@ static uint32_t   s_rx_tail;
 
 static volatile tx_desc_t *s_tx_ring;
 static uint64_t   s_tx_ring_phys;
-static uint8_t   *s_tx_buf;   /* one shared 4096-byte TX buffer */
+static uint8_t   *s_tx_buf;   ///< \brief one shared 4096-byte TX buffer
 static uint64_t   s_tx_buf_phys;
 static uint32_t   s_tx_tail;
 
 static nic_t      s_nic;
 
-/* ---- MMIO helpers --------------------------------------------------------- */
+/// \brief MMIO helpers
+///
+/// \param reg Register offset.
+/// \return Result of type uint32_t.
 
 static uint32_t e_read(uint32_t reg)
 {
@@ -131,14 +134,19 @@ static void *pv(uint64_t phys)
     return (void *)(uintptr_t)(s_dmap + phys);
 }
 
-/* ---- NIC ops ------------------------------------------------------------- */
+/// \brief NIC ops
+///
+/// \param self Self.
+/// \param data Data to process.
+/// \param len Length in bytes.
+/// \return Result of type bool.
 
 static bool e1000_nic_send(nic_t *self, const void *data, uint16_t len)
 {
     (void)self;
     if (len > 1518) return false;
 
-    /* Copy into TX buffer. */
+    /// \brief Copy into TX buffer.
     memcpy(s_tx_buf, data, len);
 
     uint32_t idx = s_tx_tail;
@@ -150,7 +158,7 @@ static bool e1000_nic_send(nic_t *self, const void *data, uint16_t len)
     s_tx_tail = (idx + 1) % TX_RING_SIZE;
     e_write(E1000_TDT, s_tx_tail);
 
-    /* Poll for completion. */
+    /// \brief Poll for completion.
     for (uint32_t i = 0; i < 100000U; ++i) {
         if (s_tx_ring[idx].status & DESC_STATUS_DD) return true;
         for (volatile int j = 0; j < 10; ++j) {}
@@ -158,8 +166,8 @@ static bool e1000_nic_send(nic_t *self, const void *data, uint16_t len)
     return false;
 }
 
-/* Serializes RX-ring consumption: the net poll thread and (during connect) the
-   TCP polling thread both call this, racing s_rx_tail and the RDT register. */
+/// \brief Serializes RX-ring consumption: the net poll thread and (during connect) the
+/// TCP polling thread both call this, racing s_rx_tail and the RDT register.
 static spinlock_t s_rx_lock = SPINLOCK_INIT;
 
 static uint16_t e1000_nic_recv(nic_t *self, void *buf, uint16_t max_len)
@@ -167,7 +175,7 @@ static uint16_t e1000_nic_recv(nic_t *self, void *buf, uint16_t max_len)
     (void)self;
     uint64_t f = spinlock_acquire_irqsave(&s_rx_lock);
 
-    /* Walk from our tail to head. */
+    /// \brief Walk from our tail to head.
     uint32_t tail = s_rx_tail;
     if (tail == (e_read(E1000_RDH) % RX_RING_SIZE)) {
         spinlock_release_irqrestore(&s_rx_lock, f);
@@ -179,7 +187,7 @@ static uint16_t e1000_nic_recv(nic_t *self, void *buf, uint16_t max_len)
         spinlock_release_irqrestore(&s_rx_lock, f);
         return 0;
     }
-    if (!(d->status & DESC_STATUS_EOP)) { /* drop multi-fragment packets */
+    if (!(d->status & DESC_STATUS_EOP)) { ///< \brief drop multi-fragment packets
         d->status = 0;
         d->addr   = s_rx_buf_phys[tail];
         s_rx_tail = (tail + 1) % RX_RING_SIZE;
@@ -192,7 +200,7 @@ static uint16_t e1000_nic_recv(nic_t *self, void *buf, uint16_t max_len)
     if (len > max_len) len = max_len;
     memcpy(buf, s_rx_bufs[tail], len);
 
-    /* Give the descriptor back to hardware. */
+    /// \brief Give the descriptor back to hardware.
     d->status = 0;
     d->addr   = s_rx_buf_phys[tail];
     s_rx_tail = (tail + 1) % RX_RING_SIZE;
@@ -202,11 +210,13 @@ static uint16_t e1000_nic_recv(nic_t *self, void *buf, uint16_t max_len)
     return len;
 }
 
-/* ---- Initialisation ------------------------------------------------------- */
+/// \brief Initialisation
+///
+/// \return Result of type bool.
 
 bool e1000_init(void)
 {
-    /* Find e1000: PCI class 0x02 (Network), subclass 0x00 (Ethernet). */
+    /// \brief Find e1000: PCI class 0x02 (Network), subclass 0x00 (Ethernet).
     struct pci_addr pci = pci_find_class(0x02, 0x00);
     if (!pci.valid) {
         serial_write("e1000: no Ethernet controller found\n");
@@ -229,23 +239,23 @@ bool e1000_init(void)
     s_dmap  = vmm_direct_map_base();
     s_mmio  = (volatile uint32_t *)(uintptr_t)(s_dmap + bar0);
 
-    /* Reset the device. */
+    /// \brief Reset the device.
     e_write(E1000_CTRL, e_read(E1000_CTRL) | CTRL_RST);
     for (volatile int i = 0; i < 100000; ++i) {}
     while (e_read(E1000_CTRL) & CTRL_RST) {}
 
-    /* Set link up. */
+    /// \brief Set link up.
     e_write(E1000_CTRL, e_read(E1000_CTRL) | CTRL_SLU);
 
-    /* Mask all interrupts. */
+    /// \brief Mask all interrupts.
     e_write(E1000_IMC, 0xffffffffU);
     (void)e_read(E1000_ICR);
 
-    /* Clear multicast table. */
+    /// \brief Clear multicast table.
     for (uint32_t i = 0; i < 128; ++i)
         e_write(E1000_MTA + i * 4, 0);
 
-    /* Read MAC from RAL0/RAH0. */
+    /// \brief Read MAC from RAL0/RAH0.
     uint32_t ral = e_read(E1000_RAL0);
     uint32_t rah = e_read(E1000_RAH0);
     s_nic.mac[0] = (uint8_t)(ral);
@@ -258,11 +268,11 @@ bool e1000_init(void)
     serial_write("e1000: MAC ");
     for (int i = 0; i < 6; ++i) {
         if (i) serial_write(":");
-        serial_write_hex(s_nic.mac[i]); /* prints 16 hex chars, trim later */
+        serial_write_hex(s_nic.mac[i]); ///< \brief prints 16 hex chars, trim later
     }
     serial_write("\n");
 
-    /* ---- Set up RX ring ---- */
+    /// \brief Set up RX ring
     uint64_t rx_ring_phys = pmm_alloc_page();
     if (rx_ring_phys == PMM_ALLOC_FAILED) return false;
     s_rx_ring      = pv(rx_ring_phys);
@@ -288,7 +298,7 @@ bool e1000_init(void)
             RCTL_EN | RCTL_UPE | RCTL_MPE | RCTL_BAM |
             RCTL_BSIZE_2K | RCTL_SECRC);
 
-    /* ---- Set up TX ring ---- */
+    /// \brief Set up TX ring
     uint64_t tx_ring_phys = pmm_alloc_page();
     if (tx_ring_phys == PMM_ALLOC_FAILED) return false;
     s_tx_ring      = pv(tx_ring_phys);

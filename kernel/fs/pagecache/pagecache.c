@@ -8,10 +8,10 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
-/* Global LRU of cached pages, most recently used at the head.  All clean
-   outside an in-progress write (write-through), so eviction from the tail
-   only ever frees pages whose content already matches disk. */
-#define PAGE_CACHE_MAX 1024u   /* 4 MiB of cached data */
+/// \brief Global LRU of cached pages, most recently used at the head.  All clean
+/// outside an in-progress write (write-through), so eviction from the tail
+/// only ever frees pages whose content already matches disk.
+#define PAGE_CACHE_MAX 1024u   ///< \brief 4 MiB of cached data
 
 static vfs_page_t *lru_head;
 static vfs_page_t *lru_tail;
@@ -72,25 +72,32 @@ static void mapping_unlink_page(vfs_mapping_t *m, vfs_page_t *p)
     kfree(p);
 }
 
-/* Free the least recently used pages until under the cap.  Never touches a
-   page with a pending dirty range: those exist only inside a write, whose
-   page is written through before the next allocation can run. */
+/// \brief Free the least recently used pages until under the cap.  Never touches a
+/// page with a pending dirty range: those exist only inside a write, whose
+/// page is written through before the next allocation can run.
+///
+/// \return No value.
 static void cache_shrink(void)
 {
     while (lru_count > PAGE_CACHE_MAX) {
         vfs_page_t *p = lru_tail;
         if (!p) return;
         if (p->dirty_from != UINT32_MAX) {
-            /* Dirty tail: can't happen today (write-through frees dirty
-               before the next alloc); refuse rather than corrupt. */
+            /// \brief Dirty tail: can't happen today (write-through frees dirty
+            /// before the next alloc); refuse rather than corrupt.
             return;
         }
         mapping_unlink_page(p->mapping, p);
     }
 }
 
-/* Get-or-create the page at `index`, filled from disk unless the caller
-   promises to overwrite all of it. */
+/// \brief Get-or-create the page at `index`, filled from disk unless the caller
+/// promises to overwrite all of it.
+///
+/// \param m M.
+/// \param index Index.
+/// \param fill Fill.
+/// \return Result of type vfs_page_t *.
 static vfs_page_t *page_get(vfs_mapping_t *m, uint64_t index, bool fill)
 {
     vfs_page_t *p = mapping_find(m, index);
@@ -126,7 +133,13 @@ static vfs_page_t *page_get(vfs_mapping_t *m, uint64_t index, bool fill)
     return p;
 }
 
-/* ---- generic block helpers ------------------------------------------------- */
+/// \brief generic block helpers
+///
+/// \param m M.
+/// \param page Page descriptor.
+/// \param inode Inode to operate on.
+/// \param get_block Get block.
+/// \return Result of type int.
 
 int block_read_full_page(vfs_mapping_t *m, vfs_page_t *page,
                          void *inode, vfs_get_block_t get_block)
@@ -141,7 +154,7 @@ int block_read_full_page(vfs_mapping_t *m, vfs_page_t *page,
         uint32_t bno = 0;
         if (!get_block(m, inode, file_blk, &bno, false)) return -VFS_EIO;
         if (bno == 0) {
-            memset(page->addr + off, 0, bs);   /* hole: implicit zeros */
+            memset(page->addr + off, 0, bs);   ///< \brief hole: implicit zeros
         } else {
             uint32_t secs = bs / 512u;
             if (!blkdev_read(dev, lba0 + (uint64_t)bno * secs, secs,
@@ -185,10 +198,10 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
     vfs_mapping_t *m = node->mapping;
     const uint8_t *src = (const uint8_t *)buf;
     uint64_t done = 0;
-    /* The node's size after this write is the end of the last span the
-       filesystem persisted, never simply what was asked for: a write that
-       stops part-way (full disk) must not advertise bytes the disk never
-       took, in the returned count or in the node. */
+    /// \brief The node's size after this write is the end of the last span the
+    /// filesystem persisted, never simply what was asked for: a write that
+    /// stops part-way (full disk) must not advertise bytes the disk never
+    /// took, in the returned count or in the node.
     uint64_t persisted = node->size;
 
     while (done < size) {
@@ -198,8 +211,8 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
         uint32_t n = VFS_PAGE_SIZE - pin;
         if (n > size - done) n = size - done;
 
-        /* write_begin's rule: a partial overwrite must see what it does not
-           replace, so the page is filled first unless fully covered. */
+        /// \brief write_begin's rule: a partial overwrite must see what it does not
+        /// replace, so the page is filled first unless fully covered.
         bool full = (pin == 0 && n == VFS_PAGE_SIZE);
         vfs_page_t *p = page_get(m, idx, !full);
         if (!p) return done ? (int64_t)done : -VFS_EIO;
@@ -213,24 +226,24 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
             if (pin + n > p->dirty_to) p->dirty_to = pin + n;
         }
 
-        /* Write-through: persist before the next page_get can evict.  On
-           failure writepage lowers dirty_to to what it kept of the span. */
+        /// \brief Write-through: persist before the next page_get can evict.  On
+        /// failure writepage lowers dirty_to to what it kept of the span.
         int err = m->a_ops->writepage(m, p);
         uint64_t end = ((uint64_t)idx << VFS_PAGE_SHIFT) + p->dirty_to;
         p->dirty_from = UINT32_MAX;
         p->dirty_to   = 0;
-        /* Only the part of the page inside this write's span counts, and only
-           ahead of where the span started: a page whose first block failed
-           contributes nothing, however far into the file it sits. */
+        /// \brief Only the part of the page inside this write's span counts, and only
+        /// ahead of where the span started: a page whose first block failed
+        /// contributes nothing, however far into the file it sits.
         if (end > cur) {
             if (end - cur > n) end = cur + n;
             if (end > persisted) persisted = end;
         }
 
         if (err != 0) {
-            /* Report what the filesystem actually kept: a short write must
-               not advertise bytes the disk never took, in the returned count
-               or in the node's size. */
+            /// \brief Report what the filesystem actually kept: a short write must
+            /// not advertise bytes the disk never took, in the returned count
+            /// or in the node's size.
             node->size = persisted;
             if (end > cur) done += end - cur;
             return done ? (int64_t)done : err;
@@ -241,7 +254,11 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
     return (int64_t)done;
 }
 
-/* ---- directory blocks through the cache ------------------------------------ */
+/// \brief directory blocks through the cache
+///
+/// \param node Filesystem node.
+/// \param blk Blk.
+/// \return Result of type uint8_t *.
 
 uint8_t *dir_block_data(vfs_node_t *node, uint32_t blk)
 {
@@ -267,7 +284,10 @@ int dir_block_dirty(vfs_node_t *node, uint32_t blk)
     return r;
 }
 
-/* ---- mapping lifecycle ------------------------------------------------------ */
+/// \brief mapping lifecycle
+///
+/// \param node Filesystem node.
+/// \return No value.
 
 void vfs_mapping_invalidate(vfs_node_t *node)
 {

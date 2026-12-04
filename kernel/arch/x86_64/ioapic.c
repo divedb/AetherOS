@@ -6,32 +6,36 @@
 #include "drivers/tty/serial.h"
 #include "mm/vmm.h"
 
-/* ---- IOAPIC MMIO layout ----------------------------------------------- */
+/// \brief IOAPIC MMIO layout
 
-/* Two 32-bit registers at the IOAPIC base. */
-#define IOREGSEL_OFF  0x00U   /* index register */
-#define IOWIN_OFF     0x10U   /* data window    */
+/// \brief Two 32-bit registers at the IOAPIC base.
+#define IOREGSEL_OFF  0x00U   ///< \brief index register
+#define IOWIN_OFF     0x10U   ///< \brief data window
 
-/* IOAPIC indirect registers. */
+/// \brief IOAPIC indirect registers.
 #define IOAPIC_ID_REG     0x00U
 #define IOAPIC_VER_REG    0x01U
-#define IOAPIC_REDIR_BASE 0x10U   /* 0x10 + 2*n = low word of entry n */
+#define IOAPIC_REDIR_BASE 0x10U   ///< \brief 0x10 + 2*n = low word of entry n
 
-/* Redirection entry bits. */
+/// \brief Redirection entry bits.
 #define REDIR_MASKED      (1U << 16U)
 #define REDIR_LEVEL       (1U << 15U)
 #define REDIR_ACTIVE_LOW  (1U << 13U)
 #define REDIR_LOGICAL     (1U << 11U)
 
-/* ---- Module state ----------------------------------------------------- */
+/// \brief Module state
 
-#define IOAPIC_VIRT_BASE 0xffffa00000001000ULL  /* one page after LAPIC */
+#define IOAPIC_VIRT_BASE 0xffffa00000001000ULL  ///< \brief one page after LAPIC
 
 static volatile uint32_t *ioapic_mmio;
 static uint32_t gsi_base_g;
 static uint32_t max_redir;
 
-/* ---- Register helpers ------------------------------------------------- */
+/// \brief Register helpers
+///
+/// \param reg Register offset.
+/// \param val Value to write or use.
+/// \return No value.
 
 static void ioapic_write(uint8_t reg, uint32_t val)
 {
@@ -56,7 +60,13 @@ static uint32_t read_redir_lo(uint32_t index)
 	return ioapic_read((uint8_t)(IOAPIC_REDIR_BASE + index * 2U));
 }
 
-/* ---- Public API ------------------------------------------------------- */
+/// \brief Public API
+///
+/// \param ioapic_phys Ioapic phys.
+/// \param ioapic_id Ioapic id.
+/// \param gsi_base Gsi base.
+/// \param direct_map_base Direct map base.
+/// \return No value.
 
 void ioapic_init(uint64_t ioapic_phys, uint8_t ioapic_id,
                  uint32_t gsi_base, uint64_t direct_map_base)
@@ -73,7 +83,7 @@ void ioapic_init(uint64_t ioapic_phys, uint8_t ioapic_id,
 	uint32_t ver = ioapic_read(IOAPIC_VER_REG);
 	max_redir = (ver >> 16U) & 0xffU;
 
-	/* Mask all redirection entries. */
+	/// \brief Mask all redirection entries.
 	for (uint32_t i = 0; i <= max_redir; ++i) {
 		write_redir(i, REDIR_MASKED, 0);
 	}

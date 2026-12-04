@@ -30,7 +30,9 @@
 #define IA32_LSTAR 0xc0000082U
 #define IA32_FMASK 0xc0000084U
 
-/* syscall entry point declared in syscall_entry.asm */
+/// \brief syscall entry point declared in syscall_entry.asm
+///
+/// \return No value.
 extern void syscall_entry(void);
 
 static void wrmsr(uint32_t msr, uint64_t value)
@@ -49,25 +51,25 @@ static uint64_t rdmsr(uint32_t msr)
 
 void syscall_init(void)
 {
-    /* Enable SYSCALL/SYSRET: set SCE bit in IA32_EFER. */
+    /// \brief Enable SYSCALL/SYSRET: set SCE bit in IA32_EFER.
     wrmsr(IA32_EFER, rdmsr(IA32_EFER) | 1U);
 
-    /* STAR[47:32] = kernel CS (0x08); SYSRET uses base 0x20:
-       SYSRET SS = (0x20+8)|3 = 0x2b, CS64 = (0x20+16)|3 = 0x33. */
+    /// \brief STAR[47:32] = kernel CS (0x08); SYSRET uses base 0x20:
+    /// SYSRET SS = (0x20+8)|3 = 0x2b, CS64 = (0x20+16)|3 = 0x33.
     wrmsr(IA32_STAR, (0x0020ULL << 48U) | (0x0008ULL << 32U));
 
-    /* LSTAR = syscall entry RIP. */
+    /// \brief LSTAR = syscall entry RIP.
     wrmsr(IA32_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
 
-    /* FMASK: clear IF and AC on SYSCALL entry.  Clearing AC matters for SMAP —
-       otherwise userland could set AC itself and enter the kernel with the
-       user-access barrier already disabled. */
+    /// \brief FMASK: clear IF and AC on SYSCALL entry.  Clearing AC matters for SMAP —
+    /// otherwise userland could set AC itself and enter the kernel with the
+    /// user-access barrier already disabled.
     wrmsr(IA32_FMASK, 0x200ULL | 0x40000ULL);
 
     serial_write("syscall: SYSCALL/SYSRET enabled\n");
 }
 
-/* ---- Syscall handlers -------------------------------------------------- */
+/// \brief Syscall handlers
 
 #define SYS_READ      0U
 #define SYS_WRITE     1U
@@ -109,17 +111,17 @@ void syscall_init(void)
 #define SYS_MEMINFO  604U
 #define SYS_DISKINFO 605U
 
-/* waitpid options (Linux value). */
+/// \brief waitpid options (Linux value).
 #define WNOHANG 1U
 
-/* How often a blocked waitpid wakes to look for Ctrl+C on the console. */
+/// \brief How often a blocked waitpid wakes to look for Ctrl+C on the console.
 #define CTRLC_POLL_MS 50U
 
-/* Ceiling on a single kernel bounce buffer sized by a user-supplied length.
-   sys_listdir and sys_ps used to kmalloc whatever the caller asked for, so any
-   unprivileged process could exhaust the kernel heap in one call.  Requests are
-   clamped rather than refused: both syscalls report how much they wrote, so a
-   caller that asks for more simply gets this much. */
+/// \brief Ceiling on a single kernel bounce buffer sized by a user-supplied length.
+/// sys_listdir and sys_ps used to kmalloc whatever the caller asked for, so any
+/// unprivileged process could exhaust the kernel heap in one call.  Requests are
+/// clamped rather than refused: both syscalls report how much they wrote, so a
+/// caller that asks for more simply gets this much.
 #define SYS_BUF_MAX (64U * 1024U)
 
 static fd_table_t *current_fds(void)
@@ -130,25 +132,30 @@ static fd_table_t *current_fds(void)
     return &p->fds;
 }
 
-/* A descriptor arrives as a 64-bit register and every fd helper takes an int, so
-   narrowing it without a range check silently aliased: read(0x100000003, ...)
-   truncated to 3 and operated on that descriptor instead of reporting EBADF.
-   Reject anything that cannot name a slot before it is narrowed. */
+/// \brief A descriptor arrives as a 64-bit register and every fd helper takes an int, so
+/// narrowing it without a range check silently aliased: read(0x100000003, ...)
+/// truncated to 3 and operated on that descriptor instead of reporting EBADF.
+/// Reject anything that cannot name a slot before it is narrowed.
+///
+/// \param fd Fd.
+/// \return Result of type bool.
 static bool fd_in_range(uint64_t fd)
 {
     return fd < (uint64_t)MAX_FDS;
 }
 
-/* Map a VFS errno to the syscall ABI's negative errno.
- *
- * The VFS_E* values are the ABI's errno numbers by construction (vfs.h), so
- * every known code passes through unchanged.  This used to be a table that
- * listed eight codes and folded the rest into EPERM, which told a caller that
- * a full disk (-ENOSPC), a broken pipe (-EPIPE) or a device fault (-EIO) was
- * a permission problem.  The switch is over the enum itself with no default,
- * so adding a VFS errno without passing it on here fails the build; anything
- * outside the enum is a code nothing should ever produce, reported as the
- * I/O failure it most plausibly is. */
+/// \brief Map a VFS errno to the syscall ABI's negative errno.
+/// The VFS_E* values are the ABI's errno numbers by construction (vfs.h), so
+/// every known code passes through unchanged.  This used to be a table that
+/// listed eight codes and folded the rest into EPERM, which told a caller that
+/// a full disk (-ENOSPC), a broken pipe (-EPIPE) or a device fault (-EIO) was
+/// a permission problem.  The switch is over the enum itself with no default,
+/// so adding a VFS errno without passing it on here fails the build; anything
+/// outside the enum is a code nothing should ever produce, reported as the
+/// I/O failure it most plausibly is.
+///
+/// \param r R.
+/// \return Result of type int64_t.
 static int64_t sys_err(int r)
 {
     if (r >= 0) return r;
@@ -177,15 +184,15 @@ static int64_t sys_err(int r)
 
 static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
 {
-    if (!fd_in_range(fd)) return -9;                 /* -EBADF */
-    if (!user_range_ok(buf_virt, count)) return -14; /* -EFAULT */
+    if (!fd_in_range(fd)) return -9;                 ///< \brief -EBADF
+    if (!user_range_ok(buf_virt, count)) return -14; ///< \brief -EFAULT
 
     fd_table_t *fds = current_fds();
     vfs_file_t *f = fds ? fd_get(fds, (int)fd) : NULL;
 
-    /* Resolve by what the descriptor refers to, not by its number: the serial
-       console is the fallback for an fd 1/2 with nothing installed on it, so
-       a pipe or file redirected onto either one is honoured. */
+    /// \brief Resolve by what the descriptor refers to, not by its number: the serial
+    /// console is the fallback for an fd 1/2 with nothing installed on it, so
+    /// a pipe or file redirected onto either one is honoured.
     if (!f) {
         if (fd != 1U && fd != 2U) return -9;
         char kbuf[512];
@@ -201,12 +208,12 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
         return (int64_t)done;
     }
 
-    /* Stream user data through a kernel bounce buffer so no file op ever
-       dereferences user memory directly (which would fault the kernel -- and
-       the pipe op yields while holding its lock).  fd_get took a reference to
-       `f`: every exit path below releases it.  The error paths used not to,
-       so a description that hit EFAULT or EPIPE was never released: its
-       memory, and the pipe end or inode reference it holds, leaked for good. */
+    /// \brief Stream user data through a kernel bounce buffer so no file op ever
+    /// dereferences user memory directly (which would fault the kernel -- and
+    /// the pipe op yields while holding its lock).  fd_get took a reference to
+    /// `f`: every exit path below releases it.  The error paths used not to,
+    /// so a description that hit EFAULT or EPIPE was never released: its
+    /// memory, and the pipe end or inode reference it holds, leaked for good.
     char kbuf[512];
     uint64_t done = 0;
     while (done < count) {
@@ -219,15 +226,15 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
         int64_t n = vfs_file_write(f, kbuf, (uint32_t)chunk);
         if (n < 0) {
             vfs_file_put(f);
-            /* The error code itself is reported: a full disk is ENOSPC, a
-               pipe with no reader is EPIPE. */
+            /// \brief The error code itself is reported: a full disk is ENOSPC, a
+            /// pipe with no reader is EPIPE.
             return done ? (int64_t)done : sys_err((int)n);
         }
         done += (uint64_t)n;
-        /* A file that took less than it was offered is full -- a disk with no
-           free blocks, a socket buffer that would not take the rest, or a pipe
-           whose reader is gone.  Report the short count: returning `count`
-           regardless would tell the caller dropped data was safely written. */
+        /// \brief A file that took less than it was offered is full -- a disk with no
+        /// free blocks, a socket buffer that would not take the rest, or a pipe
+        /// whose reader is gone.  Report the short count: returning `count`
+        /// regardless would tell the caller dropped data was safely written.
         if ((uint64_t)n < chunk) break;
     }
     vfs_file_put(f);
@@ -239,23 +246,23 @@ static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
     (void)mode;
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14; /* EFAULT */
+        return -14; ///< \brief EFAULT
 
-    /* The VFS core checks traversal and read/write access against the
-       caller's credentials during the walk and open. */
+    /// \brief The VFS core checks traversal and read/write access against the
+    /// caller's credentials during the walk and open.
     const cred_t *cred = vfs_cred_current();
     vfs_file_t *f = NULL;
     int64_t r = vfs_open_file(path, (int)flags, cred, &f);
     if (r) return sys_err(r);
 
-    /* Strip setuid/setgid before handing out a writable descriptor.
-       A root-owned setuid binary that is group- or world-writable
-       could otherwise be rewritten by an unprivileged user and would
-       keep its bits — turning "can write this file" into "can run
-       code as its owner".  Doing it at open time rather than on the
-       write itself means a descriptor obtained earlier cannot be used
-       to sneak past the check.  Act on the opened description, not a
-       fresh path lookup, so the bits stripped are the file's own. */
+    /// \brief Strip setuid/setgid before handing out a writable descriptor.
+    /// A root-owned setuid binary that is group- or world-writable
+    /// could otherwise be rewritten by an unprivileged user and would
+    /// keep its bits — turning "can write this file" into "can run
+    /// code as its owner".  Doing it at open time rather than on the
+    /// write itself means a descriptor obtained earlier cannot be used
+    /// to sneak past the check.  Act on the opened description, not a
+    /// fresh path lookup, so the bits stripped are the file's own.
     if (cred) {
         vfs_stat_t st;
         uint32_t rw = (uint32_t)flags & 3u;
@@ -269,13 +276,13 @@ static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
     fd_table_t *fds = current_fds();
     if (!fds) { vfs_file_put(f); return -9; }
     int fd = fd_install(fds, f);
-    if (fd < 0) { vfs_file_put(f); return -24; } /* EMFILE */
+    if (fd < 0) { vfs_file_put(f); return -24; } ///< \brief EMFILE
     return fd;
 }
 
 static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
 {
-    if (!fd_in_range(fd)) return -9;   /* -EBADF */
+    if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     if (!user_range_ok(buf_virt, count)) return -14;
     if (count == 0) return 0;
 
@@ -283,11 +290,11 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
     char kbuf[512];
     uint32_t chunk = count > sizeof(kbuf) ? (uint32_t)sizeof(kbuf) : (uint32_t)count;
 
-    /* Resolve what the descriptor actually refers to *before* special-casing
-       fd 0.  An open fd always reads from its own object; the console is only
-       the fallback for an fd 0 with nothing installed on it.  Checking fd 0
-       first instead would serve keyboard input to any socket or file that
-       happened to land there. */
+    /// \brief Resolve what the descriptor actually refers to *before* special-casing
+    /// fd 0.  An open fd always reads from its own object; the console is only
+    /// the fallback for an fd 0 with nothing installed on it.  Checking fd 0
+    /// first instead would serve keyboard input to any socket or file that
+    /// happened to land there.
     vfs_file_t *f = fds ? fd_get(fds, (int)fd) : NULL;
     if (!f) {
         if (fd != 0) return -9;
@@ -297,13 +304,13 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
         return n;
     }
 
-    /* Stream descriptors (pipes, sockets, console) serve one chunk per call:
-       blocking only until *some* data exists, then returning what is there.
-       Inode-backed files are seekable, so fill the whole request. */
+    /// \brief Stream descriptors (pipes, sockets, console) serve one chunk per call:
+    /// blocking only until *some* data exists, then returning what is there.
+    /// Inode-backed files are seekable, so fill the whole request.
     if (!f->node) {
         int64_t n = vfs_file_read(f, kbuf, chunk);
         vfs_file_put(f);
-        if (n <= 0) return n;   /* 0 = EOF; -11 = socket timeout; -1 = error */
+        if (n <= 0) return n;   ///< \brief 0 = EOF; -11 = socket timeout; -1 = error
         if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
         return n;
     }
@@ -315,12 +322,12 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
         int64_t n = vfs_file_read(f, kbuf, part);
         if (n <= 0) break;
         if (!copy_to_user((void *)(uintptr_t)buf_virt + done, kbuf, (uint64_t)n)) {
-            /* Same discipline as sys_write: the fd_get reference goes back. */
+            /// \brief Same discipline as sys_write: the fd_get reference goes back.
             vfs_file_put(f);
             return done ? (int64_t)done : -14;
         }
         done += (uint64_t)n;
-        if ((uint32_t)n < part) break; /* EOF / short read */
+        if ((uint32_t)n < part) break; ///< \brief EOF / short read
     }
     vfs_file_put(f);
     return (int64_t)done;
@@ -328,12 +335,12 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
 
 static int64_t sys_close(uint64_t fd)
 {
-    if (!fd_in_range(fd)) return -9;   /* -EBADF */
+    if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
-    /* One path for every kind of descriptor: drop the table slot and its
-       reference; the description's close op does the type-specific work
-       (pipe EOF, TCP close, inode release). */
+    /// \brief One path for every kind of descriptor: drop the table slot and its
+    /// reference; the description's close op does the type-specific work
+    /// (pipe EOF, TCP close, inode release).
     return fd_close(fds, (int)fd) ? -9 : 0;
 }
 
@@ -342,32 +349,35 @@ static int64_t sys_exit(uint64_t status)
     struct thread *t = sched_current();
     struct process *proc = (struct process *)t->process;
 
-    /* Record exit status and wake any sys_waitpid callers. */
+    /// \brief Record exit status and wake any sys_waitpid callers.
     if (proc) {
-        /* Release every fd: pipe peers see EOF, and file/socket slots go back
-           to their (small, global) tables instead of leaking. */
+        /// \brief Release every fd: pipe peers see EOF, and file/socket slots go back
+        /// to their (small, global) tables instead of leaking.
         process_close_all_fds(proc);
-        /* Collect our zombies and orphan the survivors before we become
-           unwaitable ourselves. */
+        /// \brief Collect our zombies and orphan the survivors before we become
+        /// unwaitable ourselves.
         process_orphan_children(proc);
-        /* Record exit status and wake sys_waitpid callers (lock-protected). */
+        /// \brief Record exit status and wake sys_waitpid callers (lock-protected).
         process_mark_exited(proc, (int32_t)(status & 0xffU));
-        /* Collect ourselves if no one can ever waitpid us (no parent, or it is
-           gone), while `proc` is still known to be live.  The thread reaper used
-           to do this via t->process, which a parent's waitpid could already have
-           freed. */
+        /// \brief Collect ourselves if no one can ever waitpid us (no parent, or it is
+        /// gone), while `proc` is still known to be live.  The thread reaper used
+        /// to do this via t->process, which a parent's waitpid could already have
+        /// freed.
         process_reap_if_orphaned(proc);
     }
 
-    /* The address space is destroyed by the scheduler reaper once this thread
-       has been switched off its own CR3; freeing it here would tear down the
-       page tables still loaded in CR3 (a use-after-free on SMP). */
+    /// \brief The address space is destroyed by the scheduler reaper once this thread
+    /// has been switched off its own CR3; freeing it here would tear down the
+    /// page tables still loaded in CR3 (a use-after-free on SMP).
 
-    /* Disable interrupts, mark dead, and force a reschedule. */
+    /// \brief Disable interrupts, mark dead, and force a reschedule.
+    ///
+    /// \param memory Memory region to operate on.
+    /// \return Result of type __asm__.
     __asm__ volatile("cli" ::: "memory");
     t->state = THREAD_DEAD;
     SCHED_YIELD();
-    /* Never reached. */
+    /// \brief Never reached.
     for (;;) {
         __asm__ volatile("hlt");
     }
@@ -376,25 +386,25 @@ static int64_t sys_exit(uint64_t status)
 
 static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
 {
-    /* Referenced for the duration: this function blocks, polls the console and
-       may kill the target, all while holding this pointer. */
+    /// \brief Referenced for the duration: this function blocks, polls the console and
+    /// may kill the target, all while holding this pointer.
     struct process *target = process_find_ref((uint32_t)pid);
-    if (!target) return -10;   /* ECHILD */
+    if (!target) return -10;   ///< \brief ECHILD
 
-    /* Only a process's own parent may wait on it.  Without this check any user
-       could wait on an arbitrary pid and then take the Ctrl+C path below to
-       kill it — bypassing the uid check in sys_kill — or race a second waiter
-       into process_reap and free a struct the other one is still holding. */
+    /// \brief Only a process's own parent may wait on it.  Without this check any user
+    /// could wait on an arbitrary pid and then take the Ctrl+C path below to
+    /// kill it — bypassing the uid check in sys_kill — or race a second waiter
+    /// into process_reap and free a struct the other one is still holding.
     struct process *caller = sched_current_process();
     if (!caller || target->ppid != caller->pid) {
         process_put(target);
-        return -10; /* ECHILD */
+        return -10; ///< \brief ECHILD
     }
 
-    /* WNOHANG: report "still running" instead of blocking, so a shell can poll
-       its background jobs and collect them as they finish.  Without a way to
-       reap without blocking, every background job stayed a zombie for the
-       lifetime of the shell. */
+    /// \brief WNOHANG: report "still running" instead of blocking, so a shell can poll
+    /// its background jobs and collect them as they finish.  Without a way to
+    /// reap without blocking, every background job stayed a zombie for the
+    /// lifetime of the shell.
     if ((options & WNOHANG) && !target->exited) {
         process_put(target);
         return 0;
@@ -402,37 +412,37 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
 
     caller->in_waitpid = true;
     while (!target->exited) {
-        /* Watch for Ctrl+C without consuming anything else: the child is reading
-           the same console, and this loop used to dequeue a character per pass
-           and throw away whatever was not 0x03 — so a keystroke that arrived
-           while the parent was polling simply vanished (typing `ps` reached the
-           shell as `s`).  Peek, and dequeue only the byte we act on. */
+        /// \brief Watch for Ctrl+C without consuming anything else: the child is reading
+        /// the same console, and this loop used to dequeue a character per pass
+        /// and throw away whatever was not 0x03 — so a keystroke that arrived
+        /// while the parent was polling simply vanished (typing `ps` reached the
+        /// shell as `s`).  Peek, and dequeue only the byte we act on.
         console_fill();
-        /* Claim a Ctrl+C only for a target that is the foreground job: one that is
-           neither waiting on a child of its own nor reading the console itself.
-           Otherwise, in a login -> shell -> job chain, login would race the shell
-           for the keystroke and kill the shell out from under it. */
+        /// \brief Claim a Ctrl+C only for a target that is the foreground job: one that is
+        /// neither waiting on a child of its own nor reading the console itself.
+        /// Otherwise, in a login -> shell -> job chain, login would race the shell
+        /// for the keystroke and kill the shell out from under it.
         if (input_peek() == 0x03 && !target->in_waitpid && !target->in_console_read) {
             (void)input_getchar();
             process_kill(target);
             serial_write("^C\n");
-            /* Deliberately no break: if the victim was inside the kernel holding
-               a lock, the kill is deferred and it publishes its own exit status
-               when it unwinds.  Looping until `exited` means we never reap the
-               struct while the thread is still using it. */
+            /// \brief Deliberately no break: if the victim was inside the kernel holding
+            /// a lock, the kill is deferred and it publishes its own exit status
+            /// when it unwinds.  Looping until `exited` means we never reap the
+            /// struct while the thread is still using it.
         }
-        /* Block until the target exits, but wake often enough that the Ctrl+C
-           check above actually gets to run while the child is alive. */
+        /// \brief Block until the target exits, but wake often enough that the Ctrl+C
+        /// check above actually gets to run while the child is alive.
         process_wait_timeout(target, CTRLC_POLL_MS);
     }
     caller->in_waitpid = false;
     if (status_virt) {
         int32_t st = target->exit_status << 8;
-        copy_to_user((void *)(uintptr_t)status_virt, &st, sizeof(st)); /* best-effort */
+        copy_to_user((void *)(uintptr_t)status_virt, &st, sizeof(st)); ///< \brief best-effort
     }
-    /* Parent has collected the status: release the table slot, then drop our
-       reference.  process_reap defers the kfree while this reference is held,
-       so the order here is safe either way round. */
+    /// \brief Parent has collected the status: release the table slot, then drop our
+    /// reference.  process_reap defers the kfree while this reference is held,
+    /// so the order here is safe either way round.
     process_reap(target);
     process_put(target);
     return (int64_t)pid;
@@ -441,32 +451,38 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
 #define MAX_SPAWN_ARGS 16
 #define MAX_ARG_LEN    256
 
-/* Build a process from an ELF path and parent-inherited state, returning it
-   PARKED (thread not yet runnable) via *out_proc.  Callers must finish any
-   further setup (e.g. spawn_as uid override) and then call process_start().
-   Returns 0 on success, or a negative errno on failure. */
+/// \brief Build a process from an ELF path and parent-inherited state, returning it
+/// PARKED (thread not yet runnable) via *out_proc.  Callers must finish any
+/// further setup (e.g. spawn_as uid override) and then call process_start().
+/// Returns 0 on success, or a negative errno on failure.
+///
+/// \param path_virt Path virt.
+/// \param argv_virt Argv virt.
+/// \param stdin_fd_parent Stdin fd parent.
+/// \param stdout_fd_parent Stdout fd parent.
+/// \param out_proc Out proc.
+/// \return 0 on success, or a negative errno on failure.
 static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
                              int64_t stdin_fd_parent, int64_t stdout_fd_parent,
                              struct process **out_proc)
 {
-    /* Copy path from user space into a kernel buffer immediately, before any
-       CR3 switches, so the string remains accessible throughout this function. */
+    /// \brief Copy path from user space into a kernel buffer immediately, before any
+    /// CR3 switches, so the string remains accessible throughout this function.
     char kern_path[512];
     if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
                           sizeof(kern_path)) < 0)
         return -14;
     const char *path = kern_path;
 
-    /* Open FIRST, then take every decision from that one description.
-     *
-     * This used to resolve `path` four separate times -- stat for execute
-     * permission, stat for size, open to read, and stat *again* to decide
-     * whether to grant euid = fuid -- each taking and dropping vfs_lock on its
-     * own.  Anyone able to write the containing directory could therefore swap
-     * the binary between the read and that final stat, and the kernel would
-     * execute their image while granting root from the original file's inode.
-     * One held description binds the permission check, the size, the bytes
-     * loaded and the credentials to the same inode. */
+    /// \brief Open FIRST, then take every decision from that one description.
+    /// This used to resolve `path` four separate times -- stat for execute
+    /// permission, stat for size, open to read, and stat *again* to decide
+    /// whether to grant euid = fuid -- each taking and dropping vfs_lock on its
+    /// own.  Anyone able to write the containing directory could therefore swap
+    /// the binary between the read and that final stat, and the kernel would
+    /// execute their image while granting root from the original file's inode.
+    /// One held description binds the permission check, the size, the bytes
+    /// loaded and the credentials to the same inode.
     vfs_file_t *img = NULL;
     int64_t or = vfs_open_file(path, VFS_O_RDONLY, vfs_cred_current(), &img);
     if (or) return (or == -VFS_EACCES) ? -13 : -2;
@@ -480,12 +496,12 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     uint32_t fuid = st.uid, fgid = st.gid;
     uint64_t fsize = st.size;
 
-    /* Check execute permission before loading. */
+    /// \brief Check execute permission before loading.
     {
         struct process *cp = sched_current_process();
         if (cp && !cred_check(&cp->cred, fuid, fgid, fmode, 1u)) {
             vfs_file_put(img);
-            return -13; /* EACCES */
+            return -13; ///< \brief EACCES
         }
     }
 
@@ -494,24 +510,24 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     if (!buf) { vfs_file_put(img); return -12; }
     int64_t nread = vfs_file_read(img, buf, (uint32_t)fsize);
     vfs_file_put(img);
-    /* A short read (I/O error, or the file shrank between the size query and the
-       read) used to leave the tail of this buffer as uninitialized kernel heap,
-       which elf_load then parsed and copied into the new process's pages -- a
-       kernel-heap infoleak to userspace, and nondeterministic execution. */
+    /// \brief A short read (I/O error, or the file shrank between the size query and the
+    /// read) used to leave the tail of this buffer as uninitialized kernel heap,
+    /// which elf_load then parsed and copied into the new process's pages -- a
+    /// kernel-heap infoleak to userspace, and nondeterministic execution.
     if (nread < 0 || (uint64_t)nread != fsize) { kfree(buf); return -5; }
 
     elf_load_result_t result;
     if (!elf_load(buf, fsize, &result)) { kfree(buf); return -1; }
     kfree(buf);
 
-    /* Copy argv strings from user space into kernel buffers. Local (not static)
-       so concurrent spawns don't clobber each other (4 KiB on a 64 KiB kstack). */
+    /// \brief Copy argv strings from user space into kernel buffers. Local (not static)
+    /// so concurrent spawns don't clobber each other (4 KiB on a 64 KiB kstack).
     char arg_store[MAX_SPAWN_ARGS][MAX_ARG_LEN];
     int argc = 0;
     if (argv_virt && argv_virt < 0x800000000000ULL) {
         while (argc < MAX_SPAWN_ARGS) {
             uint64_t p = 0;
-            /* Read the argv[argc] pointer from user space. */
+            /// \brief Read the argv[argc] pointer from user space.
             if (!copy_from_user(&p, (const void *)(uintptr_t)(argv_virt +
                                 (uint64_t)argc * sizeof(uint64_t)), sizeof(p)))
                 break;
@@ -523,30 +539,33 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         }
     }
 
-    /* Write the ABI initial stack into the child's address space.  Switch to the
-       child's CR3 so its user virtual addresses are accessible (the kernel half
-       is identical, copied at vmm_space_create time).  Interrupts must be OFF for
-       the whole window: this manual CR3 switch does not update the parent
-       thread's saved cr3, so a timer preemption here would resume the parent on
-       the parent's CR3 and our writes would land in the wrong address space. */
+    /// \brief Write the ABI initial stack into the child's address space.  Switch to the
+    /// child's CR3 so its user virtual addresses are accessible (the kernel half
+    /// is identical, copied at vmm_space_create time).  Interrupts must be OFF for
+    /// the whole window: this manual CR3 switch does not update the parent
+    /// thread's saved cr3, so a timer preemption here would resume the parent on
+    /// the parent's CR3 and our writes would land in the wrong address space.
+    ///
+    /// \param memory Memory region to operate on.
+    /// \return Result of type __asm__.
     __asm__ volatile("cli" ::: "memory");
-    /* Save the address space that is actually installed, not vmm_pml4_phys():
-       that returns the kernel's boot-time PML4, so restoring it below put the
-       *calling user thread* on the kernel page tables.  The kernel half matches,
-       so the rest of the syscall ran fine — but if no timer tick intervened
-       before sysret (sched_tick reinstalls next->cr3 and silently repaired it),
-       the caller returned to ring 3 with the bootloader's supervisor identity
-       map in the user half, and the first instruction fetch faulted with
-       error=0x15 at rip.  That was H23. */
+    /// \brief Save the address space that is actually installed, not vmm_pml4_phys():
+    /// that returns the kernel's boot-time PML4, so restoring it below put the
+    /// calling user thread* on the kernel page tables.  The kernel half matches,
+    /// so the rest of the syscall ran fine — but if no timer tick intervened
+    /// before sysret (sched_tick reinstalls next->cr3 and silently repaired it),
+    /// the caller returned to ring 3 with the bootloader's supervisor identity
+    /// map in the user half, and the first instruction fetch faulted with
+    /// error=0x15 at rip.  That was H23.
     uint64_t old_cr3 = vmm_current_cr3();
     vmm_space_switch(result.cr3);
-    /* The writes below go straight to the child's user addresses rather than
-       through copy_to_user, so they need their own SMAP window. */
+    /// \brief The writes below go straight to the child's user addresses rather than
+    /// through copy_to_user, so they need their own SMAP window.
     user_access_begin();
 
-    uint64_t sp = result.user_sp;  /* 0x7ffffffffffff0 */
+    uint64_t sp = result.user_sp;  ///< \brief 0x7ffffffffffff0
 
-    /* Pack strings from top downward. */
+    /// \brief Pack strings from top downward.
     uint64_t str_ptrs[MAX_SPAWN_ARGS];
     for (int i = argc - 1; i >= 0; i--) {
         uint32_t len = (uint32_t)strlen(arg_store[i]) + 1U;
@@ -556,19 +575,19 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         str_ptrs[i] = sp;
     }
 
-    sp &= ~0xfULL;     /* 16-byte align before pointer array */
+    sp &= ~0xfULL;     ///< \brief 16-byte align before pointer array
 
-    /* NULL sentinel at end of argv. */
+    /// \brief NULL sentinel at end of argv.
     sp -= 8;
     *(uint64_t *)(uintptr_t)sp = 0;
 
-    /* argv pointers (argv[argc-1] … argv[0], so [0] is at the top). */
+    /// \brief argv pointers (argv[argc-1] … argv[0], so [0] is at the top).
     for (int i = argc - 1; i >= 0; i--) {
         sp -= 8;
         *(uint64_t *)(uintptr_t)sp = str_ptrs[i];
     }
 
-    /* argc value — crt0 does `pop rdi` to read it. */
+    /// \brief argc value — crt0 does `pop rdi` to read it.
     sp -= 8;
     *(uint64_t *)(uintptr_t)sp = (uint64_t)argc;
 
@@ -578,12 +597,12 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
 
     result.user_sp = sp;
     struct process *proc = process_create_from_result(&result);
-    /* Out of memory, or the process table is full.  The new address space is
-       freed by process_create_from_result on every failure path, so a spawn loop
-       that keeps failing no longer leaks one per attempt. */
-    if (!proc) return -11;  /* EAGAIN */
+    /// \brief Out of memory, or the process table is full.  The new address space is
+    /// freed by process_create_from_result on every failure path, so a spawn loop
+    /// that keeps failing no longer leaks one per attempt.
+    if (!proc) return -11;  ///< \brief EAGAIN
 
-    /* Store process name from the basename of path. */
+    /// \brief Store process name from the basename of path.
     {
         const char *base = path;
         for (const char *p = path; *p; p++)
@@ -593,33 +612,33 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         proc->name[i] = '\0';
     }
 
-    /* Inherit credentials from parent. */
+    /// \brief Inherit credentials from parent.
     {
         struct thread *ct = sched_current();
         struct process *parent = ct ? (struct process *)ct->process : NULL;
         if (parent) proc->cred = parent->cred;
     }
 
-    /* Setuid: if the executable's inode has the setuid bit (04000), elevate euid. */
+    /// \brief Setuid: if the executable's inode has the setuid bit (04000), elevate euid.
     {
-        /* fmode/fuid/fgid come from the description the image was actually
-           read from -- not from a fresh lookup of `path`, which is what made
-           this swappable. */
+        /// \brief fmode/fuid/fgid come from the description the image was actually
+        /// read from -- not from a fresh lookup of `path`, which is what made
+        /// this swappable.
         if (fmode & 04000U) {
             proc->cred.euid = fuid;
             if (fuid == 0) proc->cred.egid = 0;
         }
     }
 
-    /* Saved set-ids reflect the effective ids at exec time, so a privileged
-       program can drop to its real uid and later restore via seteuid. */
+    /// \brief Saved set-ids reflect the effective ids at exec time, so a privileged
+    /// program can drop to its real uid and later restore via seteuid.
     proc->cred.suid = proc->cred.euid;
     proc->cred.sgid = proc->cred.egid;
 
-    /* Inherit pipe ends from parent into child at fd 0 (stdin) / fd 1 (stdout).
-       The child shares the parent's description (extra reference taken by
-       fd_get), so the parent closing its copy after the spawn leaves the end
-       alive under the child. */
+    /// \brief Inherit pipe ends from parent into child at fd 0 (stdin) / fd 1 (stdout).
+    /// The child shares the parent's description (extra reference taken by
+    /// fd_get), so the parent closing its copy after the spawn leaves the end
+    /// alive under the child.
     fd_table_t *parent_fds = current_fds();
     if (parent_fds) {
         if (stdin_fd_parent >= 0) {
@@ -641,7 +660,13 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     return 0;
 }
 
-/* Thin wrapper: spawn then make the child runnable once fully initialized. */
+/// \brief Thin wrapper: spawn then make the child runnable once fully initialized.
+///
+/// \param path_virt Path virt.
+/// \param argv_virt Argv virt.
+/// \param stdin_fd_parent Stdin fd parent.
+/// \param stdout_fd_parent Stdout fd parent.
+/// \return Result of type int64_t.
 static int64_t sys_spawn(uint64_t path_virt, uint64_t argv_virt,
                          int64_t stdin_fd_parent, int64_t stdout_fd_parent)
 {
@@ -660,7 +685,7 @@ static int64_t sys_chown(uint64_t path_virt, uint64_t uid, uint64_t gid)
         return -14;
     struct thread *t = sched_current();
     struct process *p = t ? (struct process *)t->process : NULL;
-    if (!p || p->cred.euid != 0) return -1; /* EPERM */
+    if (!p || p->cred.euid != 0) return -1; ///< \brief EPERM
     return sys_err(vfs_chown(path, (uint32_t)uid, (uint32_t)gid, NULL));
 }
 
@@ -668,7 +693,7 @@ static int64_t sys_setuid(uint64_t uid)
 {
     struct process *p = sched_current_process();
     if (!p) return -1;
-    return cred_setuid(&p->cred, (uint32_t)uid) ? 0 : -1; /* EPERM */
+    return cred_setuid(&p->cred, (uint32_t)uid) ? 0 : -1; ///< \brief EPERM
 }
 
 static int64_t sys_setgid(uint64_t gid)
@@ -692,18 +717,24 @@ static int64_t sys_setegid(uint64_t gid)
     return cred_setegid(&p->cred, (uint32_t)gid) ? 0 : -1;
 }
 
-/* sys_spawn_as: root-only; spawns child with specified uid/gid.
-   Login uses this to start the shell as the logged-in user without
-   dropping its own privileges. */
+/// \brief sys_spawn_as: root-only; spawns child with specified uid/gid.
+/// Login uses this to start the shell as the logged-in user without
+/// dropping its own privileges.
+///
+/// \param path_virt Path virt.
+/// \param argv_virt Argv virt.
+/// \param child_uid Child uid.
+/// \param child_gid Child gid.
+/// \return Result of type int64_t.
 static int64_t sys_spawn_as(uint64_t path_virt, uint64_t argv_virt,
                              uint64_t child_uid, uint64_t child_gid)
 {
     struct thread *ct = sched_current();
     struct process *caller = ct ? (struct process *)ct->process : NULL;
-    if (!caller || caller->cred.euid != 0) return -1; /* EPERM */
+    if (!caller || caller->cred.euid != 0) return -1; ///< \brief EPERM
 
-    /* Spawn parked, set the target credentials, THEN start — so the child never
-       runs as root before being dropped to the requested uid/gid. */
+    /// \brief Spawn parked, set the target credentials, THEN start — so the child never
+    /// runs as root before being dropped to the requested uid/gid.
     struct process *child = NULL;
     int64_t r = spawn_process(path_virt, argv_virt, -1, -1, &child);
     if (r < 0) return r;
@@ -755,7 +786,7 @@ static int64_t sys_stat(uint64_t path_virt, uint64_t buf_virt)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    /* Layout must match user-space struct stat in sys/stat.h */
+    /// \brief Layout must match user-space struct stat in sys/stat.h
     struct stat_buf {
         uint16_t mode;
         uint16_t nlink;
@@ -765,9 +796,9 @@ static int64_t sys_stat(uint64_t path_virt, uint64_t buf_virt)
         uint32_t mtime;
     } __attribute__((packed)) kbuf;
     vfs_stat_t st;
-    /* Whatever went wrong is what is reported.  Every failure used to come
-       back as ENOENT, hiding a permission denial or a device fault behind
-       "no such file". */
+    /// \brief Whatever went wrong is what is reported.  Every failure used to come
+    /// back as ENOENT, hiding a permission denial or a device fault behind
+    /// "no such file".
     int r = vfs_stat(path, &st, vfs_cred_current());
     if (r) return sys_err(r);
     kbuf.mode  = st.mode;
@@ -825,22 +856,27 @@ static int64_t sys_getcwd(uint64_t buf_virt, uint64_t size)
     if (size == 0) return -1;
     char kbuf[256];
     if (vfs_getcwd(kbuf, sizeof(kbuf)) != 0) return -1;
-    uint32_t len = (uint32_t)strlen(kbuf) + 1U; /* include NUL */
-    /* Don't silently truncate: report ERANGE if the full path doesn't fit. */
-    if ((uint64_t)len > size) return -34; /* -ERANGE */
+    uint32_t len = (uint32_t)strlen(kbuf) + 1U; ///< \brief include NUL
+    /// \brief Don't silently truncate: report ERANGE if the full path doesn't fit.
+    if ((uint64_t)len > size) return -34; ///< \brief -ERANGE
     if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, len)) return -14;
     return (int64_t)(len - 1U);
 }
 
-/* ---- Socket syscalls ------------------------------------------------------- */
+/// \brief Socket syscalls
+///
+/// \param domain Domain.
+/// \param type Type.
+/// \param proto IP protocol number.
+/// \return Result of type int64_t.
 
 static int64_t sys_socket(uint64_t domain, uint64_t type, uint64_t proto)
 {
-    (void)domain; (void)type; (void)proto; /* TCP only */
+    (void)domain; (void)type; (void)proto; ///< \brief TCP only
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
     vfs_file_t *f = sock_file_create();
-    if (!f) return -24; /* EMFILE */
+    if (!f) return -24; ///< \brief EMFILE
     int fd = fd_install(fds, f);
     if (fd < 0) { vfs_file_put(f); return -24; }
     return fd;
@@ -848,7 +884,7 @@ static int64_t sys_socket(uint64_t domain, uint64_t type, uint64_t proto)
 
 static int64_t sys_connect(uint64_t fd, uint64_t addr_virt, uint64_t addrlen)
 {
-    if (!fd_in_range(fd)) return -9;   /* -EBADF */
+    if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)addrlen;
     if (addr_virt >= 0x800000000000ULL) return -14;
     fd_table_t *fds = current_fds();
@@ -860,13 +896,13 @@ static int64_t sys_connect(uint64_t fd, uint64_t addr_virt, uint64_t addrlen)
 
     struct sockaddr_in sa;
     if (!copy_from_user(&sa, (const void *)(uintptr_t)addr_virt, sizeof(sa))) return -14;
-    uint16_t port = (uint16_t)((sa.sin_port >> 8) | (sa.sin_port << 8)); /* ntohs */
+    uint16_t port = (uint16_t)((sa.sin_port >> 8) | (sa.sin_port << 8)); ///< \brief ntohs
     return (int64_t)sock_connect(idx, sa.sin_addr, port);
 }
 
 static int64_t sys_send(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t flags)
 {
-    if (!fd_in_range(fd)) return -9;   /* -EBADF */
+    if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)flags;
     if (!user_range_ok(buf_virt, len)) return -14;
     fd_table_t *fds = current_fds();
@@ -897,7 +933,7 @@ static int64_t sys_send(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
 
 static int64_t sys_recv(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t flags)
 {
-    if (!fd_in_range(fd)) return -9;   /* -EBADF */
+    if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)flags;
     if (!user_range_ok(buf_virt, len)) return -14;
     if (len == 0) return 0;
@@ -908,12 +944,12 @@ static int64_t sys_recv(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
 
     char kbuf[512];
     uint32_t chunk = len > sizeof(kbuf) ? (uint32_t)sizeof(kbuf) : (uint32_t)len;
-    /* Bounded wait lives in the socket file op: a silent peer must not pin
-       the caller forever. */
+    /// \brief Bounded wait lives in the socket file op: a silent peer must not pin
+    /// the caller forever.
     int64_t n = vfs_file_read(f, kbuf, chunk);
     vfs_file_put(f);
-    if (n < 0) return n;          /* -11 EAGAIN on timeout */
-    if (n == 0) return 0;         /* EOF */
+    if (n < 0) return n;          ///< \brief -11 EAGAIN on timeout
+    if (n == 0) return 0;         ///< \brief EOF
     if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
     return n;
 }
@@ -929,7 +965,15 @@ static int64_t sys_dns(uint64_t host_virt, uint64_t ip_out_virt)
     return 0;
 }
 
-/* Wrapped by syscall_dispatch, which handles a kill that arrived mid-syscall. */
+/// \brief Wrapped by syscall_dispatch, which handles a kill that arrived mid-syscall.
+///
+/// \param nr Nr.
+/// \param a0 A0.
+/// \param a1 A1.
+/// \param a2 A2.
+/// \param a3 A3.
+/// \param a4 A4.
+/// \return Result of type int64_t.
 static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t a3, uint64_t a4)
 {
@@ -982,13 +1026,13 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (!p) return -1;
         vfs_stat_t st;
         int r = vfs_stat(path, &st, vfs_cred_current());
-        if (r) return sys_err(r);      /* not every failure is ENOENT */
-        if (p->cred.euid != 0 && p->cred.euid != st.uid) return -1; /* EPERM */
+        if (r) return sys_err(r);      ///< \brief not every failure is ENOENT
+        if (p->cred.euid != 0 && p->cred.euid != st.uid) return -1; ///< \brief EPERM
         uint16_t newmode = (uint16_t)(a1 & 0xfffU);
-        /* An unprivileged chmod may not leave setgid on a file whose group the
-           caller is not a member of, or it would grant that group's identity to
-           whoever runs it.  (Setuid by the owner is allowed: it can only confer
-           the owner's own identity, which they already have.) */
+        /// \brief An unprivileged chmod may not leave setgid on a file whose group the
+        /// caller is not a member of, or it would grant that group's identity to
+        /// whoever runs it.  (Setuid by the owner is allowed: it can only confer
+        /// the owner's own identity, which they already have.)
         if (p->cred.euid != 0 && p->cred.egid != st.gid)
             newmode &= (uint16_t)~02000u;
         return sys_err(vfs_chmod(path, newmode, NULL));
@@ -997,11 +1041,11 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_KILL: {
         struct process *caller = sched_current_process();
         if (!caller) return -1;
-        /* Hold a reference across the permission check and the kill: the
-           victim's parent could otherwise waitpid-reap and free the struct
-           between the lookup and either dereference. */
+        /// \brief Hold a reference across the permission check and the kill: the
+        /// victim's parent could otherwise waitpid-reap and free the struct
+        /// between the lookup and either dereference.
         struct process *victim = process_find_ref((uint32_t)a0);
-        if (!victim) return -3; /* ESRCH */
+        if (!victim) return -3; ///< \brief ESRCH
         if (caller->cred.euid != 0 && caller->cred.uid != victim->cred.uid) {
             process_put(victim);
             return -1;
@@ -1016,8 +1060,8 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (a1 > SYS_BUF_MAX) a1 = SYS_BUF_MAX;
         char *kbuf = (char *)kmalloc((uint32_t)a1);
         if (!kbuf) return -12;
-        /* Copy only the bytes process_ps actually wrote (incl. NUL); copying
-           the full allocation would leak uninitialized kernel heap memory. */
+        /// \brief Copy only the bytes process_ps actually wrote (incl. NUL); copying
+        /// the full allocation would leak uninitialized kernel heap memory.
         uint32_t n = process_ps(kbuf, (uint32_t)a1);
         bool ok = copy_to_user((void *)(uintptr_t)a0, kbuf, n);
         kfree(kbuf);
@@ -1036,7 +1080,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         if (!copy_to_user((void *)(uintptr_t)a0, out, sizeof(out))) return -14;
         return 0;
     }
-    case 169: {   /* sys_reboot — root-only (effective uid) */
+    case 169: {   ///< \brief sys_reboot — root-only (effective uid)
         struct process *p = sched_current_process();
         if (!p || p->cred.euid != 0) return -1;
         if (a0 == 0) acpi_poweroff();
@@ -1047,7 +1091,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         serial_write("syscall: unknown nr=");
         serial_write_dec(nr);
         serial_write("\n");
-        return -38;   /* -ENOSYS */
+        return -38;   ///< \brief -ENOSYS
     }
 }
 
@@ -1056,23 +1100,22 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
 {
     int64_t ret = syscall_do(nr, a0, a1, a2, a3, a4);
 
-    /* A kill that arrived while this thread held a kernel lock was deferred to
-       here (see sched_kill).  Killing it on the spot would have left the lock
-       held forever — wedging the filesystem for every process — and releasing the
-       lock on its behalf would be worse, publishing whatever half-finished state
-       the operation was in.  Letting the syscall run to completion means every
-       lock is released and the data structures are consistent.
-
-       Note the process is *not* already marked exited: process_kill returns before
-       process_mark_exited precisely when sched_kill defers, so that nothing can
-       free the struct while this thread is still running with a pointer to it.
-       That is why the teardown below has to be complete. */
+    /// \brief A kill that arrived while this thread held a kernel lock was deferred to
+    /// here (see sched_kill).  Killing it on the spot would have left the lock
+    /// held forever — wedging the filesystem for every process — and releasing the
+    /// lock on its behalf would be worse, publishing whatever half-finished state
+    /// the operation was in.  Letting the syscall run to completion means every
+    /// lock is released and the data structures are consistent.
+    /// Note the process is *not* already marked exited: process_kill returns before
+    /// process_mark_exited precisely when sched_kill defers, so that nothing can
+    /// free the struct while this thread is still running with a pointer to it.
+    /// That is why the teardown below has to be complete.
     struct thread *t = sched_current();
     if (t && t->kill_pending) {
-        /* process_kill left the process untouched so that nothing could free it
-           while we were still running, so do the whole teardown here: fds,
-           children, exit status.  130 = 128 + SIGINT, matching process_kill. */
-        sys_exit(130);   /* never returns */
+        /// \brief process_kill left the process untouched so that nothing could free it
+        /// while we were still running, so do the whole teardown here: fds,
+        /// children, exit status.  130 = 128 + SIGINT, matching process_kill.
+        sys_exit(130);   ///< \brief never returns
     }
     return ret;
 }

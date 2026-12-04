@@ -35,17 +35,17 @@ void ipv4_recv(const uint8_t src_mac[6], const void *pkt, uint16_t len)
     uint8_t ihl = (ip->ver_ihl & 0x0fU) * 4U;
     if (ihl < 20 || ihl > len) return;
 
-    /* Cache ARP entry for sender. */
+    /// \brief Cache ARP entry for sender.
     arp_insert(ip->src, src_mac);
 
-    /* The payload length comes from the IP header, not from the frame we were
-       handed: Ethernet pads every frame to 60 bytes, so a bare TCP ACK (14 + 20
-       + 20 = 54) arrives with 6 trailing zero bytes.  Trusting the frame length
-       fed those zeroes to TCP as data, which advanced rcv_nxt past the peer's
-       real sequence number and made the next (genuine) segment look
-       out-of-order — so an HTTP response was ACKed but never delivered. */
+    /// \brief The payload length comes from the IP header, not from the frame we were
+    /// handed: Ethernet pads every frame to 60 bytes, so a bare TCP ACK (14 + 20
+    /// + 20 = 54) arrives with 6 trailing zero bytes.  Trusting the frame length
+    /// fed those zeroes to TCP as data, which advanced rcv_nxt past the peer's
+    /// real sequence number and made the next (genuine) segment look
+    /// out-of-order — so an HTTP response was ACKed but never delivered.
     uint16_t total = ntohs(ip->total_length);
-    if (total < ihl || total > len) return;   /* malformed or truncated */
+    if (total < ihl || total > len) return;   ///< \brief malformed or truncated
 
     const uint8_t *payload = (const uint8_t *)pkt + ihl;
     uint16_t plen = (uint16_t)(total - ihl);
@@ -77,17 +77,17 @@ bool ipv4_send(uint32_t dst_ip, uint8_t proto, const void *payload, uint16_t ple
     hdr->checksum    = htons(ip_checksum(hdr, 20));
     memcpy(buf + sizeof(ip_hdr_t), payload, plen);
 
-    /* Route: use gateway if not on same subnet. */
+    /// \brief Route: use gateway if not on same subnet.
     uint32_t next_hop = dst_ip;
     if (s_gateway && (dst_ip & s_netmask) != (s_ip & s_netmask))
         next_hop = s_gateway;
 
-    /* If sending to ourselves or broadcast, use broadcast MAC. */
+    /// \brief If sending to ourselves or broadcast, use broadcast MAC.
     uint8_t dst_mac[6];
     if (dst_ip == 0xffffffffU || dst_ip == 0) {
         memcpy(dst_mac, ETH_BROADCAST, 6);
     } else if (!arp_lookup(next_hop, dst_mac)) {
-        /* ARP miss — drop. Caller can retry. */
+        /// \brief ARP miss — drop. Caller can retry.
         return false;
     }
 

@@ -10,12 +10,12 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
-/* Fixed virtual address for NVMe MMIO — sits just above the IOAPIC mapping.
-   We map NVME_MMIO_PAGES pages here during nvme_init. */
+/// \brief Fixed virtual address for NVMe MMIO — sits just above the IOAPIC mapping.
+/// We map NVME_MMIO_PAGES pages here during nvme_init.
 #define NVME_MMIO_VIRT  0xffffa00000010000ULL
-#define NVME_MMIO_PAGES 8u   /* 32 KiB — covers registers + all doorbells */
+#define NVME_MMIO_PAGES 8u   ///< \brief 32 KiB — covers registers + all doorbells
 
-/* ---- Controller register offsets ----------------------------------------- */
+/// \brief Controller register offsets
 
 #define NVME_REG_CAP    0x00u
 #define NVME_REG_VS     0x08u
@@ -34,12 +34,12 @@
 #define NVME_CSTS_RDY   (1u << 0)
 #define NVME_CSTS_CFS   (1u << 1)
 
-/* ---- Queue sizing --------------------------------------------------------- */
+/// \brief Queue sizing
 
 #define NVME_AQ_SIZE    64u
 #define NVME_IOQ_SIZE   64u
 
-/* ---- Opcodes -------------------------------------------------------------- */
+/// \brief Opcodes
 
 #define NVME_ADM_CREATE_IOCQ    0x05u
 #define NVME_ADM_CREATE_IOSQ    0x01u
@@ -50,10 +50,10 @@
 
 #define NVME_CNS_IDENTIFY_NS    0x00u
 
-/* ---- Queue entry types ---------------------------------------------------- */
+/// \brief Queue entry types
 
 typedef struct {
-    uint32_t cdw0;   /* OPC[7:0] | FUSE[9:8] | PSDT[15:14] | CID[31:16] */
+    uint32_t cdw0;   ///< \brief OPC[7:0] | FUSE[9:8] | PSDT[15:14] | CID[31:16]
     uint32_t nsid;
     uint32_t cdw2;
     uint32_t cdw3;
@@ -69,24 +69,24 @@ typedef struct {
 } __attribute__((packed)) nvme_sqe_t;
 
 typedef struct {
-    uint32_t dw0;     /* command-specific result */
+    uint32_t dw0;     ///< \brief command-specific result
     uint32_t dw1;
     uint16_t sqhd;
     uint16_t sqid;
     uint16_t cid;
-    uint16_t status;  /* bits[15:1] = SC+SCT, bit[0] = phase tag */
+    uint16_t status;  ///< \brief bits[15:1] = SC+SCT, bit[0] = phase tag
 } __attribute__((packed)) nvme_cqe_t;
 
-/* ---- Driver state --------------------------------------------------------- */
+/// \brief Driver state
 
 static volatile uint8_t *s_regs;
-static uint32_t s_dstrd;    /* doorbell stride in bytes */
+static uint32_t s_dstrd;    ///< \brief doorbell stride in bytes
 
-/* admin queues */
+/// \brief admin queues
 static nvme_sqe_t *s_asq;
-/* Controller-written DMA memory: must be volatile, or the compiler hoists
-   the phase-tag load out of the polling loop below and we spin on a stale
-   register until timeout.  Verified: at -O2 the load moved above the loop. */
+/// \brief Controller-written DMA memory: must be volatile, or the compiler hoists
+/// the phase-tag load out of the polling loop below and we spin on a stale
+/// register until timeout.  Verified: at -O2 the load moved above the loop.
 static volatile nvme_cqe_t *s_acq;
 static uint64_t    s_asq_phys;
 static uint64_t    s_acq_phys;
@@ -94,7 +94,7 @@ static uint16_t    s_asq_tail;
 static uint16_t    s_acq_head;
 static uint8_t     s_acq_phase;
 
-/* I/O queue 1 */
+/// \brief I/O queue 1
 static nvme_sqe_t *s_iosq;
 static volatile nvme_cqe_t *s_iocq;
 static uint64_t    s_iosq_phys;
@@ -106,7 +106,10 @@ static uint8_t     s_iocq_phase;
 static uint16_t s_next_cid;
 static bool     s_ready;
 
-/* ---- Register I/O --------------------------------------------------------- */
+/// \brief Register I/O
+///
+/// \param off Offset within the object.
+/// \return Result of type uint32_t.
 
 static uint32_t reg32(uint32_t off)
 {
@@ -130,13 +133,21 @@ static void wreg64(uint32_t off, uint64_t v)
     *(volatile uint32_t *)(s_regs + off + 4) = (uint32_t)(v >> 32);
 }
 
-/* Doorbell for queue slot qid (0=admin SQ, 1=admin CQ, 2=I/O SQ, 3=I/O CQ) */
+/// \brief Doorbell for queue slot qid (0=admin SQ, 1=admin CQ, 2=I/O SQ, 3=I/O CQ)
+///
+/// \param qid Qid.
+/// \param val Value to write or use.
+/// \return No value.
 static void doorbell(uint32_t qid, uint32_t val)
 {
     *(volatile uint32_t *)(s_regs + 0x1000u + qid * s_dstrd) = val;
 }
 
-/* ---- Polling helpers ------------------------------------------------------ */
+/// \brief Polling helpers
+///
+/// \param want Want.
+/// \param iters Iters.
+/// \return Result of type bool.
 
 static bool wait_csts(uint32_t want, uint32_t iters)
 {
@@ -149,7 +160,10 @@ static bool wait_csts(uint32_t want, uint32_t iters)
     return false;
 }
 
-/* ---- Admin queue mechanics ----------------------------------------------- */
+/// \brief Admin queue mechanics
+///
+/// \param cmd Cmd.
+/// \return Result of type uint16_t.
 
 static uint16_t asq_submit(nvme_sqe_t *cmd)
 {
@@ -157,7 +171,7 @@ static uint16_t asq_submit(nvme_sqe_t *cmd)
     cmd->cdw0 = (cmd->cdw0 & 0x0000ffffu) | ((uint32_t)cid << 16);
     s_asq[s_asq_tail] = *cmd;
     s_asq_tail = (uint16_t)((s_asq_tail + 1u) % NVME_AQ_SIZE);
-    /* Publish the entry before ringing the doorbell that points at it. */
+    /// \brief Publish the entry before ringing the doorbell that points at it.
     __asm__ volatile("" ::: "memory");
     doorbell(0, s_asq_tail);
     return cid;
@@ -187,7 +201,10 @@ static bool admin_cmd(nvme_sqe_t *cmd)
     return acq_wait();
 }
 
-/* ---- Admin commands ------------------------------------------------------- */
+/// \brief Admin commands
+///
+/// \param buf_phys Physical address of the transfer buffer.
+/// \return Result of type bool.
 
 static bool cmd_identify_ns(uint64_t buf_phys)
 {
@@ -206,8 +223,8 @@ static bool cmd_create_iocq(uint64_t phys)
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0  = NVME_ADM_CREATE_IOCQ;
     cmd.prp1  = phys;
-    cmd.cdw10 = ((uint32_t)(NVME_IOQ_SIZE - 1u) << 16) | 1u;  /* QSIZE | QID=1 */
-    cmd.cdw11 = 1u;   /* PC=1 (physically contiguous) */
+    cmd.cdw10 = ((uint32_t)(NVME_IOQ_SIZE - 1u) << 16) | 1u;  ///< \brief QSIZE | QID=1
+    cmd.cdw11 = 1u;   ///< \brief PC=1 (physically contiguous)
     return admin_cmd(&cmd);
 }
 
@@ -217,12 +234,18 @@ static bool cmd_create_iosq(uint64_t phys)
     memset(&cmd, 0, sizeof(cmd));
     cmd.cdw0  = NVME_ADM_CREATE_IOSQ;
     cmd.prp1  = phys;
-    cmd.cdw10 = ((uint32_t)(NVME_IOQ_SIZE - 1u) << 16) | 1u;  /* QSIZE | QID=1 */
-    cmd.cdw11 = (1u << 16) | 1u;   /* CQID=1 | PC=1 */
+    cmd.cdw10 = ((uint32_t)(NVME_IOQ_SIZE - 1u) << 16) | 1u;  ///< \brief QSIZE | QID=1
+    cmd.cdw11 = (1u << 16) | 1u;   ///< \brief CQID=1 | PC=1
     return admin_cmd(&cmd);
 }
 
-/* ---- I/O queue mechanics -------------------------------------------------- */
+/// \brief I/O queue mechanics
+///
+/// \param opc Opc.
+/// \param slba Slba.
+/// \param nlb Nlb.
+/// \param buf_phys Physical address of the transfer buffer.
+/// \return Result of type bool.
 
 static bool io_cmd(uint8_t opc, uint64_t slba, uint16_t nlb, uint64_t buf_phys)
 {
@@ -234,7 +257,7 @@ static bool io_cmd(uint8_t opc, uint64_t slba, uint16_t nlb, uint64_t buf_phys)
     cmd.prp1  = buf_phys;
     cmd.cdw10 = (uint32_t)(slba & 0xffffffffu);
     cmd.cdw11 = (uint32_t)(slba >> 32);
-    cmd.cdw12 = (uint32_t)(nlb - 1u);   /* NLB is 0-based */
+    cmd.cdw12 = (uint32_t)(nlb - 1u);   ///< \brief NLB is 0-based
 
     s_iosq[s_iosq_tail] = cmd;
     s_iosq_tail = (uint16_t)((s_iosq_tail + 1u) % NVME_IOQ_SIZE);
@@ -257,7 +280,12 @@ static bool io_cmd(uint8_t opc, uint64_t slba, uint16_t nlb, uint64_t buf_phys)
     return false;
 }
 
-/* ---- Public API ----------------------------------------------------------- */
+/// \brief Public API
+///
+/// \param lba Starting logical block address.
+/// \param count Number of elements to process.
+/// \param buf Data buffer.
+/// \return Result of type bool.
 
 bool nvme_read_sectors(uint64_t lba, uint16_t count, void *buf)
 {
@@ -296,21 +324,22 @@ bool nvme_init(void)
     uint64_t bar0 = pci_read_bar(addr, 0);
     if (bar0 == 0) { serial_write("nvme: BAR0 not mapped\n"); return false; }
 
-    /* BAR0 may be beyond the 64 GiB direct map (QEMU assigns it at ~768 GiB).
-       Explicitly map it at a reserved kernel virtual address. */
+    /// \brief BAR0 may be beyond the 64 GiB direct map (QEMU assigns it at ~768 GiB).
+    /// Explicitly map it at a reserved kernel virtual address.
     for (uint32_t pg = 0; pg < NVME_MMIO_PAGES; ++pg)
         vmm_map(NVME_MMIO_VIRT + (uint64_t)pg * 4096u,
                 bar0 + (uint64_t)pg * 4096u,
-                VMM_WRITABLE | 0x010ULL /* PCD: uncacheable */);
+                /// \brief PCD: uncacheable
+                VMM_WRITABLE | 0x010ULL  );
     s_regs = (volatile uint8_t *)(uintptr_t)NVME_MMIO_VIRT;
 
     uint64_t cap = reg64(NVME_REG_CAP);
     s_dstrd = 4u << ((cap >> 32) & 0xfu);
 
-    /* TO field: bits 31:24, units of 500 ms */
+    /// \brief TO field: bits 31:24, units of 500 ms
     uint32_t to_iters = (uint32_t)(((cap >> 24) & 0xffu) + 1u) * 50000u;
 
-    /* Reset: clear EN and wait for RDY=0 */
+    /// \brief Reset: clear EN and wait for RDY=0
     uint32_t cc = reg32(NVME_REG_CC);
     if (cc & NVME_CC_EN) {
         wreg32(NVME_REG_CC, cc & ~NVME_CC_EN);
@@ -320,7 +349,7 @@ bool nvme_init(void)
         }
     }
 
-    /* Admin queues */
+    /// \brief Admin queues
     s_asq_phys = pmm_alloc_page();
     s_acq_phys = pmm_alloc_page();
     if (s_asq_phys == PMM_ALLOC_FAILED || s_acq_phys == PMM_ALLOC_FAILED) {
@@ -333,14 +362,14 @@ bool nvme_init(void)
     memset((void *)s_acq, 0, 4096);
     s_asq_tail  = 0;
     s_acq_head  = 0;
-    s_acq_phase = 1;   /* first completions from controller have phase=1 */
+    s_acq_phase = 1;   ///< \brief first completions from controller have phase=1
 
     wreg64(NVME_REG_ASQ, s_asq_phys);
     wreg64(NVME_REG_ACQ, s_acq_phys);
     wreg32(NVME_REG_AQA,
         ((uint32_t)(NVME_AQ_SIZE - 1u) << 16) | (NVME_AQ_SIZE - 1u));
 
-    /* Enable with: NVM command set, 4 KiB pages, SQES=64B, CQES=16B */
+    /// \brief Enable with: NVM command set, 4 KiB pages, SQES=64B, CQES=16B
     wreg32(NVME_REG_CC,
         NVME_CC_EN       |
         NVME_CC_CSS_NVM  |
@@ -353,7 +382,7 @@ bool nvme_init(void)
         return false;
     }
 
-    /* Identify namespace 1 — confirm it exists and uses 512B sectors */
+    /// \brief Identify namespace 1 — confirm it exists and uses 512B sectors
     uint64_t id_phys = pmm_alloc_page();
     if (id_phys == PMM_ALLOC_FAILED) {
         serial_write("nvme: identify alloc failed\n");
@@ -371,9 +400,9 @@ bool nvme_init(void)
     uint64_t nsze;
     memcpy(&nsze, id, 8);
 
-    /* FLBAS[3:0] = current LBA format index; LBAF at offset 128, 4 bytes each */
+    /// \brief FLBAS[3:0] = current LBA format index; LBAF at offset 128, 4 bytes each
     uint8_t flbas = id[26] & 0x0fu;
-    uint8_t lbads = id[128 + flbas * 4 + 2]; /* LBADS: sector size = 2^lbads */
+    uint8_t lbads = id[128 + flbas * 4 + 2]; ///< \brief LBADS: sector size = 2^lbads
     pmm_free_page(id_phys);
 
     if (lbads != 9u) {
@@ -387,7 +416,7 @@ bool nvme_init(void)
     serial_write_hex(nsze);
     serial_write(" sectors\n");
 
-    /* Create I/O completion queue 1, then submission queue 1 */
+    /// \brief Create I/O completion queue 1, then submission queue 1
     s_iocq_phys = pmm_alloc_page();
     s_iosq_phys = pmm_alloc_page();
     if (s_iocq_phys == PMM_ALLOC_FAILED || s_iosq_phys == PMM_ALLOC_FAILED) {

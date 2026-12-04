@@ -45,6 +45,6 @@ void spinlock_release_irqrestore(spinlock_t *lock, uint64_t flags)
 {
 	__asm__ volatile("" ::: "memory");
 	lock->locked = 0;
-	/* Restore the saved RFLAGS (re-enables IF only if it was set before). */
+	/// \brief Restore the saved RFLAGS (re-enables IF only if it was set before).
 	__asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
 }

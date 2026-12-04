@@ -12,7 +12,7 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
-/* ---- DHCP message types -------------------------------------------------- */
+/// \brief DHCP message types
 #define DHCP_DISCOVER  1U
 #define DHCP_OFFER     2U
 #define DHCP_REQUEST   3U
@@ -61,20 +61,20 @@ static void write_opt(uint8_t **p, uint8_t code, uint8_t len, const uint8_t *dat
 static void build_discover(dhcp_msg_t *m, const uint8_t mac[6])
 {
     memset(m, 0, sizeof(*m));
-    m->op    = 1; /* BOOTREQUEST */
-    m->htype = 1; /* Ethernet */
+    m->op    = 1; ///< \brief BOOTREQUEST
+    m->htype = 1; ///< \brief Ethernet
     m->hlen  = 6;
     m->xid   = s_xid;
-    m->flags = htons(0x8000U); /* broadcast */
+    m->flags = htons(0x8000U); ///< \brief broadcast
     memcpy(m->chaddr, mac, 6);
     m->magic = htonl(DHCP_MAGIC);
 
     uint8_t *p = m->options;
     uint8_t msg = DHCP_DISCOVER;
     write_opt(&p, 53, 1, &msg);
-    uint8_t req[] = { 1, 3, 6, 15 }; /* subnet, router, dns, domain */
+    uint8_t req[] = { 1, 3, 6, 15 }; ///< \brief subnet, router, dns, domain
     write_opt(&p, 55, sizeof(req), req);
-    *p++ = 255; /* End */
+    *p++ = 255; ///< \brief End
 }
 
 static void build_request(dhcp_msg_t *m, const uint8_t mac[6],
@@ -157,7 +157,11 @@ static void dhcp_recv_ack(uint32_t src_ip, uint16_t src_port,
     parse_options(m, DHCP_ACK);
 }
 
-/* Poll the NIC and dispatch incoming frames until `done` is set or timeout. */
+/// \brief Poll the NIC and dispatch incoming frames until `done` is set or timeout.
+///
+/// \param done Done.
+/// \param iters Iters.
+/// \return No value.
 static void poll_until(volatile bool *done, uint32_t iters)
 {
     static uint8_t pkt[1536];
@@ -184,14 +188,14 @@ bool dhcp_discover(void)
     dhcp_msg_t msg;
     uint32_t broadcast = 0xffffffffU;
 
-    /* DISCOVER */
+    /// \brief DISCOVER
     build_discover(&msg, nic->mac);
-    /* Send from 0.0.0.0 before we have an IP.
-       Temporarily set IP to 0 for the send. */
+    /// \brief Send from 0.0.0.0 before we have an IP.
+    /// Temporarily set IP to 0 for the send.
     ipv4_set_config(0, 0, 0, 0);
     udp_send(broadcast, DHCP_PORT_CLIENT, DHCP_PORT_SERVER, &msg, sizeof(msg));
 
-    /* Wait for OFFER (up to ~2s). */
+    /// \brief Wait for OFFER (up to ~2s).
     poll_until(&s_got_offer, 400000);
 
     if (!s_got_offer) {
@@ -204,12 +208,12 @@ bool dhcp_discover(void)
     udp_unbind(DHCP_PORT_CLIENT);
     udp_bind(DHCP_PORT_CLIENT, dhcp_recv_ack, NULL);
 
-    /* REQUEST */
+    /// \brief REQUEST
     build_request(&msg, nic->mac, s_offered_ip, s_server_ip);
     ipv4_set_config(0, 0, 0, 0);
     udp_send(broadcast, DHCP_PORT_CLIENT, DHCP_PORT_SERVER, &msg, sizeof(msg));
 
-    /* Wait for ACK (up to ~2s). */
+    /// \brief Wait for ACK (up to ~2s).
     poll_until(&s_got_ack, 400000);
     udp_unbind(DHCP_PORT_CLIENT);
 

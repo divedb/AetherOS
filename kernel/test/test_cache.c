@@ -11,14 +11,16 @@
 #include "lib/string.h"
 #include "core/sched/sched.h"
 
-/* Guards the two caches the VFS layering added: the per-superblock inode
- * cache (one node per inode, coherent attributes, retired on delete) and the
- * page cache (reads served from cached 4 KiB pages after the first pass).
- * Both suites skip gracefully when no filesystem is mounted. */
+/// \brief Guards the two caches the VFS layering added: the per-superblock inode
+/// cache (one node per inode, coherent attributes, retired on delete) and the
+/// page cache (reads served from cached 4 KiB pages after the first pass).
+/// Both suites skip gracefully when no filesystem is mounted.
 
-/* Repeated lookups of one path must yield THE SAME node: two nodes for one
- * inode would carry independent attribute/size/page caches and drift apart
- * the moment either was written. */
+/// \brief Repeated lookups of one path must yield THE SAME node: two nodes for one
+/// inode would carry independent attribute/size/page caches and drift apart
+/// the moment either was written.
+///
+/// \return No value.
 static void test_inode_cache_identity(void)
 {
     vfs_node_t *a = NULL, *b = NULL;
@@ -27,49 +29,51 @@ static void test_inode_cache_identity(void)
     KTEST_ASSERT(a == b);
     KTEST_ASSERT(a->ref >= 1);
 
-    /* Attributes read through one handle are visible through the other,
-     * which only a shared node guarantees. */
+    /// \brief Attributes read through one handle are visible through the other,
+    /// which only a shared node guarantees.
     uint16_t mode = a->mode;
     KTEST_ASSERT(b->mode == mode);
 
     vfs_node_put(a);
     vfs_node_put(b);
 
-    /* After both puts the node must still be alive in the cache: a fresh
-     * lookup hands out the same object again. */
+    /// \brief After both puts the node must still be alive in the cache: a fresh
+    /// lookup hands out the same object again.
     vfs_node_t *c = NULL;
     KTEST_ASSERT(vfs_lookup("/bin", NULL, &c) == 0);
     KTEST_ASSERT(c == a);
     vfs_node_put(c);
 }
 
-/* Deleting a name and recreating one that reuses the inode number must not
- * serve a stale cached node: attributes would belong to the deleted file.
- * This is the failure mode vfs_node_forget exists to prevent. */
+/// \brief Deleting a name and recreating one that reuses the inode number must not
+/// serve a stale cached node: attributes would belong to the deleted file.
+/// This is the failure mode vfs_node_forget exists to prevent.
+///
+/// \return No value.
 static void test_inode_cache_delete(void)
 {
     KTEST_ASSERT(vfs_create("/ktest_cache_a", NULL) == 0);
     vfs_node_t *a = NULL;
     KTEST_ASSERT(vfs_lookup("/ktest_cache_a", NULL, &a) == 0);
     KTEST_ASSERT((a->mode & VFS_S_IFMT) == VFS_S_IFREG);
-    /* Copied out before the node is released: the unlink below frees it, and
-     * the heap may hand the same memory to the very next node. */
+    /// \brief Copied out before the node is released: the unlink below frees it, and
+    /// the heap may hand the same memory to the very next node.
     uint32_t ino = a->ino;
     uint16_t mode = a->mode;
     vfs_node_put(a);
 
     KTEST_ASSERT(vfs_unlink("/ktest_cache_a", NULL) == 0);
 
-    /* The recreated entry (same inode number, freshly allocated) must be a
-     * fresh node carrying the new entry's metadata.  Its address proves
-     * nothing either way: this used to assert `b != a`, which held only
-     * because the raw-I/O path made throwaway allocations between the free
-     * and the next node, and it compared against `a` after `a` was freed. */
+    /// \brief The recreated entry (same inode number, freshly allocated) must be a
+    /// fresh node carrying the new entry's metadata.  Its address proves
+    /// nothing either way: this used to assert `b != a`, which held only
+    /// because the raw-I/O path made throwaway allocations between the free
+    /// and the next node, and it compared against `a` after `a` was freed.
     KTEST_ASSERT(vfs_mkdir("/ktest_cache_b", NULL) == 0);
     vfs_node_t *b = NULL;
     KTEST_ASSERT(vfs_lookup("/ktest_cache_b", NULL, &b) == 0);
     if (b->ino == ino) {
-        /* Only meaningful when the inode number was actually reused. */
+        /// \brief Only meaningful when the inode number was actually reused.
         KTEST_ASSERT((b->mode & VFS_S_IFMT) == VFS_S_IFDIR);
         KTEST_ASSERT(b->mode != mode);
         KTEST_ASSERT(!b->dead);
@@ -78,10 +82,12 @@ static void test_inode_cache_delete(void)
     KTEST_ASSERT(vfs_rmdir("/ktest_cache_b", NULL) == 0);
 }
 
-/* Reading a file twice must touch the block device once: the second pass is
- * served entirely from cached pages.  Counted in sectors at the blkdev
- * wrapper, so metadata reads (fresh inode reads) count too — the assertion
- * is on the DELTA between the two reads of the same range. */
+/// \brief Reading a file twice must touch the block device once: the second pass is
+/// served entirely from cached pages.  Counted in sectors at the blkdev
+/// wrapper, so metadata reads (fresh inode reads) count too — the assertion
+/// is on the DELTA between the two reads of the same range.
+///
+/// \return No value.
 static void test_page_cache_hits(void)
 {
     vfs_node_t *n = NULL;
@@ -97,12 +103,14 @@ static void test_page_cache_hits(void)
     KTEST_ASSERT(second == first);
     uint64_t after = sb->dev ? sb->dev->stat_reads : before;
 
-    KTEST_ASSERT(after == before);   /* pure cache hits, zero device reads */
+    KTEST_ASSERT(after == before);   ///< \brief pure cache hits, zero device reads
     vfs_node_put(n);
 }
 
-/* Write-through coherence: bytes written through the page cache are on disk
- * and readable back even after the cached pages are thrown away. */
+/// \brief Write-through coherence: bytes written through the page cache are on disk
+/// and readable back even after the cached pages are thrown away.
+///
+/// \return No value.
 static void test_page_cache_coherence(void)
 {
     KTEST_ASSERT(vfs_create("/ktest_pc.txt", NULL) == 0);
@@ -115,7 +123,7 @@ static void test_page_cache_coherence(void)
     KTEST_ASSERT(n == (int64_t)sizeof(msg));
     vfs_file_put(w);
 
-    /* Force every cached page out, then read back from the device. */
+    /// \brief Force every cached page out, then read back from the device.
     vfs_node_t *node = NULL;
     KTEST_ASSERT(vfs_lookup("/ktest_pc.txt", NULL, &node) == 0);
     KTEST_ASSERT(node->size == sizeof(msg));

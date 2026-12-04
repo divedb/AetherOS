@@ -7,8 +7,8 @@
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
-/* Byte view of the image: sector `s` lives at pages[s / PAGE_SECTORS]
-   + (s % PAGE_SECTORS) * 512 through the direct map. */
+/// \brief Byte view of the image: sector `s` lives at pages[s / PAGE_SECTORS]
+/// + (s % PAGE_SECTORS) * 512 through the direct map.
 #define PAGE_SECTORS (4096u / 512u)
 
 static uint8_t *page_at(const ramblk_t *rk, uint32_t page)
@@ -24,8 +24,8 @@ static bool ramblk_read_op(blkdev_t *self, uint64_t lba, uint32_t count,
     if (count == 0) return false;
     if (lba > rk->sectors || count > rk->sectors - lba) return false;
 
-    /* Fault injection fires before the image is touched, so a failed call
-       leaves no partial state.  The attempt is not journaled or counted. */
+    /// \brief Fault injection fires before the image is touched, so a failed call
+    /// leaves no partial state.  The attempt is not journaled or counted.
     if (rk->fail_read_at != 0 && rk->reads + 1 == rk->fail_read_at) {
         rk->fail_read_at = 0;
         return false;
@@ -55,9 +55,9 @@ static bool ramblk_write_op(blkdev_t *self, uint64_t lba, uint32_t count,
         return false;
     }
 
-    /* Journal first: the record stands for the attempted write even though
-       the copy below cannot fail, so a "cut point" between journal entries
-       keeps its meaning if the copy is ever made fallible. */
+    /// \brief Journal first: the record stands for the attempted write even though
+    /// the copy below cannot fail, so a "cut point" between journal entries
+    /// keeps its meaning if the copy is ever made fallible.
     if (rk->journal_len < RAMBLK_JOURNAL_ENTRIES) {
         rk->journal[rk->journal_len].lba   = lba;
         rk->journal[rk->journal_len].count = count;

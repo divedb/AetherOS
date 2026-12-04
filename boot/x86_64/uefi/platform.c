@@ -95,6 +95,7 @@ void die(struct efi_system_table* st, const char* message) {
   efi_puts(st, "OS loader fatal: ");
   efi_puts(st, message);
   efi_puts(st, "\n");
+
   for (;;) {
     __asm__ volatile("hlt");
   }
@@ -242,8 +243,13 @@ uint64_t find_rsdp(struct efi_system_table* st) {
   return 0;
 }
 
-/* Keep the final map acquisition and ExitBootServices together: allocating
- * or freeing memory between them can invalidate the map key. */
+/// \brief Acquire the final memory map and exit UEFI boot services.
+///        Keep map acquisition and ExitBootServices together: allocating or
+///        freeing memory between them can invalidate the map key.
+///
+/// \param st           UEFI system table; boot services must still be active.
+/// \param image_handle Handle of the running loader image.
+/// \param boot_info    Receives the final memory map and descriptor metadata.
 void get_final_memory_map_and_exit(struct efi_system_table* st,
                                    efi_handle_t image_handle,
                                    struct os_boot_info* boot_info) {
@@ -253,6 +259,7 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
   uint32_t descriptor_version = 0;
   efi_status_t status = st->boot_services->get_memory_map(
       &map_size, NULL, &map_key, &descriptor_size, &descriptor_version);
+
   if (status != EFI_BUFFER_TOO_SMALL || descriptor_size == 0) {
     die(st, "cannot size UEFI memory map");
   }

@@ -16,15 +16,17 @@
 #include "core/process.h"
 #include "core/sched/thread.h"
 
-/* Must match MAX_PROCS in core/process.c, which does not export it. */
+/// \brief Must match MAX_PROCS in core/process.c, which does not export it.
 #define MAX_PROCS_TEST 64
 
 extern const uint8_t hello_elf_start[];
 extern const uint8_t hello_elf_end[];
 
-/* Process-lifetime invariants that sys_waitpid depends on: a parent is recorded
-   at creation time, and process_reap frees the struct exactly once however many
-   callers reach it. */
+/// \brief Process-lifetime invariants that sys_waitpid depends on: a parent is recorded
+/// at creation time, and process_reap frees the struct exactly once however many
+/// callers reach it.
+///
+/// \return No value.
 void test_proc_run(void)
 {
     ktest_suite("proc");
@@ -43,38 +45,38 @@ void test_proc_run(void)
     struct thread *t = p->thread;
 
     KTEST_ASSERT(pid != 0);
-    /* Created from a kernel thread, which owns no process, so there is no
-       parent to record.  sys_waitpid rejects every caller whose pid does not
-       match this field, so a stale or wrong ppid would let one process wait on
-       — and via the Ctrl+C path kill — an unrelated one. */
+    /// \brief Created from a kernel thread, which owns no process, so there is no
+    /// parent to record.  sys_waitpid rejects every caller whose pid does not
+    /// match this field, so a stale or wrong ppid would let one process wait on
+    /// — and via the Ctrl+C path kill — an unrelated one.
     KTEST_ASSERT(p->ppid == 0);
-    /* find_ref returns the same struct and takes a reference; drop it straight
-       away so the reap below is not deferred. */
+    /// \brief find_ref returns the same struct and takes a reference; drop it straight
+    /// away so the reap below is not deferred.
     struct process *found = process_find_ref(pid);
     KTEST_ASSERT(found == p);
     process_put(found);
-    /* process_start() was not called, so the thread is parked off the runqueue
-       and the scheduler's deferred reaper will never see it. */
+    /// \brief process_start() was not called, so the thread is parked off the runqueue
+    /// and the scheduler's deferred reaper will never see it.
     KTEST_ASSERT(t != NULL);
     KTEST_ASSERT(t->is_user);
 
-    /* First reap releases the table slot and frees the struct. */
+    /// \brief First reap releases the table slot and frees the struct.
     process_reap(p);
     KTEST_ASSERT(!process_exists(pid));
 
-    /* A second reap of the same (now dangling) pointer must be a no-op.  Before
-       the table slot was claimed under proc_table_lock, both callers reached
-       kfree and the second free tripped the heap magic check and panicked.
-       process_reap compares the pointer without dereferencing it, so passing
-       the freed pointer here is exactly the race being guarded. */
+    /// \brief A second reap of the same (now dangling) pointer must be a no-op.  Before
+    /// the table slot was claimed under proc_table_lock, both callers reached
+    /// kfree and the second free tripped the heap magic check and panicked.
+    /// process_reap compares the pointer without dereferencing it, so passing
+    /// the freed pointer here is exactly the race being guarded.
     process_reap(p);
     KTEST_ASSERT(!process_exists(pid));
 
-    /* ---- A reference must outlive a concurrent reap ----------------------
-       process_find_ref is what stops kill(2) and waitpid dereferencing a struct
-       the other one has already freed, so check the deferral directly: reap
-       while a reference is held, then confirm the pid is gone from the table but
-       the struct is still readable, and only the final put releases it. */
+    /// \brief A reference must outlive a concurrent reap
+    /// process_find_ref is what stops kill(2) and waitpid dereferencing a struct
+    /// the other one has already freed, so check the deferral directly: reap
+    /// while a reference is held, then confirm the pid is gone from the table but
+    /// the struct is still readable, and only the final put releases it.
     {
         elf_load_result_t r2;
         KTEST_ASSERT(elf_load(hello_elf_start, size, &r2));
@@ -85,29 +87,29 @@ void test_proc_run(void)
         struct process *held = process_find_ref(pid2);
         KTEST_ASSERT(held == p2);
 
-        /* Reap while the reference is outstanding: the slot goes, the memory
-           must not. */
+        /// \brief Reap while the reference is outstanding: the slot goes, the memory
+        /// must not.
         process_reap(p2);
         KTEST_ASSERT(!process_exists(pid2));
-        KTEST_ASSERT(held->pid == pid2);   /* would be freed memory before */
+        KTEST_ASSERT(held->pid == pid2);   ///< \brief would be freed memory before
 
-        /* Last reference: this is what actually frees it. */
+        /// \brief Last reference: this is what actually frees it.
         process_put(held);
         KTEST_ASSERT(!process_exists(pid2));
 
         vmm_space_destroy(r2.cr3);
     }
 
-    /* Release what the parked thread owns, since nothing else will. */
+    /// \brief Release what the parked thread owns, since nothing else will.
     vmm_space_destroy(r.cr3);
     kfree(t->kstack);
     kfree(t);
 
-    /* Exiting must release descriptors, not leak them.  Descriptions are
-       heap-allocated and refcounted now, so a teardown that skipped the close
-       would leak both the description and its inode reference until the heap
-       ran dry.  Loop well past the old global-table size: if process teardown
-       leaks, the heap steadily drains and this starts failing. */
+    /// \brief Exiting must release descriptors, not leak them.  Descriptions are
+    /// heap-allocated and refcounted now, so a teardown that skipped the close
+    /// would leak both the description and its inode reference until the heap
+    /// ran dry.  Loop well past the old global-table size: if process teardown
+    /// leaks, the heap steadily drains and this starts failing.
     if (vfs_file_size("/hello.txt", NULL) != UINT64_MAX) {
         bool all_opened = true;
         for (int i = 0; i < 64; i++) {
@@ -123,15 +125,15 @@ void test_proc_run(void)
                 all_opened = false;
                 break;
             }
-            process_close_all_fds(&holder);   /* what exit and kill both call */
+            process_close_all_fds(&holder);   ///< \brief what exit and kill both call
         }
         KTEST_ASSERT(all_opened);
     }
 
-    /* Every allocator must reserve 0/1/2 for stdio.  fd_alloc_socket used to
-       start at 0, so the first socket in a fresh process landed on stdin and
-       read() served it keyboard input instead of the network (wget read the
-       keyboard).  Assert the floor for all three kinds. */
+    /// \brief Every allocator must reserve 0/1/2 for stdio.  fd_alloc_socket used to
+    /// start at 0, so the first socket in a fresh process landed on stdin and
+    /// read() served it keyboard input instead of the network (wget read the
+    /// keyboard).  Assert the floor for all three kinds.
     {
         struct process holder;
         fd_table_init(&holder.fds);
@@ -145,21 +147,21 @@ void test_proc_run(void)
         KTEST_ASSERT(vfs_pipe_pair(&pfd_r, &pfd_w) == 0);
         int pfd = fd_install(&holder.fds, pfd_r);
         KTEST_ASSERT(sfd >= 3 && ffd >= 3 && pfd >= 3);
-        /* Distinct slots, and stdio still untouched in this bare table. */
+        /// \brief Distinct slots, and stdio still untouched in this bare table.
         KTEST_ASSERT(sfd != ffd && ffd != pfd && sfd != pfd);
         KTEST_ASSERT(fd_get(&holder.fds, 0) == NULL);
         KTEST_ASSERT(fd_get(&holder.fds, 1) == NULL);
         KTEST_ASSERT(fd_get(&holder.fds, 2) == NULL);
         KTEST_ASSERT(sock_file_is(fd_get(&holder.fds, sfd)));
         vfs_file_put(fd_get(&holder.fds, sfd));
-        process_close_all_fds(&holder);   /* drops the rest, incl. pipe write end */
+        process_close_all_fds(&holder);   ///< \brief drops the rest, incl. pipe write end
     }
 
-    /* A process must never exist unpublished.  With the table full,
-       process_create_from_result used to skip the insert but return the process
-       anyway, so it ran while invisible to ps, unwaitable and never reaped.  Fill
-       every slot, then check the next creation is refused outright — and that it
-       does not leak the address space it was handed. */
+    /// \brief A process must never exist unpublished.  With the table full,
+    /// process_create_from_result used to skip the insert but return the process
+    /// anyway, so it ran while invisible to ps, unwaitable and never reaped.  Fill
+    /// every slot, then check the next creation is refused outright — and that it
+    /// does not leak the address space it was handed.
     {
         struct process *filler[MAX_PROCS_TEST];
         int made = 0;
@@ -170,13 +172,13 @@ void test_proc_run(void)
             if (fp == NULL) { vmm_space_destroy(fr.cr3); break; }
             filler[made] = fp;
         }
-        /* The table is full now (or we ran out of heap first, which is also a
-           refusal rather than a silent success — either way nothing started
-           unpublished). */
-        /* Refuse repeatedly.  The first attempt may grow the kernel heap (which
-           never returns pages to the PMM), so measure from the second: once the
-           high-water mark is reached, any further drop in free pages means a
-           refused attempt leaked the address space it was handed. */
+        /// \brief The table is full now (or we ran out of heap first, which is also a
+        /// refusal rather than a silent success — either way nothing started
+        /// unpublished).
+        /// \brief Refuse repeatedly.  The first attempt may grow the kernel heap (which
+        /// never returns pages to the PMM), so measure from the second: once the
+        /// high-water mark is reached, any further drop in free pages means a
+        /// refused attempt leaked the address space it was handed.
         uint64_t after_first = 0;
         for (int attempt = 0; attempt < 4; ++attempt) {
             elf_load_result_t xr;
@@ -184,7 +186,7 @@ void test_proc_run(void)
             struct process *extra = process_create_from_result(&xr);
             KTEST_ASSERT(extra == NULL);
             if (extra != NULL) {
-                /* Would-be regression: clean up so later suites still run. */
+                /// \brief Would-be regression: clean up so later suites still run.
                 process_mark_exited(extra, 0);
                 process_reap(extra);
                 break;

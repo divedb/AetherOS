@@ -8,9 +8,9 @@
 #include "core/spinlock.h"
 
 static tcp_conn_t *s_socks[MAX_SOCKETS];
-/* Reservation flags: a slot is busy from sock_alloc() until sock_free()/close,
-   even before sock_connect() installs the tcp_conn_t. Without this, two
-   concurrent sock_alloc() calls could hand out the same index. */
+/// \brief Reservation flags: a slot is busy from sock_alloc() until sock_free()/close,
+/// even before sock_connect() installs the tcp_conn_t. Without this, two
+/// concurrent sock_alloc() calls could hand out the same index.
 static bool        s_used[MAX_SOCKETS];
 static spinlock_t  sock_lock = SPINLOCK_INIT;
 
@@ -62,7 +62,7 @@ int sock_recv(int idx, void *buf, uint32_t len)
     if (idx < 0 || idx >= MAX_SOCKETS || !s_socks[idx]) return -1;
     if (len > 65535) len = 65535;
     uint16_t n = tcp_recv(s_socks[idx], buf, (uint16_t)len);
-    if (n == 0 && !tcp_is_established(s_socks[idx])) return -1; /* EOF */
+    if (n == 0 && !tcp_is_established(s_socks[idx])) return -1; ///< \brief EOF
     return (int)n;
 }
 
@@ -83,11 +83,11 @@ bool sock_is_connected(int idx)
     return s_socks[idx] != (tcp_conn_t *)0;
 }
 
-/* ---- as an open file description ------------------------------------------- */
+/// \brief as an open file description
 
-/* How long a socket read waits for the peer before giving up, and how long it
-   sleeps between polls.  There is no non-blocking mode and no SO_RCVTIMEO, so
-   this is the only thing standing between a silent peer and a stuck process. */
+/// \brief How long a socket read waits for the peer before giving up, and how long it
+/// sleeps between polls.  There is no non-blocking mode and no SO_RCVTIMEO, so
+/// this is the only thing standing between a silent peer and a stuck process.
 #define SOCK_RECV_TIMEOUT_MS 30000U
 #define SOCK_POLL_MS             1U
 
@@ -96,16 +96,26 @@ static int sock_idx_of(vfs_file_t *f)
     return (int)(uintptr_t)f->priv;
 }
 
-/* Send is one shot per call, like the raw sock_send the syscall layer used to
-   call directly: the TCP stack takes what fits and the caller retries. */
+/// \brief Send is one shot per call, like the raw sock_send the syscall layer used to
+/// call directly: the TCP stack takes what fits and the caller retries.
+///
+/// \param f F.
+/// \param buf Data buffer.
+/// \param len Length in bytes.
+/// \return Result of type int64_t.
 static int64_t sock_file_write(vfs_file_t *f, const void *buf, uint32_t len)
 {
     int n = sock_send(sock_idx_of(f), buf, len);
     return (int64_t)n;
 }
 
-/* Bounded wait for data: 0-with-no-connection means EOF, a timeout reports
-   EAGAIN, and anything else is a chunk of bytes. */
+/// \brief Bounded wait for data: 0-with-no-connection means EOF, a timeout reports
+/// EAGAIN, and anything else is a chunk of bytes.
+///
+/// \param f F.
+/// \param buf Data buffer.
+/// \param len Length in bytes.
+/// \return Result of type int64_t.
 static int64_t sock_file_read(vfs_file_t *f, void *buf, uint32_t len)
 {
     int idx = sock_idx_of(f);
@@ -116,7 +126,7 @@ static int64_t sock_file_read(vfs_file_t *f, void *buf, uint32_t len)
         sched_sleep_ms(SOCK_POLL_MS);
         waited += SOCK_POLL_MS;
     }
-    if (n < 0) return 0; /* EOF */
+    if (n < 0) return 0; ///< \brief EOF
     return (int64_t)n;
 }
 

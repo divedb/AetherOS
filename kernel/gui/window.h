@@ -11,15 +11,15 @@
 
 typedef struct window {
     bool     in_use;
-    int      x, y, w, h;    /* outer bounds including title bar + border */
+    int      x, y, w, h;    ///< \brief outer bounds including title bar + border
     char     title[WIN_MAX_TITLE];
-    /* Colors */
+    /// \brief Colors
     uint32_t title_active;
     uint32_t title_inactive;
     uint32_t client_bg;
     bool     focused;
-    /* Simple text console inside the window */
-    int      cursor_x, cursor_y;  /* character grid position */
+    /// \brief Simple text console inside the window
+    int      cursor_x, cursor_y;  ///< \brief character grid position
     uint32_t fg, bg;
 } window_t;
 
@@ -30,6 +30,6 @@ void     win_draw(window_t *w);
 void     win_draw_all(void);
 void     win_print(window_t *w, const char *s);
 void     win_printf_dec(window_t *w, uint64_t n);
-window_t *win_get(int index);   /* 0-based */
+window_t *win_get(int index);   ///< \brief 0-based
 
 #endif

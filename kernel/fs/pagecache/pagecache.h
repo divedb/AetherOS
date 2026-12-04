@@ -128,7 +128,7 @@ int64_t filecache_write(vfs_node_t *node, uint64_t off, const void *buf,
 /// back, or by vfs_mapping_invalidate() to drop the cached copy.
 /// \param node   the directory inode.
 /// \param blk    block index in filesystem-block units.
-/// \return the block's bytes (block_size of the fs), or NULL on failure.
+/// \return a pointer into the cached page covering the block; mutations through it must be followed by dir_block_dirty() so the page is written back, or by vfs_mapping_invalidate() to drop the cached copy.
 uint8_t *dir_block_data(vfs_node_t *node, uint32_t blk);
 
 /// \brief Write a directory block back after a dirent mutation.

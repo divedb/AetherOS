@@ -142,8 +142,8 @@ void kernel_main(const struct os_boot_info *boot_info)
 	x86_64_gdt_init();
 	serial_write("kernel: gdt installed\n");
 
-	/* NX/SMEP/SMAP, before anything can touch user memory. APs do the same in
-	   ap_entry — EFER and CR4 are per-CPU. */
+	/// \brief NX/SMEP/SMAP, before anything can touch user memory. APs do the same in
+	/// ap_entry — EFER and CR4 are per-CPU.
 	cpu_enable_protections();
 
 	tss_init();
@@ -152,11 +152,11 @@ void kernel_main(const struct os_boot_info *boot_info)
 	syscall_init();
 
 	x86_64_idt_init();
-	/* Shootdown IPI gate.  Harmless before the APs exist: with one CPU online
-	   tlb_shootdown_page is a no-op. */
+	/// \brief Shootdown IPI gate.  Harmless before the APs exist: with one CPU online
+	/// tlb_shootdown_page is a no-op.
 	tlb_init();
-	/* NMI watchdog probe gate, on IST2.  Also harmless until fired: nothing in
-	   the kernel receives NMI except this probe. */
+	/// \brief NMI watchdog probe gate, on IST2.  Also harmless until fired: nothing in
+	/// the kernel receives NMI except this probe.
 	nmi_probe_init();
 	serial_write("kernel: idt installed\n");
 
@@ -170,8 +170,8 @@ void kernel_main(const struct os_boot_info *boot_info)
 		panic("failed to install stack guard page");
 	}
 	serial_write("kernel: stack guard page installed\n");
-	/* Per-page metadata + refcounts, before the first post-boot allocation
-	   (heap_init) so nothing allocates its way past the memmap derive. */
+	/// \brief Per-page metadata + refcounts, before the first post-boot allocation
+	/// (heap_init) so nothing allocates its way past the memmap derive.
 	page_init(boot_info);
 	pmm_finish_init();
 	heap_init();
@@ -197,8 +197,8 @@ void kernel_main(const struct os_boot_info *boot_info)
 	serial_write("kernel: scheduler online\n");
 
 	uint32_t aps = smp_init(madt);
-	/* From here on a kernel-half unmap or permission change must be broadcast:
-	   the page tables above the direct map are shared by every CPU. */
+	/// \brief From here on a kernel-half unmap or permission change must be broadcast:
+	/// the page tables above the direct map are shared by every CPU.
 	tlb_set_cpu_count(1U + aps);
 	serial_write("kernel: smp init done\n");
 
@@ -218,7 +218,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 
 	ktest_run_all();
 
-	/* Try loading /bin/login from ext2; fall back to the embedded shell blob. */
+	/// \brief Try loading /bin/login from ext2; fall back to the embedded shell blob.
 	{
 		extern const uint8_t shell_elf_start[], shell_elf_end[];
 		bool launched = false;
@@ -248,19 +248,19 @@ void kernel_main(const struct os_boot_info *boot_info)
 		}
 	}
 
-	/* Start the GUI desktop thread. */
+	/// \brief Start the GUI desktop thread.
 	if (thread_create(kernel_gui_thread, NULL) == NULL) {
 		serial_write("kernel: no memory for the GUI thread; desktop disabled\n");
 	}
 
-	/* The roadmap's yardstick for the I/O path: what the boot actually cost
-	   the disk, before any user session adds to it. */
+	/// \brief The roadmap's yardstick for the I/O path: what the boot actually cost
+	/// the disk, before any user session adds to it.
 	vfs_report_boot_io();
 
 	serial_write("kernel: initialization complete\n");
 
-	/* Enable interrupts so the scheduler can run the user process,
-	   then idle. */
+	/// \brief Enable interrupts so the scheduler can run the user process,
+	/// then idle.
 	for (;;) {
 		__asm__ volatile("sti; hlt" ::: "memory");
 	}

@@ -12,18 +12,31 @@
 typedef struct {
     uint8_t  dst[6];
     uint8_t  src[6];
-    uint16_t ethertype; /* big-endian */
+    uint16_t ethertype; ///< \brief big-endian
 } __attribute__((packed)) eth_hdr_t;
 
-/* Send a raw Ethernet frame.  `payload` follows directly after the header.
-   `ethertype` is host-byte-order (will be byte-swapped). */
+/// \brief Send a raw Ethernet frame.  `payload` follows directly after the header.
+/// `ethertype` is host-byte-order (will be byte-swapped).
+///
+/// \param dst_mac Dst mac.
+/// \param ethertype Ethertype.
+/// \param payload Payload.
+/// \param payload_len Payload len.
+/// \return Result of type bool.
 bool eth_send(const uint8_t dst_mac[6], uint16_t ethertype,
               const void *payload, uint16_t payload_len);
 
-/* Called from net_poll() with a full frame (including Ethernet header). */
+/// \brief Called from net_poll() with a full frame (including Ethernet header).
+///
+/// \param frame Frame.
+/// \param len Length in bytes.
+/// \return No value.
 void eth_recv(const void *frame, uint16_t len);
 
-/* Byte-swap helpers. */
+/// \brief Byte-swap helpers.
+///
+/// \param x X.
+/// \return Result of type uint16_t.
 static inline uint16_t htons(uint16_t x) { return (uint16_t)((x << 8) | (x >> 8)); }
 static inline uint16_t ntohs(uint16_t x) { return htons(x); }
 static inline uint32_t htonl(uint32_t x) {

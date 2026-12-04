@@ -3,10 +3,11 @@
 
 #include <stdint.h>
 
-/* UEFI ABI declarations for x86-64. Preserve field order and alignment.
- * Unused function pointers use pointer-sized placeholders.
- * https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html
- */
+/// \file
+/// \brief UEFI ABI declarations for x86-64.
+/// Preserve field order and alignment. Unused function pointers use
+/// pointer-sized placeholders.
+/// https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html
 #define EFIAPI __attribute__((ms_abi))
 
 #define EFI_SUCCESS 0ULL
