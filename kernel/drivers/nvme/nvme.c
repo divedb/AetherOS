@@ -1,3 +1,5 @@
+#include "mm/vmalloc.h"
+#include "mm/dma.h"
 #include "drivers/nvme/nvme.h"
 #include "drivers/pci/pci.h"
 
@@ -12,7 +14,6 @@
 
 /// \brief Fixed virtual address for NVMe MMIO — sits just above the IOAPIC mapping.
 /// We map NVME_MMIO_PAGES pages here during nvme_init.
-#define NVME_MMIO_VIRT  0xffffa00000010000ULL
 #define NVME_MMIO_PAGES 8u   ///< \brief 32 KiB — covers registers + all doorbells
 
 /// \brief Controller register offsets
@@ -324,14 +325,8 @@ bool nvme_init(void)
     uint64_t bar0 = pci_read_bar(addr, 0);
     if (bar0 == 0) { serial_write("nvme: BAR0 not mapped\n"); return false; }
 
-    /// \brief BAR0 may be beyond the 64 GiB direct map (QEMU assigns it at ~768 GiB).
-    /// Explicitly map it at a reserved kernel virtual address.
-    for (uint32_t pg = 0; pg < NVME_MMIO_PAGES; ++pg)
-        vmm_map(NVME_MMIO_VIRT + (uint64_t)pg * 4096u,
-                bar0 + (uint64_t)pg * 4096u,
-                /// \brief PCD: uncacheable
-                VMM_WRITABLE | 0x010ULL  );
-    s_regs = (volatile uint8_t *)(uintptr_t)NVME_MMIO_VIRT;
+    s_regs = ioremap(bar0, NVME_MMIO_PAGES * OS_PAGE_SIZE, IO_CACHE_UC);
+    if (!s_regs) { serial_write("nvme: MMIO mapping failed\n"); return false; }
 
     uint64_t cap = reg64(NVME_REG_CAP);
     s_dstrd = 4u << ((cap >> 32) & 0xfu);
@@ -350,8 +345,8 @@ bool nvme_init(void)
     }
 
     /// \brief Admin queues
-    s_asq_phys = pmm_alloc_page();
-    s_acq_phys = pmm_alloc_page();
+    s_asq_phys = dma_alloc_pages(0, UINT32_MAX);
+    s_acq_phys = dma_alloc_pages(0, UINT32_MAX);
     if (s_asq_phys == PMM_ALLOC_FAILED || s_acq_phys == PMM_ALLOC_FAILED) {
         serial_write("nvme: admin queue alloc failed\n");
         return false;
@@ -383,7 +378,7 @@ bool nvme_init(void)
     }
 
     /// \brief Identify namespace 1 — confirm it exists and uses 512B sectors
-    uint64_t id_phys = pmm_alloc_page();
+    uint64_t id_phys = dma_alloc_pages(0, UINT32_MAX);
     if (id_phys == PMM_ALLOC_FAILED) {
         serial_write("nvme: identify alloc failed\n");
         return false;
@@ -417,8 +412,8 @@ bool nvme_init(void)
     serial_write(" sectors\n");
 
     /// \brief Create I/O completion queue 1, then submission queue 1
-    s_iocq_phys = pmm_alloc_page();
-    s_iosq_phys = pmm_alloc_page();
+    s_iocq_phys = dma_alloc_pages(0, UINT32_MAX);
+    s_iosq_phys = dma_alloc_pages(0, UINT32_MAX);
     if (s_iocq_phys == PMM_ALLOC_FAILED || s_iosq_phys == PMM_ALLOC_FAILED) {
         serial_write("nvme: I/O queue alloc failed\n");
         return false;

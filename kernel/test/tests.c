@@ -10,6 +10,7 @@ void ktest_run_all(void)
 	test_buddy_run();
 	test_vmm_run();
 	test_heap_run();
+	test_allocators_run();
 	test_sched_run();
 	test_userspace_run();
 	test_proc_run();

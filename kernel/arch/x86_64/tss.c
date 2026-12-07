@@ -27,6 +27,8 @@ static uint8_t nmi_stacks[MAX_CPUS][4096] __attribute__((aligned(16)));
 /// \brief LAPIC id -> that CPU's TSS.  tss_set_rsp0 runs from the scheduler on whichever
 /// CPU is switching, and must reach its own TSS, not the BSP's.
 static struct tss64 *cpu_tss[MAX_CPUS];
+/// \brief #PF must be deliverable even if a vmalloc stack reaches its guard.
+static uint8_t pf_stacks[MAX_CPUS][16384] __attribute__((aligned(16)));
 
 static void load_tr(uint16_t selector)
 {
@@ -69,6 +71,7 @@ static void tss_setup(uint32_t slot, uint64_t rsp0, bool bind_lapic)
 	t->rsp[0] = rsp0;
 	t->ist[0] = (uint64_t)(uintptr_t)(df_stacks[slot] + sizeof(df_stacks[slot]));
 	t->ist[1] = (uint64_t)(uintptr_t)(nmi_stacks[slot] + sizeof(nmi_stacks[slot]));
+	t->ist[2] = (uint64_t)(uintptr_t)(pf_stacks[slot] + sizeof(pf_stacks[slot]));
 	t->iopb = (uint16_t)sizeof(*t);
 
 	load_tr(gdt_install_tss(slot, t, (uint32_t)sizeof(*t)));

@@ -16,7 +16,8 @@ void test_heap_run(void)
 	/// \brief two allocations must not overlap
 	void *b = kmalloc(64);
 	KTEST_ASSERT(b != NULL);
-	KTEST_ASSERT((char *)b >= (char *)a + 64U);
+	KTEST_ASSERT((uintptr_t)b >= (uintptr_t)a + 64U ||
+	             (uintptr_t)a >= (uintptr_t)b + 64U);
 
 	/// \brief memory is writable
 	volatile uint64_t *pa = (volatile uint64_t *)a;

@@ -1,3 +1,6 @@
+#include "mm/vmalloc.h"
+#include "arch/x86_64/cpu.h"
+#include "core/panic.h"
 #include "drivers/video/fb.h"
 
 #include <stdint.h>
@@ -38,3 +41,12 @@ uint32_t           fb_get_width(void)  { return fb_width; }
 uint32_t           fb_get_height(void) { return fb_height; }
 uint32_t           fb_get_stride(void) { return fb_stride; }
 
+
+void fb_remap(const struct os_framebuffer_info *info)
+{
+    if (!fb_base) return;
+    uint64_t size = (uint64_t)fb_stride * fb_height * sizeof(uint32_t);
+    void *mapped = ioremap(info->base, size, cpu_pat_enabled() ? IO_CACHE_WC : IO_CACHE_UC);
+    if (!mapped) panic("framebuffer: ioremap failed");
+    fb_base = mapped;
+}

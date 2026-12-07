@@ -32,5 +32,6 @@ extern bool cpu_smap_active;
 ///
 /// \return No value.
 void cpu_enable_protections(void);
+bool cpu_pat_enabled(void);
 
 #endif

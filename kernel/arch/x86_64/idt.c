@@ -74,6 +74,7 @@ void x86_64_idt_init(void)
 	for (uint8_t vector = 0; vector < 32U; ++vector) {
 		idt_set_gate(vector, x86_64_isr_stub_table[vector]);
 	}
+	idt[14].ist = 3; ///< \brief #PF can report a stack guard hit without using that stack
 	idt[8].ist = 1;  ///< \brief #DF uses IST1 so a corrupt RSP doesn't triple-fault
 
 	x86_64_idt_load();

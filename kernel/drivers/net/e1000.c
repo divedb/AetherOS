@@ -1,3 +1,5 @@
+#include "mm/vmalloc.h"
+#include "mm/dma.h"
 #include "drivers/net/e1000.h"
 #include "drivers/pci/pci.h"
 #include "net/core/nic.h"
@@ -237,7 +239,8 @@ bool e1000_init(void)
     }
 
     s_dmap  = vmm_direct_map_base();
-    s_mmio  = (volatile uint32_t *)(uintptr_t)(s_dmap + bar0);
+    s_mmio = ioremap(bar0, 128U * 1024U, IO_CACHE_UC);
+    if (!s_mmio) return false;
 
     /// \brief Reset the device.
     e_write(E1000_CTRL, e_read(E1000_CTRL) | CTRL_RST);
@@ -273,14 +276,14 @@ bool e1000_init(void)
     serial_write("\n");
 
     /// \brief Set up RX ring
-    uint64_t rx_ring_phys = pmm_alloc_page();
+    uint64_t rx_ring_phys = dma_alloc_pages(0, UINT32_MAX);
     if (rx_ring_phys == PMM_ALLOC_FAILED) return false;
     s_rx_ring      = pv(rx_ring_phys);
     s_rx_ring_phys = rx_ring_phys;
     memset((void *)s_rx_ring, 0, 4096);
 
     for (uint32_t i = 0; i < RX_RING_SIZE; ++i) {
-        uint64_t p = pmm_alloc_page();
+        uint64_t p = dma_alloc_pages(0, UINT32_MAX);
         if (p == PMM_ALLOC_FAILED) return false;
         s_rx_buf_phys[i] = p;
         s_rx_bufs[i]     = pv(p);
@@ -299,13 +302,13 @@ bool e1000_init(void)
             RCTL_BSIZE_2K | RCTL_SECRC);
 
     /// \brief Set up TX ring
-    uint64_t tx_ring_phys = pmm_alloc_page();
+    uint64_t tx_ring_phys = dma_alloc_pages(0, UINT32_MAX);
     if (tx_ring_phys == PMM_ALLOC_FAILED) return false;
     s_tx_ring      = pv(tx_ring_phys);
     s_tx_ring_phys = tx_ring_phys;
     memset((void *)s_tx_ring, 0, 4096);
 
-    uint64_t tx_buf_phys = pmm_alloc_page();
+    uint64_t tx_buf_phys = dma_alloc_pages(0, UINT32_MAX);
     if (tx_buf_phys == PMM_ALLOC_FAILED) return false;
     s_tx_buf_phys = tx_buf_phys;
     s_tx_buf      = pv(tx_buf_phys);

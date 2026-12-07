@@ -9,6 +9,8 @@
 /// \brief Flags for vmm_map / vmm_protect (raw PTE bits, PAGE_PRESENT always set).
 #define VMM_WRITABLE 0x002ULL
 #define VMM_USER     0x004ULL
+#define VMM_UC       0x018ULL ///< \brief PAT index 3: uncacheable
+#define VMM_PAT      0x080ULL ///< \brief 4-KiB PTE PAT index 4: write combining
 /// \brief Execute-disable. Only meaningful once EFER.NXE is set (cpu_enable_protections).
 /// Valid on a leaf PTE only: on an intermediate entry it disables execution for
 /// the entire subtree, and user code and data share page tables.
@@ -20,6 +22,11 @@ void vmm_init(const struct os_boot_info *boot_info);
 ///
 /// \return No value.
 void vmm_harden_direct_map(void);
+/// \brief Remove identity/direct aliases of one MMIO page, splitting 2-MiB leaves.
+///
+/// \param phys Physical address.
+/// \return Result of type bool.
+bool vmm_remove_boot_alias(uint64_t phys);
 
 /// \brief Read back the raw page-table entry mapping `virt`, to check what reached the
 /// hardware. _pte for 4 KiB leaves, _pde for large-page mappings (direct map).

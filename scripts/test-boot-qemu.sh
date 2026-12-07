@@ -61,6 +61,8 @@ if [ -f "build/disk.img" ]; then
 		# emulated xHCI controller (forces the root mount through the USB stack),
 		# plus a USB HID keyboard so the multi-device path + HID driver run.
 		DISK_ARGS="-device qemu-xhci,id=xhci -drive id=usb,if=none,format=raw,file=build/disk.img -device usb-storage,bus=xhci.0,drive=usb -device usb-kbd,bus=xhci.0"
+	elif [ "${BOOT_TEST_NVME:-0}" = "1" ]; then
+		DISK_ARGS="-drive id=nvme0,if=none,format=raw,file=build/disk.img -device nvme,drive=nvme0,serial=aether-test"
 	else
 		DISK_ARGS="-device ich9-ahci,id=ahci -drive id=hd0,if=none,format=raw,file=build/disk.img -device ide-hd,bus=ahci.0,drive=hd0"
 	fi
@@ -192,6 +194,10 @@ fi
 # storage device (proves multi-device xHCI + the HID driver).
 if [ "${BOOT_TEST_USB:-0}" = "1" ] && ! grep -q "usb-hid: keyboard ready" "$LOG"; then
 	fail "USB HID keyboard did not enumerate"
+fi
+
+if [ "${BOOT_TEST_NVME:-0}" = "1" ] && ! grep -q "vfs: mounted ext2 root on nvme" "$LOG"; then
+	fail "NVMe root was not mounted via the NVMe driver"
 fi
 
 echo "boot smoke test passed ($KTEST_RUN ktest assertions, 0 failed)"

@@ -56,6 +56,8 @@ KERNEL_C_SRCS := \
 	kernel/gui/window.c \
 	kernel/lib/string.c \
 	kernel/mm/heap.c \
+	kernel/mm/vmalloc.c \
+	kernel/mm/dma.c \
 	kernel/mm/page.c \
 	kernel/mm/pmm.c \
 	kernel/mm/buddy.c \
@@ -89,6 +91,7 @@ KERNEL_C_SRCS := \
 	kernel/test/test_vmm.c \
 	kernel/test/test_string.c \
 	kernel/test/test_heap.c \
+	kernel/test/test_allocators.c \
 	kernel/test/test_sched.c \
 	kernel/test/test_userspace.c \
 	kernel/test/test_proc.c \

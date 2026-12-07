@@ -13,6 +13,7 @@
 /// only ever frees pages whose content already matches disk.
 #define PAGE_CACHE_MAX 1024u   ///< \brief 4 MiB of cached data
 
+static struct kmem_cache *page_cache; ///< \brief initialized under the VFS mutex
 static vfs_page_t *lru_head;
 static vfs_page_t *lru_tail;
 static uint32_t    lru_count;
@@ -103,7 +104,8 @@ static vfs_page_t *page_get(vfs_mapping_t *m, uint64_t index, bool fill)
     vfs_page_t *p = mapping_find(m, index);
     if (p) return p;
 
-    p = kmalloc(sizeof(*p));
+    if (!page_cache) page_cache = kmem_cache_create("vfs_page", sizeof(*p));
+    p = kmem_cache_alloc(page_cache);
     if (!p) return NULL;
     uint64_t phys = pmm_alloc_page();
     if (phys == PMM_ALLOC_FAILED) {

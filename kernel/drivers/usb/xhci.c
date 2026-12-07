@@ -1,3 +1,5 @@
+#include "mm/vmalloc.h"
+#include "mm/dma.h"
 #include "drivers/usb/xhci.h"
 #include "drivers/pci/pci.h"
 
@@ -19,7 +21,6 @@
 /// transfers on different endpoints complete without losing each other's events.
 /// No hubs, no hot-plug, no UAS.
 
-#define XHCI_MMIO_VIRT  0xffffa00000018000ULL
 #define XHCI_MMIO_PAGES 16u
 
 #define MAX_DEV     4
@@ -181,7 +182,7 @@ static uint32_t portsc_rd(uint8_t p){ return op_rd32(XOP_PORTS + (uint32_t)(p-1)
 static void     portsc_wr(uint8_t p, uint32_t v){ op_wr32(XOP_PORTS + (uint32_t)(p-1)*0x10u, v); }
 
 static void *dma_page(uint64_t *phys_out){
-    uint64_t p = pmm_alloc_page();
+    uint64_t p = dma_alloc_pages(0, UINT32_MAX);
     if (p == PMM_ALLOC_FAILED) return NULL;
     void *v = (void *)(uintptr_t)(vmm_direct_map_base() + p);
     memset(v, 0, 4096);
@@ -771,11 +772,8 @@ int xhci_init(void)
     pci_enable_busmaster(addr);
     uint64_t bar = pci_read_bar(addr, 0);
     if (bar == 0) { serial_write("xhci: BAR0 not mapped\n"); return 0; }
-    for (uint32_t pg = 0; pg < XHCI_MMIO_PAGES; ++pg)
-        vmm_map(XHCI_MMIO_VIRT + (uint64_t)pg * 4096u,
-                (bar & ~0xfffULL) + (uint64_t)pg * 4096u,
-                VMM_WRITABLE | 0x010ULL);
-    s_cap = (volatile uint8_t *)(uintptr_t)XHCI_MMIO_VIRT;
+    s_cap = ioremap(bar, XHCI_MMIO_PAGES * OS_PAGE_SIZE, IO_CACHE_UC);
+    if (!s_cap) { serial_write("xhci: MMIO mapping failed\n"); return 0; }
 
     uint8_t  caplen = *(volatile uint8_t *)(s_cap + XCAP_CAPLENGTH);
     uint32_t hcs1 = cap_rd32(XCAP_HCSPARAMS1);

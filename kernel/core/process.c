@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "core/process.h"
 
 #include "drivers/tty/console.h"
@@ -309,7 +310,7 @@ struct process *process_create_from_result(const elf_load_result_t *r)
         serial_write("process: table full\n");
         /// \brief The thread was never made runnable, so nothing else can reach it.
         vmm_space_destroy(r->cr3);
-        kfree(proc->thread->kstack);
+        vfree_unpublished(proc->thread->kstack);
         kfree(proc->thread);
         kfree(proc);
         return NULL;

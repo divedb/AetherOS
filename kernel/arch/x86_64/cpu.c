@@ -22,6 +22,8 @@ struct cpu_local cpu_local_data[MAX_CPUS];
 /// \brief stac/clac raise #UD unless CR4.SMAP is set, so every user-memory access has
 /// to know whether the feature is actually on.  All CPUs enable the same set.
 bool cpu_smap_active;
+static bool pat_enabled;
+bool cpu_pat_enabled(void) { return __atomic_load_n(&pat_enabled, __ATOMIC_ACQUIRE); }
 
 static void wrmsr(uint32_t msr, uint64_t value)
 {
@@ -58,6 +60,22 @@ static void cpuid_count(uint32_t leaf, uint32_t sub, uint32_t *a, uint32_t *b,
 void cpu_enable_protections(void)
 {
     uint32_t a, b, c, d;
+
+    /// \brief Per-CPU PAT setup, before this CPU runs device-mapping users. Keep
+    /// indices 0..3 at architectural defaults; index 4 is WC.
+    cpuid_count(1U, 0, &a, &b, &c, &d);
+    if (d & (1U << 16)) {
+        uint64_t flags, old_cr0, cr3;
+        __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+        __asm__ volatile("mov %%cr0, %0" : "=r"(old_cr0));
+        uint64_t off = (old_cr0 | (1ULL << 30)) & ~(1ULL << 29);
+        __asm__ volatile("mov %0, %%cr0; wbinvd" :: "r"(off) : "memory");
+        wrmsr(0x277U, 0x0007040100070406ULL);
+        __asm__ volatile("wbinvd; mov %%cr3, %0" : "=r"(cr3) :: "memory");
+        __asm__ volatile("mov %0, %%cr3; mov %1, %%cr0; push %2; popfq"
+                         :: "r"(cr3), "r"(old_cr0), "r"(flags) : "memory", "cc");
+        __atomic_store_n(&pat_enabled, true, __ATOMIC_RELEASE);
+    }
 
     cpuid_count(0x80000001U, 0, &a, &b, &c, &d);
     if (d & (1U << 20U)) {

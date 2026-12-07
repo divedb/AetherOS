@@ -81,6 +81,12 @@ void pmm_free_page(uint64_t physical_address);
 uint64_t pmm_total_pages(void);
 uint64_t pmm_free_pages(void);
 bool pmm_address_in_range(uint64_t physical_address);
+/// \brief Firmware RAM, including non-allocatable loader/runtime/ACPI ranges.
+///
+/// \param start Start.
+/// \param end End.
+/// \return Result of type bool.
+bool pmm_range_is_ram(uint64_t start, uint64_t end);
 
 /// \brief Firmware-derived range info for the memmap (mm/page.c).  Boot-time only:
 /// valid after pmm_init and unchanged for the kernel's lifetime.

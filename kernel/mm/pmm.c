@@ -32,6 +32,8 @@ static struct {
 } pmm_usable[PMM_MAX_USABLE_RANGES];
 static uint32_t pmm_usable_count;
 static uint64_t pmm_span_top;
+static struct { uint64_t start, end; } ram_ranges[1024];
+static unsigned ram_range_count;
 
 static void bitmap_set(uint64_t page)
 {
@@ -101,6 +103,14 @@ void pmm_init(const struct os_boot_info *boot_info)
 		offset += boot_info->memory_descriptor_size) {
 		const struct os_uefi_memory_descriptor *desc =
 			(const struct os_uefi_memory_descriptor *)(map + offset);
+        if ((desc->type >= OS_EFI_LOADER_CODE && desc->type <= OS_EFI_ACPI_MEMORY_NVS) ||
+            desc->type == OS_EFI_PAL_CODE || desc->type == OS_EFI_PERSISTENT_MEMORY) {
+            if (ram_range_count == sizeof(ram_ranges) / sizeof(ram_ranges[0]) ||
+                desc->number_of_pages > (UINT64_MAX - desc->physical_start) / OS_PAGE_SIZE)
+                panic("PMM: invalid or excessive RAM ranges");
+            ram_ranges[ram_range_count].start = desc->physical_start;
+            ram_ranges[ram_range_count++].end = desc->physical_start + desc->number_of_pages * OS_PAGE_SIZE;
+        }
 		/// \brief EFI_LOADER_DATA is deliberately NOT reclaimed: the bootloader
 		/// allocates the kernel's page tables, boot_info, and the UEFI
 		/// memory map there, and the kernel keeps using them after
@@ -291,3 +301,10 @@ bool pmm_page_is_used(uint64_t physical_address)
 	return bitmap_test(physical_address / OS_PAGE_SIZE);
 }
 
+
+bool pmm_range_is_ram(uint64_t start, uint64_t end)
+{
+    for (unsigned i = 0; i < ram_range_count; ++i)
+        if (start < ram_ranges[i].end && ram_ranges[i].start < end) return true;
+    return false;
+}

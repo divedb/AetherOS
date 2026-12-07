@@ -145,7 +145,15 @@ static void heap_stress_thread(void *arg)
 		if (!a || !b) {
 			__sync_add_and_fetch(&heap_stress_bad, 1U);
 		} else {
-			a[0] = 0xAA; a[63] = 0x55;   ///< \brief touch to catch overlap
+			uint8_t magic = (uint8_t)((uintptr_t)&a >> 4) ^ (uint8_t)i;
+			a[0] = magic; a[63] = (uint8_t)~magic;
+			b[0] = magic; b[255] = (uint8_t)~magic;
+			/// \brief Keep objects live across migration and free into another CPU's
+			/// magazine when the scheduler moves this worker.
+			thread_yield();
+			if (a[0] != magic || a[63] != (uint8_t)~magic ||
+			    b[0] != magic || b[255] != (uint8_t)~magic)
+				__sync_add_and_fetch(&heap_stress_bad, 1U);
 		}
 		kfree(a);
 		kfree(b);

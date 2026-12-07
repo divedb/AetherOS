@@ -20,6 +20,7 @@ void test_vmm_run(void);
 void test_string_run(void);
 /// \brief Run the kernel heap suite.
 void test_heap_run(void);
+void test_allocators_run(void);
 /// \brief Run the scheduler/mutex/SMP suite.
 void test_sched_run(void);
 /// \brief Run the ring-3 entry suite.

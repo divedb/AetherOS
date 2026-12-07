@@ -52,12 +52,9 @@ struct thread {
 	/// existed the switch saved 15 GP registers and nothing else, so two user
 	/// processes sharing a CPU silently corrupted each other's XMM registers --
 	/// masked only by building everything -mgeneral-regs-only.
-	/// FXSAVE64/FXRSTOR64 need a 16-byte-aligned operand and #GP otherwise, and
-	/// the alignment cannot be delegated to the allocator: kmalloc hands back
-	/// `block + sizeof(struct block)`, and that header is 40 bytes, so every
-	/// allocation is 8-byte aligned.  An __attribute__((aligned(16))) member
-	/// would therefore be a promise the heap does not keep.  Carry 16 bytes of
-	/// slack and point `fpu` at the aligned offset inside it.
+	/// FXSAVE64/FXRSTOR64 need a 16-byte-aligned operand. Keep explicit
+	/// slack and alignment so this member remains correct independently of
+	/// the enclosing object's layout; slab allocations are also aligned.
 	uint8_t  fpu_area[512 + 16];
 	uint8_t *fpu;
 	struct thread *sleep_next;   ///< \brief sleep queue linkage

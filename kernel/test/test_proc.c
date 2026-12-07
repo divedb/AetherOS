@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "test/ktest.h"
 #include "test/tests.h"
 
@@ -102,7 +103,7 @@ void test_proc_run(void)
 
     /// \brief Release what the parked thread owns, since nothing else will.
     vmm_space_destroy(r.cr3);
-    kfree(t->kstack);
+    vfree_unpublished(t->kstack);
     kfree(t);
 
     /// \brief Exiting must release descriptors, not leak them.  Descriptions are
@@ -202,7 +203,7 @@ void test_proc_run(void)
             vmm_space_destroy(filler[i]->cr3);
             process_mark_exited(filler[i], 0);
             process_reap(filler[i]);
-            kfree(ft->kstack);
+            vfree_unpublished(ft->kstack);
             kfree(ft);
         }
     }

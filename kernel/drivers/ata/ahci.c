@@ -1,3 +1,5 @@
+#include "mm/vmalloc.h"
+#include "mm/dma.h"
 #include "drivers/ata/ahci.h"
 #include "drivers/pci/pci.h"
 
@@ -195,19 +197,19 @@ static bool port_init(uint8_t port_idx)
     port_stop(p);
 
     /// \brief Allocate a page for the command list (32 headers * 32 bytes = 1024 bytes).
-    uint64_t cl_phys = pmm_alloc_page();
+    uint64_t cl_phys = dma_alloc_pages(0, UINT32_MAX);
     if (cl_phys == PMM_ALLOC_FAILED) return false;
     ahci_cmd_header_t *cl = phys_to_virt_ptr(cl_phys);
     memset(cl, 0, 4096);
 
     /// \brief Allocate a page for the FIS receive area.
-    uint64_t fis_phys = pmm_alloc_page();
+    uint64_t fis_phys = dma_alloc_pages(0, UINT32_MAX);
     if (fis_phys == PMM_ALLOC_FAILED) { pmm_free_page(cl_phys); return false; }
     uint8_t *fis = phys_to_virt_ptr(fis_phys);
     memset(fis, 0, 4096);
 
     /// \brief Allocate a page for the command table (one slot).
-    uint64_t ct_phys = pmm_alloc_page();
+    uint64_t ct_phys = dma_alloc_pages(0, UINT32_MAX);
     if (ct_phys == PMM_ALLOC_FAILED) {
         pmm_free_page(cl_phys);
         pmm_free_page(fis_phys);
@@ -273,7 +275,8 @@ bool ahci_init(void)
         return false;
     }
 
-    s_hba = (ahci_hba_t *)(uintptr_t)(direct_base() + abar_phys);
+    s_hba = ioremap(abar_phys, sizeof(*s_hba), IO_CACHE_UC);
+    if (!s_hba) return false;
 
     /// \brief Enable AHCI mode.
     s_hba->ghc |= AHCI_GHC_AE;

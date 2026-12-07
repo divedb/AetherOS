@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "arch/x86_64/apic.h"
 
 #include <stdint.h>
@@ -68,7 +69,7 @@ uint64_t apic_now_tsc(void)
 #define CAL_TICKS     ((uint16_t)((PIT_FREQ * CAL_MS) / 1000U))
 
 /// \brief Module state
-#define LAPIC_VIRT_BASE 0xffffa00000000000ULL
+
 
 static volatile uint32_t *lapic_regs;
 
@@ -138,11 +139,8 @@ void lapic_init(uint64_t lapic_phys, uint64_t direct_map_base)
 {
 	(void)direct_map_base;
 
-	/// \brief Map the LAPIC's 4 KiB MMIO page into a fixed virtual address.
-	if (!vmm_map(LAPIC_VIRT_BASE, lapic_phys, VMM_WRITABLE)) {
-		panic("lapic: failed to map MMIO page");
-	}
-	lapic_regs = (volatile uint32_t *)(uintptr_t)LAPIC_VIRT_BASE;
+    lapic_regs = ioremap(lapic_phys, OS_PAGE_SIZE, IO_CACHE_UC);
+    if (!lapic_regs) panic("lapic: failed to map MMIO page");
 
 	pic_disable();
 

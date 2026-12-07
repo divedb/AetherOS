@@ -370,7 +370,7 @@ void tcp_input(uint32_t src_ip, uint32_t dst_ip, const void *pkt, uint16_t len)
 
     case TCP_FIN_WAIT_1:
         if (flags & TCP_FLAG_ACK) c->state = TCP_FIN_WAIT_2;
-        /// fall through
+        // fall through
     case TCP_FIN_WAIT_2:
         if (flags & TCP_FLAG_FIN) {
             c->rcv_nxt++;

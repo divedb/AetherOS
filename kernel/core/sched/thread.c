@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "core/sched/thread.h"
 
 #include <stddef.h>
@@ -11,6 +12,7 @@
 #define THREAD_KSTACK_SIZE 65536ULL
 
 static uint32_t next_tid;
+static struct kmem_cache *thread_cache; ///< \brief first created by BSP sched_init
 
 /// \brief Initial kernel stack frame layout (20 qwords, growing downward from
 /// stack_top). Pushed order matches apic_timer_isr in sched_asm.asm:
@@ -48,7 +50,8 @@ static struct thread *alloc_thread(void)
 	/// spawn loop, and halting the machine on a failed allocation turned an
 	/// unprivileged out-of-memory condition into a denial of service.  Every
 	/// caller propagates the NULL up to the syscall, which fails with -ENOMEM.
-	struct thread *t = (struct thread *)kmalloc(sizeof(struct thread));
+	if (!thread_cache) thread_cache = kmem_cache_create("thread", sizeof(struct thread));
+	struct thread *t = kmem_cache_alloc(thread_cache);
 	if (t == NULL) {
 		return NULL;
 	}
@@ -77,7 +80,7 @@ static struct thread *alloc_thread(void)
 	t->sleep_deadline = 0;
 
 	/// \brief Point fpu at the first 16-byte-aligned byte of the slack buffer; see the
-	/// note in struct thread for why this cannot rely on kmalloc's alignment.
+	/// note in struct thread about independent member alignment.
 	t->fpu = (uint8_t *)(((uintptr_t)t->fpu_area + 15U) & ~(uintptr_t)15U);
 
 	/// \brief A valid "freshly initialised FPU" FXSAVE image: all zero except the x87
@@ -98,7 +101,7 @@ struct thread *thread_create(thread_fn_t fn, void *arg)
 	}
 
 	t->kstack_size = THREAD_KSTACK_SIZE;
-	t->kstack      = kmalloc(THREAD_KSTACK_SIZE);
+	t->kstack      = vmalloc_guarded(THREAD_KSTACK_SIZE);
 	if (t->kstack == NULL) {
 		kfree(t);
 		return NULL;
@@ -150,7 +153,7 @@ struct thread *thread_create_idle(void)
 		panic("thread: idle thread kmalloc failed");
 	}
 	t->kstack_size = THREAD_KSTACK_SIZE;
-	t->kstack      = kmalloc(THREAD_KSTACK_SIZE);
+	t->kstack      = vmalloc_guarded(THREAD_KSTACK_SIZE);
 	if (t->kstack == NULL) {
 		panic("thread: idle stack kmalloc failed");
 	}
@@ -195,7 +198,7 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_
 	}
 
 	t->kstack_size = THREAD_KSTACK_SIZE;
-	t->kstack      = kmalloc(THREAD_KSTACK_SIZE);
+	t->kstack      = vmalloc_guarded(THREAD_KSTACK_SIZE);
 	if (t->kstack == NULL) {
 		kfree(t);
 		return NULL;

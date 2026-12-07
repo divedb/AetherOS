@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "core/sched/sched.h"
 
 #include <stddef.h>
@@ -322,7 +323,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		/// have been freed by a parent's waitpid, and reading it to decide
 		/// orphan status was a use-after-free.  sys_exit and process_kill now
 		/// collect an orphan themselves, while the process is still live.
-		kfree(dead->kstack);
+		vfree(dead->kstack);
 		kfree(dead);
 	}
 
@@ -342,7 +343,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 				vmm_space_destroy(z->cr3);
 				z->cr3 = 0;
 			}
-			kfree(z->kstack);
+			vfree(z->kstack);
 			kfree(z);
 		}
 	}

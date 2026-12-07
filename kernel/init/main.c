@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,6 +43,12 @@ extern char __kernel_virt_end[];
 extern char __kernel_phys_start[];
 extern char __kernel_phys_end[];
 extern char kernel_stack_guard[];
+
+static void vmap_reaper_thread(void *arg)
+{
+    (void)arg;
+    for (;;) { vmalloc_reap(); sched_sleep_ms(10); }
+}
 
 void kernel_main(const struct os_boot_info *boot_info);
 static void kernel_gui_thread(void *arg);
@@ -175,6 +182,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 	page_init(boot_info);
 	pmm_finish_init();
 	heap_init();
+	fb_remap(&boot_info->framebuffer);
 
 	acpi_init(boot_info->rsdp, boot_info->direct_map_base);
 	const struct acpi_madt_info *madt = acpi_madt();
@@ -184,6 +192,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 
 	lapic_init(madt->local_apic_base, boot_info->direct_map_base);
 	pmm_enable_pcp();
+	heap_enable_percpu();
 	apic_timer_init();
 	serial_write("kernel: lapic and timer online\n");
 
@@ -196,11 +205,6 @@ void kernel_main(const struct os_boot_info *boot_info)
 	sched_init();
 	serial_write("kernel: scheduler online\n");
 
-	uint32_t aps = smp_init(madt);
-	/// \brief From here on a kernel-half unmap or permission change must be broadcast:
-	/// the page tables above the direct map are shared by every CPU.
-	tlb_set_cpu_count(1U + aps);
-	serial_write("kernel: smp init done\n");
 
 	run_early_self_checks();
 
@@ -216,7 +220,15 @@ void kernel_main(const struct os_boot_info *boot_info)
 
 	net_init();
 
+	uint32_t aps = smp_init(madt);
+	/// \brief From here on a kernel-half unmap or permission change must be broadcast:
+	/// the page tables above the direct map are shared by every CPU.
+	tlb_set_cpu_count(1U + aps);
+	serial_write("kernel: smp init done\n");
+
+
 	ktest_run_all();
+	if (!thread_create(vmap_reaper_thread, NULL)) panic("vmalloc: reaper startup failed");
 
 	/// \brief Try loading /bin/login from ext2; fall back to the embedded shell blob.
 	{

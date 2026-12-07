@@ -1,3 +1,4 @@
+#include "mm/vmalloc.h"
 #include "arch/x86_64/ioapic.h"
 
 #include <stdint.h>
@@ -74,10 +75,8 @@ void ioapic_init(uint64_t ioapic_phys, uint8_t ioapic_id,
 	(void)ioapic_id;
 	(void)direct_map_base;
 
-	if (!vmm_map(IOAPIC_VIRT_BASE, ioapic_phys, VMM_WRITABLE)) {
-		panic("ioapic: failed to map MMIO page");
-	}
-	ioapic_mmio = (volatile uint32_t *)(uintptr_t)IOAPIC_VIRT_BASE;
+    ioapic_mmio = ioremap(ioapic_phys, OS_PAGE_SIZE, IO_CACHE_UC);
+    if (!ioapic_mmio) panic("ioapic: failed to map MMIO page");
 	gsi_base_g  = gsi_base;
 
 	uint32_t ver = ioapic_read(IOAPIC_VER_REG);

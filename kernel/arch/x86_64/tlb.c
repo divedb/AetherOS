@@ -8,6 +8,7 @@
 #include "arch/x86_64/idt.h"
 #include "drivers/tty/serial.h"
 #include "core/spinlock.h"
+#include "core/panic.h"
 
 /// \brief Cross-CPU TLB invalidation.
 /// vmm_unmap and vmm_protect used to issue invlpg on the local CPU only, and
@@ -97,10 +98,16 @@ void tlb_shootdown_page(uint64_t virt)
 
 	spinlock_acquire(&shoot_lock);
 
+	/// \brief Pin the sending CPU only while invalidating locally and broadcasting.
+	/// Restore IF before waiting, so concurrent shooters can acknowledge.
+	uint64_t flags;
+	__asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+	__asm__ volatile("invlpg (%0)" :: "r"(virt) : "memory");
 	s_shoot_addr = virt;
 	__atomic_store_n(&s_shoot_pending, s_cpus_online - 1U, __ATOMIC_SEQ_CST);
 
 	lapic_broadcast_ipi(TLB_SHOOTDOWN_VECTOR);
+	__asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
 
 	/// \brief Bounded: a CPU wedged with interrupts off must not hang the machine.
 	for (uint64_t spins = 0; spins < 100000000ULL; ++spins) {
@@ -110,5 +117,8 @@ void tlb_shootdown_page(uint64_t virt)
 		__asm__ volatile("pause");
 	}
 
+	if (__atomic_load_n(&s_shoot_pending, __ATOMIC_SEQ_CST) != 0U) {
+		panic("TLB shootdown timed out; refusing unsafe page reuse");
+	}
 	spinlock_release(&shoot_lock);
 }

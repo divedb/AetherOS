@@ -519,6 +519,7 @@ void vmm_space_destroy(uint64_t pml4_phys)
 {
 	uint64_t lockf = spinlock_acquire_irqsave(&vmm_lock);
 	if (pml4_phys == 0 || pml4_phys == active_pml4_phys) {
+		spinlock_release_irqrestore(&vmm_lock, lockf);
 		return;
 	}
 
@@ -622,3 +623,42 @@ void vmm_space_switch(uint64_t pml4_phys)
 	__asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
 }
 
+
+/// \brief ioremap owns the physical range and rejects allocator RAM before calling.
+///
+/// \param virt Virtual address.
+/// \return Result of type bool.
+static bool remove_alias(uint64_t virt)
+{
+	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
+	uint64_t *pml4 = phys_to_virt(active_pml4_phys);
+	uint64_t e = pml4[(virt >> 39) & INDEX_MASK];
+	if (!(e & PAGE_PRESENT)) { spinlock_release_irqrestore(&vmm_lock, f); return true; }
+	uint64_t *pdpt = phys_to_virt(e & PAGE_MASK);
+	e = pdpt[(virt >> 30) & INDEX_MASK];
+	if (!(e & PAGE_PRESENT)) { spinlock_release_irqrestore(&vmm_lock, f); return true; }
+	if (e & PAGE_LARGE) { spinlock_release_irqrestore(&vmm_lock, f); return false; }
+	uint64_t *pd = phys_to_virt(e & PAGE_MASK);
+	uint64_t *pde = &pd[(virt >> 21) & INDEX_MASK];
+	if (*pde & PAGE_LARGE) {
+		uint64_t phys = pmm_alloc_page();
+		if (phys == PMM_ALLOC_FAILED) { spinlock_release_irqrestore(&vmm_lock, f); return false; }
+		uint64_t *pt = phys_to_virt(phys);
+		uint64_t base = *pde & 0x000fffffffe00000ULL;
+		uint64_t flags = (*pde & ~PAGE_MASK) & ~PAGE_LARGE;
+		if (*pde & (1ULL << 12)) flags |= VMM_PAT;
+		for (unsigned i = 0; i < 512; ++i) pt[i] = (base + i * OS_PAGE_SIZE) | flags;
+		*pde = phys | PAGE_PRESENT | PAGE_WRITABLE;
+	}
+	uint64_t *pte = pte_for(virt);
+	if (pte) *pte = 0;
+	invlpg(virt);
+	spinlock_release_irqrestore(&vmm_lock, f);
+	tlb_shootdown_page(virt);
+	return true;
+}
+bool vmm_remove_boot_alias(uint64_t phys)
+{
+	if (phys >= direct_map_size) return true;
+	return remove_alias(phys) && remove_alias(direct_map + phys);
+}

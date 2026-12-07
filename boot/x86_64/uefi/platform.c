@@ -279,6 +279,7 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
           alloc_low_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
       continue;
     }
+
     if (EFI_ERROR(status)) {
       die(st, "cannot read UEFI memory map");
     }
@@ -289,9 +290,11 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
     boot_info->memory_descriptor_version = descriptor_version;
 
     status = st->boot_services->exit_boot_services(image_handle, map_key);
+
     if (status == EFI_SUCCESS) {
       return;
     }
+
     if (EFI_ERROR(status)) {
       continue;
     }
