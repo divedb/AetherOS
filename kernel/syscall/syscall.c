@@ -8,6 +8,7 @@
 #include "drivers/input/input.h"
 #include "drivers/tty/serial.h"
 #include "fs/exec.h"
+#include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -512,20 +513,16 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         }
     }
 
-    if (fsize == 0 || fsize > 4U * 1024U * 1024U) { vfs_file_put(img); return -2; }
-    void *buf = kmalloc((uint32_t)fsize);
-    if (!buf) { vfs_file_put(img); return -12; }
-    int64_t nread = vfs_file_read(img, buf, (uint32_t)fsize);
-    vfs_file_put(img);
-    /// \brief A short read (I/O error, or the file shrank between the size query and the
-    /// read) used to leave the tail of this buffer as uninitialized kernel heap,
-    /// which elf_load then parsed and copied into the new process's pages -- a
-    /// kernel-heap infoleak to userspace, and nondeterministic execution.
-    if (nread < 0 || (uint64_t)nread != fsize) { kfree(buf); return -5; }
+    if (fsize == 0) { vfs_file_put(img); return -2; }
 
+    /// \brief Demand-paged load (Phase 5): read only the ELF header and
+    /// program headers through the page cache — every segment page faults
+    /// in from the cache on execution, so the whole-image read, its heap
+    /// buffer, and the 4 MiB cap are gone.  The VMAs hold their own node
+    /// references, so the file can be closed right here.
     elf_load_result_t result;
-    if (!elf_load(buf, fsize, &result)) { kfree(buf); return -1; }
-    kfree(buf);
+    if (!elf_load_node(img->node, &result)) { vfs_file_put(img); return -1; }
+    vfs_file_put(img);
 
     /// \brief Copy argv strings from user space into kernel buffers. Local (not static)
     /// so concurrent spawns don't clobber each other (4 KiB on a 64 KiB kstack).
@@ -1020,16 +1017,63 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
     struct process *p = sched_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
 
-    /* Only private anonymous mappings exist until file mmap (Phase 5). */
-    if ((flags & MAP_ANON_MSK) == 0 || (flags & MAP_SHARED) != 0)
-        return -VFS_EINVAL;
     if ((prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
         return -VFS_EINVAL;
     if (len == 0 || len > MMAP_MAX_LEN) return -VFS_EINVAL;
-    if ((fd != (uint64_t)-1) && (fd > 2U)) return -VFS_EINVAL;  /* fd unused */
 
-    uint32_t vm = VM_ANON | prot_to_vm(prot);
+    uint32_t vm = prot_to_vm(prot);
     uint64_t base;
+
+    if (flags & MAP_ANON_MSK) {
+        /* Private anonymous mappings. */
+        if ((flags & MAP_SHARED) != 0)
+            return -VFS_EINVAL; /* needs a shared-memory object: later phase */
+        vm |= VM_ANON;
+    } else {
+        /* File-backed mappings (Phase 5): private faults read the cache
+         * page and copy on write; shared faults map the cache page itself
+         * so every mapper and read() see the same bytes. */
+        if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0)
+            return -VFS_EINVAL;
+        if (fd > 1024U) return -VFS_EBADF;
+        vfs_file_t *f = fd_get(&p->fds, (int)fd);
+        if (f == NULL || f->node == NULL) {
+            if (f) vfs_file_put(f);
+            return -VFS_EBADF;
+        }
+        vfs_node_t *node = f->node;
+        if (node->mapping == NULL || node->mapping->a_ops == NULL) {
+            vfs_file_put(f);
+            return -VFS_EINVAL; /* not a page-cache-backed regular file */
+        }
+        /* The kernel has no per-fd offset for mmap: the syscall's 6th
+         * argument (file offset) is not forwarded by the 5-register
+         * dispatch, so mmap starts at file offset 0.  Linux compatibility
+         * of the argument list is preserved; the offset feature is not. */
+        if ((flags & MAP_SHARED) != 0 && (vm & VM_WRITE) != 0 &&
+            (f->flags & (VFS_O_WRONLY | VFS_O_RDWR)) == 0) {
+            vfs_file_put(f);
+            return -VFS_EACCES; /* write-shared on a read-only descriptor */
+        }
+        if ((flags & MAP_SHARED) != 0) vm |= VM_SHARED;
+        /* Kept for the range bookkeeping below; the file reference ends
+         * here — the VMA takes its own node reference. */
+        vfs_file_put(f);
+
+        if (flags & MAP_FIXED) {
+            if ((addr & 0xfffULL) != 0 || addr >= MM_USER_TOP ||
+                len > MM_USER_TOP - addr)
+                return -VFS_EINVAL;
+            mm_unmap_range(p->mm, addr, addr + ((len + 0xfffULL) & ~0xfffULL));
+            base = addr;
+        } else {
+            base = mm_get_unmapped_area(p->mm, len, addr);
+            if (base == 0) return -VFS_ENOMEM;
+        }
+        if (!mm_map_file_range(p->mm, base, len, vm, node, 0))
+            return -VFS_ENOMEM;
+        return (int64_t)base;
+    }
 
     if (flags & MAP_FIXED) {
         if ((addr & 0xfffULL) != 0 || addr >= MM_USER_TOP ||
@@ -1079,6 +1123,43 @@ static int64_t sys_brk(uint64_t addr)
     return (int64_t)mm_brk(p->mm, addr);
 }
 
+#define SYS_MSYNC 26U ///< addr, len, flags (MS_SYNC semantics only)
+#define SYS_MINCORE 27U ///< addr, len, vec
+
+/// \brief Write back the dirty pages of shared file mappings in the range.
+/// Only synchronous behaviour exists: MS_ASYNC/MS_INVALIDATE are accepted
+/// and ignored.
+static int64_t sys_msync(uint64_t addr, uint64_t len, uint64_t flags)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
+    if (flags & ~(uint64_t)7U) return -VFS_EINVAL;
+    return mm_sync_range(p->mm, addr, len);
+}
+
+/// \brief Per-page residency: vec[i] = 1 when the page at addr+i*P is
+/// present in the caller's page tables, 0 otherwise.
+static int64_t sys_mincore(uint64_t addr, uint64_t len, uint64_t vec_virt)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
+    if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
+        len > MM_USER_TOP - addr)
+        return -VFS_EINVAL;
+    uint64_t pages = ((len + 0xfffULL) & ~0xfffULL) / OS_PAGE_SIZE;
+    if (!user_range_ok(vec_virt, pages))
+        return -14;
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t raw = 0;
+        uint8_t r = vmm_space_pte_peek(p->mm->pgd,
+            addr + i * OS_PAGE_SIZE, &raw) &&
+            (raw & 0x001ULL) != 0 ? 1U : 0U;
+        if (!copy_to_user((void *)(uintptr_t)(vec_virt + i), &r, 1))
+            return -14;
+    }
+    return 0;
+}
+
 
 /// \brief Wrapped by syscall_dispatch, which handles a kill that arrived mid-syscall.
 ///
@@ -1102,6 +1183,8 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_MPROTECT: return sys_mprotect(a0, a1, a2);
     case SYS_MUNMAP:  return sys_munmap(a0, a1);
     case SYS_BRK:     return sys_brk(a0);
+    case SYS_MSYNC:   return sys_msync(a0, a1, a2);
+    case SYS_MINCORE: return sys_mincore(a0, a1, a2);
     case SYS_GETPID:  { struct process *p = sched_current_process(); return p ? (int64_t)p->pid : 0; }
     case SYS_EXIT:    return sys_exit(a0);
     case SYS_WAITPID: return sys_waitpid(a0, a1, a2);

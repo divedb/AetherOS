@@ -5,6 +5,8 @@
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "drivers/tty/serial.h"
+#include "fs/pagecache/pagecache.h"
+#include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/page.h"
@@ -16,6 +18,8 @@
 
 #define PTE_ACCESSED 0x020ULL ///< \brief set at install; never rely on the TLB
 #define PTE_DIRTY    0x040ULL ///< \brief set with WRITABLE for the same reason
+
+#define MM_READAHEAD 4U ///< \brief pages warmed into the cache on a fault miss
 
 static uint64_t s_zero_page; ///< \brief shared read-only zero page (reserved)
 
@@ -39,7 +43,8 @@ static uint64_t vm_flags_to_pte(uint32_t vm)
 
 /* ---- VMA list primitives (caller holds mm->lock) ----------------------- */
 
-static struct vma *vma_alloc(uint64_t start, uint64_t end, uint32_t flags)
+static struct vma *vma_alloc(uint64_t start, uint64_t end, uint32_t flags,
+	struct vfs_node *node, uint64_t pgoff)
 {
 	struct vma *v = kmalloc(sizeof(*v));
 	if (v == NULL) {
@@ -48,16 +53,27 @@ static struct vma *vma_alloc(uint64_t start, uint64_t end, uint32_t flags)
 	v->start = start;
 	v->end   = end;
 	v->flags = flags;
+	v->node  = node;   ///< \brief caller transferred a reference
+	v->pgoff = pgoff;
 	v->prev  = NULL;
 	v->next  = NULL;
 	return v;
 }
 
+static void vma_free(struct vma *v)
+{
+	if (v->node != NULL) {
+		vfs_node_put(v->node);
+	}
+	kfree(v);
+}
+
 /// \brief Insert [start, end) keeping the list sorted, merging into a
-/// neighbour when contiguous with identical flags (Linux's can_vma_merge).
+/// neighbour when contiguous with identical flags (Linux's can_vma_merge —
+/// only anonymous VMAs merge; a file VMA carries its own node/pgoff).
 /// Returns false on overlap or allocation failure; the list is unchanged.
 static bool vma_insert(struct mm *mm, uint64_t start, uint64_t end,
-	uint32_t flags)
+	uint32_t flags, struct vfs_node *node, uint64_t pgoff)
 {
 	struct vma **link = &mm->vmas;
 	struct vma *prev  = NULL;
@@ -71,24 +87,27 @@ static bool vma_insert(struct mm *mm, uint64_t start, uint64_t end,
 
 	struct vma *next = *link;
 
-	if (prev != NULL && prev->end == start && prev->flags == flags) {
+	if (node == NULL && prev != NULL && prev->end == start &&
+		prev->node == NULL && prev->flags == flags) {
 		prev->end = end;
-		if (next != NULL && next->start == end && next->flags == flags) {
+		if (next != NULL && next->node == NULL && next->start == end &&
+			next->flags == flags) {
 			prev->end = next->end;
 			prev->next = next->next;
 			if (next->next != NULL) {
 				next->next->prev = prev;
 			}
-			kfree(next);
+			vma_free(next);
 		}
 		return true;
 	}
-	if (next != NULL && next->start == end && next->flags == flags) {
+	if (node == NULL && next != NULL && next->node == NULL &&
+		next->start == end && next->flags == flags) {
 		next->start = start;
 		return true;
 	}
 
-	struct vma *v = vma_alloc(start, end, flags);
+	struct vma *v = vma_alloc(start, end, flags, node, pgoff);
 	if (v == NULL) {
 		return false;
 	}
@@ -102,6 +121,7 @@ static bool vma_insert(struct mm *mm, uint64_t start, uint64_t end,
 }
 
 /// \brief Split `v` at `addr` so a boundary exists between the two halves.
+/// The tail inherits the file backing, with pgoff shifted past the split.
 /// Returns the VMA that starts at `addr`, or NULL when no split was needed
 /// or allocation failed.
 static struct vma *vma_split(struct mm *mm, struct vma *v, uint64_t addr)
@@ -109,8 +129,13 @@ static struct vma *vma_split(struct mm *mm, struct vma *v, uint64_t addr)
 	if (addr <= v->start || addr >= v->end) {
 		return NULL;
 	}
-	struct vma *tail = vma_alloc(addr, v->end, v->flags);
+	struct vfs_node *node = v->node ? vfs_node_get(v->node) : NULL;
+	struct vma *tail = vma_alloc(addr, v->end, v->flags, node,
+		v->pgoff + (addr - v->start) / PAGE);
 	if (tail == NULL) {
+		if (node != NULL) {
+			vfs_node_put(node);
+		}
 		return NULL;
 	}
 	tail->prev = v;
@@ -152,7 +177,7 @@ static bool vma_remove(struct mm *mm, uint64_t start, uint64_t end)
 			if (v->next != NULL) {
 				v->next->prev = v->prev;
 			}
-			kfree(v);
+			vma_free(v);
 		}
 		v = n;
 	}
@@ -296,7 +321,7 @@ bool mm_add_vma(struct mm *mm, uint64_t start, uint64_t len, uint32_t flags)
 	}
 	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
 	/* False on overlap with an existing VMA or on vma allocation failure. */
-	bool ok = vma_insert(mm, start, end, flags);
+	bool ok = vma_insert(mm, start, end, flags, NULL, 0);
 	spinlock_release_irqrestore(&mm->lock, f);
 	return ok;
 }
@@ -318,9 +343,36 @@ bool mm_map_anon_range(struct mm *mm, uint64_t start, uint64_t len,
 		spinlock_release_irqrestore(&mm->lock, f);
 		return false;
 	}
-	bool ok = vma_insert(mm, start, end, flags | VM_ANON);
+	bool ok = vma_insert(mm, start, end, flags | VM_ANON, NULL, 0);
 	spinlock_release_irqrestore(&mm->lock, f);
 	return ok;
+}
+
+bool mm_map_file_range(struct mm *mm, uint64_t start, uint64_t len,
+	uint32_t flags, struct vfs_node *node, uint64_t pgoff)
+{
+	start = align_up(start);
+	uint64_t end = start + align_up(len);
+	if (mm == NULL || node == NULL || len == 0 || end <= start ||
+		end > MM_USER_TOP) {
+		return false;
+	}
+	if (node->mapping == NULL || node->mapping->a_ops == NULL) {
+		return false; /* not a page-cache-backed regular file */
+	}
+
+	/* The VMA takes its own reference; the caller's stays untouched. */
+	struct vfs_node *held = vfs_node_get(node);
+
+	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+	if (!range_free(mm, start, end) ||
+		!vma_insert(mm, start, end, flags, held, pgoff)) {
+		spinlock_release_irqrestore(&mm->lock, f);
+		vfs_node_put(held);
+		return false;
+	}
+	spinlock_release_irqrestore(&mm->lock, f);
+	return true;
 }
 
 void mm_unmap_range(struct mm *mm, uint64_t start, uint64_t end)
@@ -608,9 +660,11 @@ bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end)
 	return true;
 }
 
-/// \brief The do_anonymous_page/do_wp_page cut.  Caller: the #PF dispatcher,
-/// with IF clear — everything here is IRQ-safe by construction (mm->lock is
-/// irqsave; PMM and VMM paths are spinlock-only).
+/// \brief The do_anonymous_page/do_wp_page/do_fault cut.  Caller: the #PF
+/// dispatcher, with IF clear — everything here is IRQ-safe by construction
+/// (mm->lock is irqsave; PMM and VMM paths are spinlock-only), except the
+/// file-fill window below, which drops mm->lock and re-enables interrupts
+/// so the VFS mutex's no-spinlock/no-IF-off discipline holds.
 bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 	uint64_t user_rsp)
 {
@@ -665,20 +719,41 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 			spinlock_release_irqrestore(&mm->lock, f);
 			return true;
 		}
-		/* Write to the read-only zero-page mapping: copy-on-write in
-		 * miniature — replace it with a private zeroed page.  This is
-		 * the only RO-present PTE a write-permitted anon VMA can hold:
-		 * private pages install writable, and mprotected ranges were
-		 * rejected above by the VMA flags. */
-		uint64_t phys = pmm_alloc_page();
-		if (phys == PMM_ALLOC_FAILED) {
+		uint64_t old_phys = raw & 0x000ffffffffff000ULL;
+
+		if (v->node != NULL && (v->flags & VM_SHARED) != 0) {
+			/* Write to a read-faulted shared file page: upgrade the
+			 * same physical page in place — every mapper and read()
+			 * must see the writes.  Leave D to hardware so msync
+			 * only flushes pages actually written. */
+			set_pte_flags(mm, page,
+				vm_flags_to_pte(v->flags) & ~PTE_DIRTY);
+			spinlock_release_irqrestore(&mm->lock, f);
+			return true;
+		}
+
+		/* Write onto a read-only private mapping: copy-on-write.  The
+		 * source content is either the shared zero page (anon) or the
+		 * read-faulted cache page (file) — this is do_wp_page. */
+		uint64_t priv = pmm_alloc_page();
+		if (priv == PMM_ALLOC_FAILED) {
 			spinlock_release_irqrestore(&mm->lock, f);
 			return false; /* OOM: kill rather than loop */
 		}
-		memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0,
-			PAGE);
+		uint8_t *dst = (uint8_t *)(uintptr_t)
+			(vmm_direct_map_base() + priv);
+		if (old_phys == s_zero_page) {
+			memset(dst, 0, PAGE);
+		} else {
+			memcpy(dst, (const void *)(uintptr_t)
+				(vmm_direct_map_base() + old_phys), PAGE);
+		}
 		vmm_space_unmap(mm->pgd, page);
-		vmm_space_map(mm->pgd, page, phys, vm_flags_to_pte(v->flags));
+		if (old_phys != s_zero_page) {
+			/* Release the read fault's reference on the cache page. */
+			pmm_free_page(old_phys);
+		}
+		vmm_space_map(mm->pgd, page, priv, vm_flags_to_pte(v->flags));
 		if (mm_is_active(mm)) {
 			/* The old RO translation may be cached on this CPU. */
 			vmm_invlpg(page);
@@ -686,6 +761,93 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 		/* resident: one PTE replaced by one PTE — unchanged. */
 		spinlock_release_irqrestore(&mm->lock, f);
 		return true;
+	}
+
+	if (v->node != NULL) {
+		/* Missing PTE on a file VMA: fill through the page cache —
+		 * filemap_fault.  The fill needs the VFS mutex, a sleeping
+		 * lock whose discipline forbids spinlock or IF-off holders,
+		 * so drop mm->lock and re-enable interrupts around the
+		 * window.  Scheduling from inside the #PF is safe here: this
+		 * mm is single-threaded (nothing else mutates its VMAs), the
+		 * interrupted ring-3 frame lives on this thread's kernel
+		 * stack and survives the preemption, and schedule() itself
+		 * is entered with IF clear from the timer ISR routinely. */
+		struct vfs_node *node = vfs_node_get(v->node);
+		uint64_t index = v->pgoff + (page - v->start) / PAGE;
+		bool shared = (v->flags & VM_SHARED) != 0;
+		spinlock_release_irqrestore(&mm->lock, f);
+
+		uint64_t saved;
+		__asm__ volatile("pushfq; pop %0; sti"
+			: "=r"(saved) :: "memory");
+		vfs_fs_lock();
+		bool was_cached = filecache_page_present(node, index);
+		vfs_page_t *cp = filecache_page_get(node, index);
+		uint64_t priv = 0;
+		if (cp != NULL) {
+			if (!was_cached) {
+				/* Readahead window: warm the next pages so a
+				 * sequential walk faults from cache. */
+				filecache_prefetch(node, index, MM_READAHEAD);
+			}
+			if (write && !shared) {
+				/* do_cow_fault: the copy happens under the
+				 * VFS mutex so no concurrent write can tear
+				 * the snapshot. */
+				priv = pmm_alloc_page();
+				if (priv != PMM_ALLOC_FAILED) {
+					memcpy((void *)(uintptr_t)
+						(vmm_direct_map_base() + priv),
+						cp->addr, PAGE);
+					/* The taken reference goes with the
+					 * copy: the mapping is private now. */
+					pmm_free_page(cp->phys);
+					cp = NULL;
+				}
+			}
+		}
+		vfs_fs_unlock();
+		__asm__ volatile("push %0; popfq"
+			:: "r"(saved) : "memory", "cc");
+
+		bool ok = false;
+		uint64_t phys = (cp != NULL) ? cp->phys : priv;
+		if (phys != 0) {
+			f = spinlock_acquire_irqsave(&mm->lock);
+			/* Re-validate: single-threaded means nothing should
+			 * have moved, but the window slept — verify before
+			 * installing into a possibly-unchanged VMA. */
+			v = vma_find(mm, page);
+			if (v != NULL && v->node == node &&
+				(v->flags & needed) != 0) {
+				uint64_t pte;
+				if (cp == NULL) {
+					pte = vm_flags_to_pte(v->flags);
+				} else if (write) {
+					/* Shared write: leave D to hardware so
+					 * msync flushes only real writes. */
+					pte = vm_flags_to_pte(v->flags) &
+						~PTE_DIRTY;
+				} else {
+					pte = vm_flags_to_pte(
+						v->flags & ~VM_WRITE);
+				}
+				if (vmm_space_map(mm->pgd, page, phys, pte)) {
+					++mm->resident;
+					ok = true; /* the PTE owns the ref */
+				}
+			}
+			if (!ok) {
+				/* The VMA changed or the map failed: drop the
+				 * page (its cache reference, or the private
+				 * copy) and report not-handled. */
+				pmm_free_page(phys);
+			}
+			spinlock_release_irqrestore(&mm->lock, f);
+		}
+		vfs_node_put(node);
+		return ok;
 	}
 
 	if (write) {
@@ -715,4 +877,79 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 	++mm->resident;
 	spinlock_release_irqrestore(&mm->lock, f);
 	return true;
+}
+
+/* ---- msync --------------------------------------------------------------- */
+
+#define MSYNC_BATCH 64U
+
+int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len)
+{
+	if (mm == NULL) {
+		return -VFS_EINVAL;
+	}
+	start &= ~PAGE_MSK;
+	uint64_t end = start + align_up(len);
+	if (len == 0 || end <= start || end > MM_USER_TOP) {
+		return -VFS_EINVAL;
+	}
+
+	struct {
+		struct vfs_node *node;
+		uint64_t index;
+	} batch[MSYNC_BATCH];
+	unsigned n = 0;
+
+	/* Collect the dirty shared file pages under the mm lock (node_get is
+	 * spinlock-only, so it is safe here); write them back outside it. */
+	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+	for (const struct vma *v = mm->vmas; v != NULL && n < MSYNC_BATCH;
+		v = v->next) {
+		if (v->node == NULL || (v->flags & VM_SHARED) == 0 ||
+			(v->flags & VM_WRITE) == 0) {
+			continue;
+		}
+		uint64_t s = v->start > start ? v->start : start;
+		uint64_t e = v->end < end ? v->end : end;
+		for (uint64_t a = s; a < e && n < MSYNC_BATCH; a += PAGE) {
+			uint64_t raw = 0;
+			if (vmm_space_pte_peek(mm->pgd, a, &raw) &&
+				(raw & PTE_DIRTY) != 0) {
+				batch[n].node = vfs_node_get(v->node);
+				batch[n].index = v->pgoff + (a - v->start) / PAGE;
+				++n;
+			}
+		}
+	}
+	spinlock_release_irqrestore(&mm->lock, f);
+
+	if (n == 0) {
+		return 0;
+	}
+
+	uint64_t flushed = 0;
+	int64_t ret = (int64_t)(n * PAGE);
+	vfs_fs_lock();
+	for (unsigned i = 0; i < n; ++i) {
+		vfs_page_t *p = filecache_page_find(batch[i].node,
+			batch[i].index);
+		if (p == NULL) {
+			continue; /* mapped pages cannot be evicted; unreachable */
+		}
+		p->dirty_from = 0;
+		p->dirty_to = VFS_PAGE_SIZE;
+		vfs_mapping_t *m = batch[i].node->mapping;
+		int r = m->a_ops->writepage(m, p);
+		if (r != 0) {
+			ret = r;
+			break;
+		}
+		flushed += PAGE;
+	}
+	vfs_fs_unlock();
+	for (unsigned i = 0; i < n; ++i) {
+		vfs_node_put(batch[i].node);
+	}
+	(void)flushed;
+	return ret;
 }

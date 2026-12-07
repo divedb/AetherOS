@@ -5,6 +5,7 @@
 
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
@@ -75,19 +76,23 @@ static void mapping_unlink_page(vfs_mapping_t *m, vfs_page_t *p)
 
 /// \brief Free the least recently used pages until under the cap.  Never touches a
 /// page with a pending dirty range: those exist only inside a write, whose
-/// page is written through before the next allocation can run.
+/// page is written through before the next allocation can run.  A page
+/// mapped into an address space (pagecache refcount above the cache's own
+/// one) is skipped — mmap'd pages leave the eviction candidate set until
+/// unmapped, so a mapping can never observe a page the cache already gave
+/// away (the PTE's extra reference keeps the bytes valid, but a second
+/// mapper or a read() must not resurrect a divergent copy).
 ///
 /// \return No value.
 static void cache_shrink(void)
 {
     while (lru_count > PAGE_CACHE_MAX) {
         vfs_page_t *p = lru_tail;
-        if (!p) return;
-        if (p->dirty_from != UINT32_MAX) {
-            /// \brief Dirty tail: can't happen today (write-through frees dirty
-            /// before the next alloc); refuse rather than corrupt.
-            return;
+        while (p && (p->dirty_from != UINT32_MAX ||
+                     page_refcount(p->phys) > 1)) {
+            p = p->lru_prev;   ///< \brief dirty or mapped: not evictable
         }
+        if (!p) return;
         mapping_unlink_page(p->mapping, p);
     }
 }
@@ -131,8 +136,79 @@ static vfs_page_t *page_get(vfs_mapping_t *m, uint64_t index, bool fill)
             mapping_unlink_page(m, p);
             return NULL;
         }
+        /// \brief Zero the tail past EOF, like filemap_fault: a page straddling
+        /// the file's end carries stale block bytes beyond the size, and a
+        /// mapped reader must see zeros there.  Reads through filecache_read
+        /// never reach past the size, so this only matters for mmap.
+        uint64_t size = m->node->size;
+        uint64_t page_start = p->index * VFS_PAGE_SIZE;
+        if (page_start < size &&
+            size - page_start < VFS_PAGE_SIZE) {
+            memset(p->addr + (size - page_start), 0,
+                   VFS_PAGE_SIZE - (uint32_t)(size - page_start));
+        } else if (page_start >= size) {
+            memset(p->addr, 0, VFS_PAGE_SIZE);
+        }
     }
     return p;
+}
+
+/// \brief Fault-path entry: get-or-fill the cache page at `index` (caller
+/// holds the VFS mutex), and take a reference for the caller's mapping.
+///
+/// The returned page's `phys`/`addr` are stable until the caller drops
+/// the taken reference with pmm_free_page (put_page semantics), even if
+/// the cache later evicts its own copy of the page.
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return the cached page with one reference taken, or NULL.
+vfs_page_t *filecache_page_get(vfs_node_t *node, uint64_t index)
+{
+    if (!node || !node->mapping || !node->mapping->a_ops) return NULL;
+    vfs_page_t *p = page_get(node->mapping, index, true);
+    if (p) page_ref_get(p->phys);
+    return p;
+}
+
+/// \brief Whether the cache already holds the page at `index` (no I/O).
+/// Used by the fault path to detect a miss for readahead.
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return Result of type bool.
+bool filecache_page_present(vfs_node_t *node, uint64_t index)
+{
+    if (!node || !node->mapping) return false;
+    return mapping_find(node->mapping, index) != NULL;
+}
+
+/// \brief Look up the cached page at `index` without I/O and without a
+/// reference.  Caller holds the VFS mutex and must not free the page.
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return Result of type vfs_page_t *.
+vfs_page_t *filecache_page_find(vfs_node_t *node, uint64_t index)
+{
+    if (!node || !node->mapping) return NULL;
+    return mapping_find(node->mapping, index);
+}
+
+/// \brief Warm the next `n` pages after `index` into the cache (no
+/// references, no mappings — pure readahead for a fault miss).  Caller
+/// holds the VFS mutex; pages past EOF fill as holes (zeros).
+///
+/// \param node Node owning the mapping.
+/// \param index Page index whose successors to prefetch.
+/// \param n Number of pages to prefetch.
+/// \return No value.
+void filecache_prefetch(vfs_node_t *node, uint64_t index, unsigned n)
+{
+    if (!node || !node->mapping || !node->mapping->a_ops) return;
+    for (unsigned i = 1; i <= n; ++i) {
+        if (page_get(node->mapping, index + i, true) == NULL) break;
+    }
 }
 
 /// \brief generic block helpers

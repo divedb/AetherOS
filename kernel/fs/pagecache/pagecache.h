@@ -148,6 +148,40 @@ int dir_block_dirty(vfs_node_t *node, uint32_t blk);
 /// \param node  the inode whose pages to forget.
 void vfs_mapping_invalidate(vfs_node_t *node);
 
+/// \brief Fault-path page lookup with a reference: get-or-fill through
+/// readpage, then take one reference for the caller's PTE.  Caller holds
+/// the VFS mutex; the page stays valid (and unevictable, refcount > 1)
+/// until the reference is dropped with pmm_free_page.
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return Result of type vfs_page_t *.
+vfs_page_t *filecache_page_get(vfs_node_t *node, uint64_t index);
+
+/// \brief Whether the page at `index` is already cached (no I/O, no ref).
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return Result of type bool.
+bool filecache_page_present(vfs_node_t *node, uint64_t index);
+
+/// \brief Look up the cached page at `index` without I/O and without a
+/// reference.  Caller holds the VFS mutex.
+///
+/// \param node Node owning the mapping.
+/// \param index Page index in the file.
+/// \return Result of type vfs_page_t *.
+vfs_page_t *filecache_page_find(vfs_node_t *node, uint64_t index);
+
+/// \brief Warm the next `n` pages after `index` into the cache (pure
+/// readahead; no references, no mappings).
+///
+/// \param node Node owning the mapping.
+/// \param index Page index whose successors to prefetch.
+/// \param n Number of pages to prefetch.
+/// \return No value.
+void filecache_prefetch(vfs_node_t *node, uint64_t index, unsigned n);
+
 /// \brief Release a mapping at inode eviction; drops all pages.
 /// \param mapping  the mapping to free (NULL tolerated).
 void vfs_mapping_release(vfs_mapping_t *mapping);

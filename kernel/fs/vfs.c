@@ -151,6 +151,14 @@ static inline void vfs_unlock_cleanup(int *held)
     int __vfs_guard __attribute__((cleanup(vfs_unlock_cleanup))) = 1;    \
     (void)__vfs_guard
 
+/// \brief Expose the global FS lock for paths that live outside vfs.c but
+/// must serialize page-cache access the same way every VFS operation does
+/// — the mmap fault path (mm_fault) and msync.  Those callers run in
+/// thread context with no spinlock held and interrupts re-enabled around
+/// the critical section, preserving the lock's documented discipline.
+void vfs_fs_lock(void)  { mutex_lock(&vfs_lock); }
+void vfs_fs_unlock(void) { mutex_unlock(&vfs_lock); }
+
 /// \brief Guards file/node refcounts so descriptors can be shared across CPUs
 /// (spawn inheritance, fd_get in syscalls) without holding vfs_lock.  Order:
 /// vfs_lock -> refs_lock is the only nesting; nothing takes them in reverse.

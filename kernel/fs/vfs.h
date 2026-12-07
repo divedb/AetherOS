@@ -413,6 +413,11 @@ const cred_t *vfs_cred_current(void);
 /// \param n  the node to pin; NULL is tolerated.
 /// \return `n`.
 vfs_node_t *vfs_node_get(vfs_node_t *n);
+/// \brief Lock/unlock the global FS mutex from outside vfs.c (mmap fault
+/// path, msync).  Same discipline as every VFS call: thread context, no
+/// spinlock held, interrupts re-enabled around the section.
+void vfs_fs_lock(void);
+void vfs_fs_unlock(void);
 
 /// \brief Release a reference to a node obtained from the inode cache.
 ///

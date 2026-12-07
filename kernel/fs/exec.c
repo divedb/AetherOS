@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #include "drivers/tty/serial.h"
+#include "fs/pagecache/pagecache.h"
+#include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/mm.h"
 #include "mm/pmm.h"
@@ -207,6 +209,144 @@ fail:
     /// or the PML4, its page tables and every segment page mapped so far leak.
     /// These paths are all reachable from a user-supplied ELF via sys_spawn, so
     /// leaking here lets an unprivileged loop exhaust physical memory.
+    mm_put(mm);
+    return false;
+}
+
+/* ---- Demand-paged exec (Phase 5) -------------------------------------- */
+
+/// \brief Header+phdr read budget: the only I/O a demand-paged exec does.
+#define ELF_PHDR_MAX 64U
+#define ELF_HDR_BUF  (sizeof(struct elf64_ehdr) + ELF_PHDR_MAX * sizeof(struct elf64_phdr))
+
+bool elf_load_node(vfs_node_t *node, elf_load_result_t *out)
+{
+    if (node == NULL || node->mapping == NULL || node->mapping->a_ops == NULL) {
+        serial_write("elf: node has no page-cache mapping\n");
+        return false;
+    }
+    if (node->size < sizeof(struct elf64_ehdr)) {
+        serial_write("elf: image too small\n");
+        return false;
+    }
+
+    /// \brief Read the ELF header and program headers through the page cache —
+    /// spawn touches nothing else; segment pages fault in on execution.
+    uint8_t hdr[ELF_HDR_BUF];
+    {
+        uint64_t want = sizeof(struct elf64_ehdr);
+        vfs_fs_lock();
+        int64_t n = filecache_read(node, 0, hdr, (uint32_t)want);
+        if (n != (int64_t)want) {
+            vfs_fs_unlock();
+            serial_write("elf: header read failed\n");
+            return false;
+        }
+        const struct elf64_ehdr *eh = (const struct elf64_ehdr *)hdr;
+        if (eh->e_phoff == 0 || eh->e_phnum == 0 ||
+            eh->e_phnum > ELF_PHDR_MAX ||
+            eh->e_phentsize != sizeof(struct elf64_phdr)) {
+            vfs_fs_unlock();
+            serial_write("elf: bad program headers\n");
+            return false;
+        }
+        /// \brief A zero (or undersized) e_phentsize would make phdr_off
+        /// constant and the same PT_LOAD would be processed e_phnum times;
+        /// see the in-memory loader's comment for the leak that caused.
+        uint64_t phsz = (uint64_t)eh->e_phnum * eh->e_phentsize;
+        if (eh->e_phoff >= node->size || phsz > node->size - eh->e_phoff) {
+            vfs_fs_unlock();
+            serial_write("elf: phdrs out of bounds\n");
+            return false;
+        }
+        int64_t pn = filecache_read(node, eh->e_phoff,
+            hdr + sizeof(struct elf64_ehdr), (uint32_t)phsz);
+        vfs_fs_unlock();
+        if (pn != (int64_t)phsz) {
+            serial_write("elf: phdr read failed\n");
+            return false;
+        }
+    }
+
+    const struct elf64_ehdr *eh = (const struct elf64_ehdr *)hdr;
+
+    if (eh->e_ident[0] != ELFMAG0 || eh->e_ident[1] != ELFMAG1 ||
+        eh->e_ident[2] != ELFMAG2 || eh->e_ident[3] != ELFMAG3) {
+        serial_write("elf: bad magic\n");
+        return false;
+    }
+    if (eh->e_ident[4] != ELFCLASS64 || eh->e_type != ET_EXEC ||
+        eh->e_machine != EM_X86_64) {
+        serial_write("elf: wrong class/type/machine\n");
+        return false;
+    }
+
+    struct mm *mm = mm_alloc();
+    if (mm == NULL) {
+        serial_write("elf: mm_alloc failed\n");
+        return false;
+    }
+
+    uint64_t image_top = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        const struct elf64_phdr *ph = (const struct elf64_phdr *)
+            (hdr + sizeof(struct elf64_ehdr) + (uint64_t)i * eh->e_phentsize);
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) {
+            continue;
+        }
+
+        uint32_t vflags = VM_READ;
+        if (ph->p_flags & PF_W) vflags |= VM_WRITE;
+        if (ph->p_flags & PF_X) vflags |= VM_EXEC;
+
+        uint64_t vbase = align_down(ph->p_vaddr, PAGE_SIZE);
+        uint64_t vend  = ph->p_vaddr + ph->p_memsz;
+        if (vend < ph->p_vaddr || ph->p_vaddr >= USER_STACK_TOP ||
+            vend > USER_STACK_TOP) {
+            serial_write("elf: segment vaddr out of user range\n");
+            goto fail;
+        }
+        /// \brief The file offset covering vbase.  ELF requires
+        /// p_offset ≡ p_vaddr (mod page); enforce it so pgoff is exact.
+        uint64_t fbase = ph->p_offset - (ph->p_vaddr - vbase);
+        if (ph->p_offset < ph->p_vaddr - vbase ||
+            (fbase & (PAGE_SIZE - 1)) != 0) {
+            serial_write("elf: segment offset misaligned\n");
+            goto fail;
+        }
+
+        if (!mm_map_file_range(mm, vbase, vend - vbase, vflags, node,
+                fbase >> 12)) {
+            serial_write("elf: segment vma failed\n");
+            goto fail;
+        }
+        if (vend > image_top) {
+            image_top = vend;
+        }
+    }
+    if (image_top == 0) {
+        serial_write("elf: no loadable segments\n");
+        goto fail;
+    }
+
+    /// \brief The stack is a lazy grow-down VMA, exactly like the in-memory
+    /// loader's Phase 4 shape.
+    if (!mm_add_vma(mm, USER_STACK_BASE, USER_STACK_PAGES * PAGE_SIZE,
+            VM_ANON | VM_READ | VM_WRITE | VM_GROWSDOWN)) {
+        serial_write("elf: stack vma add failed\n");
+        goto fail;
+    }
+
+    mm_set_brk_base(mm, image_top);
+
+    out->entry   = eh->e_entry;
+    out->user_sp = USER_STACK_TOP - 16ULL;
+    out->cr3     = mm->pgd;
+    out->mm      = mm;
+    out->pages   = 0;   /* nothing eager: every page faults in on demand */
+    return true;
+
+fail:
     mm_put(mm);
     return false;
 }

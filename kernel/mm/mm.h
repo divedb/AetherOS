@@ -6,6 +6,8 @@
 
 #include "core/spinlock.h"
 
+struct vfs_node;
+
 /// \file kernel/mm/mm.h
 ///
 /// \brief The per-process address-space policy layer: `struct mm` plus its
@@ -27,12 +29,16 @@
 /// CPU.
 
 /* VMA access permissions; VM_ANON marks private anonymous backing.
- * VM_GROWSDOWN marks a stack VMA that the fault path may extend downward. */
+ * VM_GROWSDOWN marks a stack VMA that the fault path may extend downward.
+ * VM_SHARED marks a file VMA whose pages are the cache's own (writes are
+ * visible to every mapper and to read()); without it, file VMA pages are
+ * mapped read-only and writes copy privately (MAP_PRIVATE). */
 #define VM_READ     0x1U
 #define VM_WRITE    0x2U
 #define VM_EXEC     0x4U
 #define VM_ANON     0x8U
 #define VM_GROWSDOWN 0x10U
+#define VM_SHARED   0x20U
 
 /* Layout of the user half (matches exec.c's stack and uaccess' limit). */
 #define MM_USER_TOP   0x800000000000ULL ///< \brief exclusive top of user space
@@ -46,6 +52,8 @@ struct vma {
 	uint64_t start;          ///< \brief first byte, page-aligned
 	uint64_t end;            ///< \brief one past the last byte, page-aligned
 	uint32_t flags;          ///< \brief VM_* combination
+	struct vfs_node *node;   ///< \brief file backing (NULL = anonymous); the VMA holds a node reference
+	uint64_t pgoff;          ///< \brief file page index of `start` (file VMAs)
 	struct vma *prev, *next; ///< \brief sorted by start, guarded by mm->lock
 };
 
@@ -101,6 +109,15 @@ struct vma *vma_find(const struct mm *mm, uint64_t addr);
 /// up and len up to page granularity.
 bool mm_map_anon_range(struct mm *mm, uint64_t start, uint64_t len,
 	uint32_t flags);
+
+/// \brief Record a file-backed VMA for [start, start+len) — mmap(fd)'s and
+/// the ELF loader's path.  Takes a reference on `node` (the caller's own
+/// reference is untouched).  Pages materialize on fault through the page
+/// cache: reads map the cache page (read-only unless VM_SHARED|VM_WRITE),
+/// private writes copy, shared writes map the cache page itself.  Beyond
+/// EOF the fault path fills zeros.
+bool mm_map_file_range(struct mm *mm, uint64_t start, uint64_t len,
+	uint32_t flags, struct vfs_node *node, uint64_t pgoff);
 
 /// \brief Unmap [start, end) — PTEs cleared, backing pages freed, VMAs
 /// split/removed. Holes are skipped (Linux munmap semantics).
@@ -158,6 +175,12 @@ void mm_zero_page_init(void);
 /// zero-page mappings are copy-replaced.  IRQ-safe.
 /// \return true when every page in the range is writable-backed.
 bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end);
+
+/// \brief msync's engine: write back the dirty pages of shared file VMAs
+/// in [start, start+len) through the cache's writepage.  Thread context
+/// only — takes the VFS mutex.  Returns the byte count of the flushed
+/// range, or a negative VFS_E* on I/O failure.
+int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len);
 
 /// \brief Physical address of the shared zero page (for tests/debug).
 uint64_t mm_zero_page_phys(void);

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 struct mm;
+struct vfs_node;
 
 typedef struct {
     uint64_t entry;    /* user-mode entry point (RIP) */
@@ -20,5 +21,14 @@ typedef struct {
    policy has something to consult.  Returns true on success and fills *out;
    false on any validation or OOM error (everything is unwound). */
 bool elf_load(const void *image, uint64_t size, elf_load_result_t *out);
+
+/* Demand-paged exec: build the address space from the node's file through
+   the page cache.  Reads only the ELF header and program headers — every
+   PT_LOAD becomes a file-backed VMA whose pages fault in from the cache
+   (bss past EOF reads as holes, i.e. zeros).  The stack VMA and break
+   origin match elf_load.  Thread context: takes the VFS mutex for the
+   header reads.  Returns true on success; false on validation or
+   allocation failure, with everything unwound. */
+bool elf_load_node(struct vfs_node *node, elf_load_result_t *out);
 
 #endif

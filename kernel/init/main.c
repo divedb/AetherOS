@@ -241,22 +241,19 @@ void kernel_main(const struct os_boot_info *boot_info)
 		bool launched = false;
 		vfs_file_t *lfd = NULL;
 		if (vfs_open_file("/bin/login", VFS_O_RDONLY, NULL, &lfd) == 0) {
-			vfs_stat_t lst;
-			if (vfs_file_stat(lfd, &lst) == 0 &&
-			    lst.size > 0 && lst.size < 4U * 1024U * 1024U) {
-				void *lbuf = kmalloc(lst.size);
-				if (lbuf) {
-					int64_t nread = vfs_file_read(lfd, lbuf, lst.size);
-					vfs_file_put(lfd);
-					if (nread == (int64_t)lst.size)
-						launched = (process_create_from_elf(lbuf, lst.size) != NULL);
-					kfree(lbuf);
-				} else {
-					vfs_file_put(lfd);
+			/// \brief Demand-paged load (Phase 5): only the ELF header and
+			/// program headers are read at spawn; text pages fault in
+			/// through the page cache as the program runs.  The old
+			/// whole-image read (and its 4 MiB cap) is gone.
+			elf_load_result_t r;
+			if (elf_load_node(lfd->node, &r)) {
+				struct process *lp = process_create_from_result(&r);
+				if (lp) {
+					process_start(lp);
+					launched = true;
 				}
-			} else {
-				vfs_file_put(lfd);
 			}
+			vfs_file_put(lfd);
 		}
 		if (!launched) {
 			serial_write("kernel: /bin/login not found, using embedded shell\n");
