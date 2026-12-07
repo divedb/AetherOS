@@ -32,6 +32,7 @@
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -182,6 +183,10 @@ void kernel_main(const struct os_boot_info *boot_info)
 	page_init(boot_info);
 	pmm_finish_init();
 	heap_init();
+	/// \brief The shared zero page behind Phase 4's lazy anonymous VMAs:
+	/// read faults map it read-only, writes copy into a private page.  It is
+	/// reserved, so no teardown path can hand it back to the PMM.
+	mm_zero_page_init();
 	fb_remap(&boot_info->framebuffer);
 
 	acpi_init(boot_info->rsdp, boot_info->direct_map_base);

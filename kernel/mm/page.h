@@ -107,6 +107,14 @@ void page_ref_get(uint64_t physical_address);
 /// \return Result of type uint32_t.
 uint32_t page_refcount(uint64_t physical_address);
 uint32_t page_flags(uint64_t physical_address);
+/// \brief Post-boot reserved stamping for immortal pages (the shared zero
+/// page).  The page must be a live allocation; afterwards the page/PMM APIs
+/// refuse to acquire or release it, so a stray free panics loudly instead of
+/// corrupting the allocator.
+///
+/// \param physical_address Physical address.
+/// \return No value.
+void page_mark_reserved(uint64_t physical_address);
 
 /// \brief First byte above the PFN span the memmap covers.  The indexing arithmetic
 /// itself has no 64 GiB ceiling -- extending coverage later only means

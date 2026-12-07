@@ -26,17 +26,21 @@
 /// IF clear), so every path here is IRQ-safe and never waits for another
 /// CPU.
 
-/* VMA access permissions; VM_ANON marks private anonymous backing. */
-#define VM_READ  0x1U
-#define VM_WRITE 0x2U
-#define VM_EXEC  0x4U
-#define VM_ANON  0x8U
+/* VMA access permissions; VM_ANON marks private anonymous backing.
+ * VM_GROWSDOWN marks a stack VMA that the fault path may extend downward. */
+#define VM_READ     0x1U
+#define VM_WRITE    0x2U
+#define VM_EXEC     0x4U
+#define VM_ANON     0x8U
+#define VM_GROWSDOWN 0x10U
 
 /* Layout of the user half (matches exec.c's stack and uaccess' limit). */
 #define MM_USER_TOP   0x800000000000ULL ///< \brief exclusive top of user space
 #define MM_MMAP_GAP   (64ULL * 1024 * 1024)   ///< \brief reserved below the stack
 #define MM_MMAP_TOP   (MM_USER_TOP - MM_MMAP_GAP)
 #define MM_ASLR_SPAN  (256ULL * 1024 * 1024) ///< \brief randomization window
+#define MM_STACK_MAX  (8ULL * 1024 * 1024)   ///< \brief RLIMIT_STACK analog
+#define MM_STACK_WINDOW (64ULL * 1024)       ///< \brief grow-down rsp window
 
 struct vma {
 	uint64_t start;          ///< \brief first byte, page-aligned
@@ -91,10 +95,10 @@ static inline void mm_switch(const struct mm *mm)
 /// \brief The VMA covering `addr`, or NULL. Caller must hold mm->lock.
 struct vma *vma_find(const struct mm *mm, uint64_t addr);
 
-/// \brief Eagerly map `len` bytes of fresh zeroed pages at [start, start+len)
-/// and record the VMA. `start` must be page-aligned and overlap no VMA.
-/// \param flags VM_* permissions for the range.
-/// \return true on success; on failure everything mapped so far is unwound.
+/// \brief Record the VMA for [start, start+len) and map nothing.  Pages
+/// materialize on fault (mm_fault): a read fault maps the shared zero page
+/// read-only; a write fault allocates a private zeroed page.  Rounds start
+/// up and len up to page granularity.
 bool mm_map_anon_range(struct mm *mm, uint64_t start, uint64_t len,
 	uint32_t flags);
 
@@ -125,5 +129,37 @@ uint64_t mm_get_unmapped_area(struct mm *mm, uint64_t len, uint64_t hint);
 /// spurious (resume), and any other combination is fatal.
 /// \param error_code raw #PF error code (bit 1 = write, bit 4 = fetch).
 bool mm_access_ok(struct mm *mm, uint64_t addr, uint64_t error_code);
+
+/// \brief Demand paging for anonymous VMAs — the fault reconciler.  Handles
+/// a user #PF when a VMA permits the access: a missing PTE materializes
+/// (read/exec faults map the shared zero page read-only, write faults
+/// allocate and map a private zeroed page), a write to a zero-page mapping
+/// copies into a private writable page (the CoW primitive), and a
+/// present+permitted PTE is spurious.  A VM_GROWSDOWN VMA extends downward
+/// for faults below its start, bounded by MM_STACK_MAX and the classic
+/// rsp window.  IRQ-safe (the #PF handler runs with IF clear).
+/// \param addr faulting address (CR2), any alignment.
+/// \param error_code raw #PF error code.
+/// \param user_rsp ring-3 RSP from the fault frame, for grow-down checks.
+/// \return true when the fault is handled (resume), false when the access
+/// is a policy violation or allocation failed (caller kills the process).
+bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
+	uint64_t user_rsp);
+
+/// \brief Allocate and reserve the shared zero page.  Boot-time, after the
+/// buddy allocator is live; panics on failure.
+void mm_zero_page_init(void);
+
+/// \brief Materialize writable pages for [start, end) — the kernel-side
+/// stack builder (Linux's setup_arg_pages analog).  Unlike mm_fault this
+/// grows a VM_GROWSDOWN VMA programmatically, without the rsp window: the
+/// caller is deterministically constructing the initial stack, not
+/// reacting to a user access.  Existing writable PTEs are left alone;
+/// zero-page mappings are copy-replaced.  IRQ-safe.
+/// \return true when every page in the range is writable-backed.
+bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end);
+
+/// \brief Physical address of the shared zero page (for tests/debug).
+uint64_t mm_zero_page_phys(void);
 
 #endif

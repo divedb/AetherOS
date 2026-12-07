@@ -35,9 +35,10 @@ void test_userspace_run(void)
         /// \brief New address space must differ from kernel PML4.
         KTEST_ASSERT(r.cr3 != vmm_pml4_phys());
         KTEST_ASSERT(r.cr3 != 0);
-        /// \brief elf_load must have consumed pages.
+        /// \brief elf_load must have consumed pages (segment data plus page
+        /// tables; the stack is a lazy VMA and consumes nothing at load).
         KTEST_ASSERT(pmm_free_pages() < pages_before);
-        /// \brief The reported page count is the data+stack resident seed: it must
+        /// \brief The reported page count is the eager segment seed: it must
         /// be positive and no larger than everything the load consumed (the
         /// difference is page-table pages).
         KTEST_ASSERT(r.pages > 0);

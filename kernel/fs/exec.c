@@ -167,26 +167,12 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
         }
     }
 
-    /// \brief Allocate and map user stack.
-    for (uint64_t p = 0; p < USER_STACK_PAGES; ++p) {
-        uint64_t phys = pmm_alloc_page();
-        if (phys == PMM_ALLOC_FAILED) {
-            serial_write("elf: stack pmm_alloc failed\n");
-            goto fail;
-        }
-        uint8_t *pv = (uint8_t *)(uintptr_t)(vmm_direct_map_base() + phys);
-        memset(pv, 0, PAGE_SIZE);
-        uint64_t virt = USER_STACK_BASE + p * PAGE_SIZE;
-        /// \brief The stack is never executed: the VMA carries no VM_EXEC, which
-        /// maps it NX and kills any execution attempt through the fault path.
-        if (!mm_map_page(mm, virt, phys,
-                VM_ANON | VM_READ | VM_WRITE)) {
-            serial_write("elf: stack mm_map_page failed\n");
-            goto fail;
-        }
-    }
+    /// \brief The stack is a lazy grow-down VMA (Phase 4): nothing is mapped
+    /// at spawn; the first touch faults in a zeroed page, and mm_fault
+    /// extends the VMA downward (bounded by MM_STACK_MAX) as the stack
+    /// grows.  The initial 16 KiB covers the entry frame's first push.
     if (!mm_add_vma(mm, USER_STACK_BASE, USER_STACK_PAGES * PAGE_SIZE,
-            VM_ANON | VM_READ | VM_WRITE)) {
+            VM_ANON | VM_READ | VM_WRITE | VM_GROWSDOWN)) {
         serial_write("elf: stack vma add failed\n");
         goto fail;
     }
@@ -211,7 +197,9 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
     out->user_sp = USER_STACK_TOP - 16ULL;  ///< \brief 16-byte aligned below top
     out->cr3     = mm->pgd;
     out->mm      = mm;
-    out->pages   = total_pages + USER_STACK_PAGES;
+    /// \brief Eagerly mapped pages only (segments): the stack is a lazy VMA
+    /// and brk starts empty, so the resident seed excludes them.
+    out->pages   = total_pages;
     return true;
 
 fail:

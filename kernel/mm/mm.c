@@ -7,22 +7,29 @@
 #include "drivers/tty/serial.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
 #define PAGE     OS_PAGE_SIZE
 #define PAGE_MSK (OS_PAGE_SIZE - 1ULL)
 
+#define PTE_ACCESSED 0x020ULL ///< \brief set at install; never rely on the TLB
+#define PTE_DIRTY    0x040ULL ///< \brief set with WRITABLE for the same reason
+
+static uint64_t s_zero_page; ///< \brief shared read-only zero page (reserved)
+
 static uint64_t align_up(uint64_t n) { return (n + PAGE_MSK) & ~PAGE_MSK; }
 
 /// \brief VM_* permissions to raw PTE bits.  Mirrors elf_load's discipline:
 /// user pages are only accessible from ring 3, and non-executable unless the
-/// VMA grants execution.
+/// VMA grants execution.  A/D are set at install so nothing ever depends on
+/// stale TLB state carrying them.
 static uint64_t vm_flags_to_pte(uint32_t vm)
 {
-	uint64_t f = VMM_USER;
+	uint64_t f = VMM_USER | PTE_ACCESSED;
 	if (vm & VM_WRITE) {
-		f |= VMM_WRITABLE;
+		f |= VMM_WRITABLE | PTE_DIRTY;
 	}
 	if (!(vm & VM_EXEC)) {
 		f |= VMM_NX;
@@ -303,37 +310,16 @@ bool mm_map_anon_range(struct mm *mm, uint64_t start, uint64_t len,
 		return false;
 	}
 
+	/* Phase 4: anonymous VMAs are entirely lazy — record the policy, map
+	 * nothing.  Pages materialize in mm_fault; unmap/destroy free exactly
+	 * what materialized. */
 	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
 	if (!range_free(mm, start, end)) {
 		spinlock_release_irqrestore(&mm->lock, f);
 		return false;
 	}
-	if (!vma_insert(mm, start, end, flags | VM_ANON)) {
-		spinlock_release_irqrestore(&mm->lock, f);
-		return false;
-	}
-
-	uint64_t mapped = 0;
-	bool ok = true;
-	for (uint64_t a = start; a < end; a += PAGE, ++mapped) {
-		uint64_t phys = pmm_alloc_page();
-		if (phys == PMM_ALLOC_FAILED) {
-			ok = false;
-			break;
-		}
-		memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0, PAGE);
-		if (!vmm_space_map(mm->pgd, a, phys, vm_flags_to_pte(flags))) {
-			pmm_free_page(phys);
-			ok = false;
-			break;
-		}
-	}
-	mm->resident += mapped;
+	bool ok = vma_insert(mm, start, end, flags | VM_ANON);
 	spinlock_release_irqrestore(&mm->lock, f);
-
-	if (!ok) {
-		mm_unmap_range(mm, start, end);
-	}
 	return ok;
 }
 
@@ -351,8 +337,13 @@ void mm_unmap_range(struct mm *mm, uint64_t start, uint64_t end)
 			uint64_t phys = 0;
 			if (pte_present(mm, a, &phys)) {
 				clear_pte(mm, a);
-				pmm_free_page(phys);
 				--mm->resident;
+				/* Zero-page mappings are shared and immortal: the
+				 * PTE goes, the page stays.  (Reserved-stamped at
+				 * init, so a free here would panic anyway.) */
+				if (phys != s_zero_page) {
+					pmm_free_page(phys);
+				}
 			}
 		}
 	}
@@ -530,4 +521,198 @@ bool mm_access_ok(struct mm *mm, uint64_t addr, uint64_t error_code)
 	bool ok = v != NULL && (v->flags & needed) != 0;
 	spinlock_release_irqrestore(&mm->lock, f);
 	return ok;
+}
+
+void mm_zero_page_init(void)
+{
+	uint64_t phys = pmm_alloc_page();
+	if (phys == PMM_ALLOC_FAILED) {
+		panic("mm: zero page allocation failed");
+	}
+	memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0, PAGE);
+	page_mark_reserved(phys);
+	s_zero_page = phys;
+	serial_write("mm: zero page reserved at ");
+	serial_write_hex(phys);
+	serial_write("\n");
+}
+
+uint64_t mm_zero_page_phys(void)
+{
+	return s_zero_page;
+}
+
+bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end)
+{
+	if (mm == NULL || start >= end) {
+		return start == end;
+	}
+	start &= ~PAGE_MSK;
+	end = align_up(end);
+
+	for (uint64_t a = start; a < end; a += PAGE) {
+		uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+
+		struct vma *v = vma_find(mm, a);
+		if (v == NULL) {
+			/* Programmatic grow-down: no rsp window, still capped. */
+			for (struct vma *g = mm->vmas; g != NULL; g = g->next) {
+				if ((g->flags & VM_GROWSDOWN) == 0 || a >= g->start) {
+					continue;
+				}
+				if (g->end - a > MM_STACK_MAX) {
+					continue;
+				}
+				g->start = a;
+				v = g;
+				break;
+			}
+		}
+		if (v == NULL || (v->flags & VM_WRITE) == 0) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false;
+		}
+
+		uint64_t raw = 0;
+		bool present = vmm_space_pte_peek(mm->pgd, a, &raw) &&
+			(raw & 0x001ULL) != 0;
+		if (present && (raw & VMM_WRITABLE) != 0) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			continue; /* already materialized */
+		}
+
+		uint64_t phys = pmm_alloc_page();
+		if (phys == PMM_ALLOC_FAILED) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false;
+		}
+		memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0, PAGE);
+		if (present) {
+			/* A zero-page mapping: copy-replace with the private page. */
+			vmm_space_unmap(mm->pgd, a);
+		}
+		if (!vmm_space_map(mm->pgd, a, phys, vm_flags_to_pte(v->flags))) {
+			pmm_free_page(phys);
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false;
+		}
+		if (present) {
+			if (mm_is_active(mm)) {
+				vmm_invlpg(a);
+			}
+		} else {
+			++mm->resident;
+		}
+		spinlock_release_irqrestore(&mm->lock, f);
+	}
+	return true;
+}
+
+/// \brief The do_anonymous_page/do_wp_page cut.  Caller: the #PF dispatcher,
+/// with IF clear — everything here is IRQ-safe by construction (mm->lock is
+/// irqsave; PMM and VMM paths are spinlock-only).
+bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
+	uint64_t user_rsp)
+{
+	if (mm == NULL) {
+		return false;
+	}
+	uint64_t page = addr & ~PAGE_MSK;
+	bool write = (error_code & 0x2ULL) != 0;
+	bool exec  = (error_code & 0x10ULL) != 0;
+	uint32_t needed = write ? VM_WRITE : (exec ? VM_EXEC : VM_READ);
+
+	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+
+	struct vma *v = vma_find(mm, page);
+
+	/* Stack auto-growth: a fault below a VM_GROWSDOWN VMA extends it down
+	 * to the faulting page, bounded by MM_STACK_MAX from the VMA's top and
+	 * by the classic rsp window (a wild pointer far below the stack must
+	 * not silently grow it). */
+	if (v == NULL) {
+		for (struct vma *g = mm->vmas; g != NULL; g = g->next) {
+			if ((g->flags & VM_GROWSDOWN) == 0 || page >= g->start) {
+				continue;
+			}
+			if (g->end - page > MM_STACK_MAX) {
+				continue; /* below the growth floor */
+			}
+			if (user_rsp > page + MM_STACK_WINDOW) {
+				continue; /* not within the rsp window */
+			}
+			g->start = page;
+			v = g;
+			break;
+		}
+	}
+
+	if (v == NULL || (v->flags & needed) == 0) {
+		spinlock_release_irqrestore(&mm->lock, f);
+		return false; /* no VMA or prot violation: the caller kills */
+	}
+
+	/* PTE state decides the materialization. */
+	uint64_t raw = 0;
+	bool present = vmm_space_pte_peek(mm->pgd, page, &raw) &&
+		(raw & 0x001ULL) != 0;
+
+	if (present) {
+		if (!write || (raw & VMM_WRITABLE) != 0) {
+			/* Permitted access to a present PTE: spurious (an A/D
+			 * race or a stale entry the local invlpg already
+			 * covered).  Resume. */
+			spinlock_release_irqrestore(&mm->lock, f);
+			return true;
+		}
+		/* Write to the read-only zero-page mapping: copy-on-write in
+		 * miniature — replace it with a private zeroed page.  This is
+		 * the only RO-present PTE a write-permitted anon VMA can hold:
+		 * private pages install writable, and mprotected ranges were
+		 * rejected above by the VMA flags. */
+		uint64_t phys = pmm_alloc_page();
+		if (phys == PMM_ALLOC_FAILED) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false; /* OOM: kill rather than loop */
+		}
+		memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0,
+			PAGE);
+		vmm_space_unmap(mm->pgd, page);
+		vmm_space_map(mm->pgd, page, phys, vm_flags_to_pte(v->flags));
+		if (mm_is_active(mm)) {
+			/* The old RO translation may be cached on this CPU. */
+			vmm_invlpg(page);
+		}
+		/* resident: one PTE replaced by one PTE — unchanged. */
+		spinlock_release_irqrestore(&mm->lock, f);
+		return true;
+	}
+
+	if (write) {
+		/* First write: a private zeroed page, writable. */
+		uint64_t phys = pmm_alloc_page();
+		if (phys == PMM_ALLOC_FAILED) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false;
+		}
+		memset((void *)(uintptr_t)(vmm_direct_map_base() + phys), 0,
+			PAGE);
+		if (!vmm_space_map(mm->pgd, page, phys,
+				vm_flags_to_pte(v->flags))) {
+			pmm_free_page(phys);
+			spinlock_release_irqrestore(&mm->lock, f);
+			return false;
+		}
+		++mm->resident;
+		spinlock_release_irqrestore(&mm->lock, f);
+		return true;
+	}
+
+	/* First read (or instruction fetch): the shared zero page, read-only.
+	 * No flush needed — the entry was not present. */
+	vmm_space_map(mm->pgd, page, s_zero_page,
+		vm_flags_to_pte(v->flags & ~VM_WRITE));
+	++mm->resident;
+	spinlock_release_irqrestore(&mm->lock, f);
+	return true;
 }

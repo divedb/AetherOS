@@ -105,21 +105,17 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 		}
 	}
 
-	/* User-mode #PF: consult the VMA policy before declaring the process
-	   dead.  A fault whose access a VMA permits and whose PTE is present
-	   is spurious -- resume silently.  (Phase 3 maps eagerly, so a
-	   permitted-but-missing PTE cannot occur; Phase 4 will replace this
-	   branch with demand paging.)  Checked before the diagnostic dump so a
-	   spurious fault does not spam the serial log. */
+	/* User-mode #PF: the VMA fault reconciler (Phase 4 demand paging).
+	 * It materializes anonymous pages (zero page on read, private page on
+	 * write, copy-on-write onto the zero page), grows the stack VMA
+	 * downward within its cap, and resumes spurious faults.  False means
+	 * policy violation or OOM: fall through to the segfault kill. */
 	if (user_mode && frame->vector == 14U) {
 		struct process *proc = sched_current_process();
-		uint64_t cr2 = read_cr2();
 		if (proc != NULL && proc->mm != NULL &&
-			mm_access_ok(proc->mm, cr2, frame->error_code)) {
-			uint64_t pte = 0;
-			if (vmm_pte_peek(cr2 & ~0xfffULL, &pte)) {
-				return;
-			}
+			mm_fault(proc->mm, read_cr2(), frame->error_code,
+				frame->rsp)) {
+			return;
 		}
 	}
 

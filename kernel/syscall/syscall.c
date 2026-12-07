@@ -546,6 +546,26 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         }
     }
 
+    /// \brief Dry-run the packing arithmetic below so the whole initial-stack
+    /// range can be materialized before the CR3 switch.  The stack is a lazy
+    /// VMA (Phase 4): its pages have no PTEs until a fault, and the writes
+    /// below run in kernel mode on the child's tables, where a fault would
+    /// panic instead of resolving.  mm_prefault_range is the kernel-side
+    /// stack builder (Linux's setup_arg_pages analog).
+    {
+        uint64_t need_sp = result.user_sp;
+        for (int i = argc - 1; i >= 0; i--) {
+            need_sp -= strlen(arg_store[i]) + 1U;
+            need_sp &= ~7ULL;
+        }
+        need_sp &= ~0xfULL;
+        need_sp -= 8 + 8ULL * (uint64_t)argc + 8;
+        if (!mm_prefault_range(result.mm, need_sp, result.user_sp)) {
+            mm_put(result.mm);
+            return -12;
+        }
+    }
+
     /// \brief Write the ABI initial stack into the child's address space.  Switch to the
     /// child's CR3 so its user virtual addresses are accessible (the kernel half
     /// is identical, copied at vmm_space_create time).  Interrupts must be OFF for

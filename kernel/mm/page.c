@@ -89,6 +89,13 @@ uint32_t page_flags(uint64_t physical_address)
 			      __ATOMIC_RELAXED);
 }
 
+void page_mark_reserved(uint64_t physical_address)
+{
+	struct page *p = page_for_phys(physical_address);
+	__atomic_fetch_or(&p->flags, PAGE_FLAG_RESERVED, __ATOMIC_RELAXED);
+	__atomic_store_n(&p->usage, PAGE_USAGE_RESERVED, __ATOMIC_RELAXED);
+}
+
 bool page_get_unless_zero(struct page *page)
 {
 	if (page_is_reserved(page)) {

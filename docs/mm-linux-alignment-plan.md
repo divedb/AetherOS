@@ -1,12 +1,13 @@
 # Design: aligning the MM subsystem with Linux
 
-Status: Phases 0 through 3 IMPLEMENTED. Phase 1 replaced runtime bitmap
+Status: Phases 0 through 4 IMPLEMENTED. Phase 1 replaced runtime bitmap
 allocation with buddy/zones/per-CPU caches (the bitmap remains only for
 bootstrap allocations before the memmap exists); Phase 2 split the kernel
 allocators (slab magazines, vmalloc+guard pages, PAT-typed ioremap, DMA
 helpers); Phase 3 added the policy layer (`struct mm` + VMAs, anonymous
 mmap/munmap/mprotect/brk, the VMA fault-path hook, brk-backed userland
-malloc). Validation is recorded under each phase below. Grounded in the
+malloc); Phase 4 made anonymous memory entirely lazy (demand paging with
+the shared zero page, the CoW fault primitive, stack auto-growth). Validation is recorded under each phase below. Grounded in the
 tree as of the clang-format branch (after the P13 locking/shootdown fixes)
 and verified file by file: kernel/mm/{pmm,vmm,heap,uaccess}.*,
 arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path in idt.c, the
@@ -124,7 +125,7 @@ The gaps, mapped layer by layer against the tour above:
 | SLUB | Phase 2: size classes, per-CPU magazines, typed `thread`/`vfs_page` caches, kzalloc; large kmalloc via buddy orders | per-CPU freelists are magazines, not lockless SLUB cpu slabs |
 | vmalloc/ioremap | Phase 2: 1 GiB vmalloc with guard pages and deferred vfree; PAT-typed ioremap for all MMIO (xHCI, AHCI, e1000, NVMe, LAPIC, framebuffer); kernel stacks vmalloc'd; DMA helpers on zones | no vmap-area rbtree (linear area list) |
 | mm_struct + VMA | Phase 3: `struct mm` + sorted VMA list, anon mmap/munmap/mprotect/brk, VMA fault-path policy, brk-backed userland malloc | no rbtree/maple index; single-threaded mm locking |
-| fault path | extable fixup; VMA policy hook: permitted+present → resume, else kill (idt.c) | no demand paging yet — Phase 4 |
+| fault path | Phase 4: demand paging — read faults map the shared zero page, writes allocate private pages, writes onto zero-page mappings CoW, stack auto-grows; kernel faults stay extable-or-panic | file-backed faults are Phase 5 |
 | lifecycle | spawn-only; `vmm_space_destroy` frees every mapped page (vmm.c:419-471) | no fork/exec, no page sharing anywhere (destroy's blind free is only correct because nothing is ever shared) |
 | TLB mgmt | broadcast to all CPUs, one page per IPI round (tlb.c:96-109) | no mm_cpumask, no range batching, no lazy TLB, no PCID — correct today, scales poorly |
 | page cache ↔ MM | reachable only via read()/write() through kernel buffers | pages never mapped into user space; write-through only; single-page fills, no readahead |
@@ -556,7 +557,7 @@ Free-page deltas are measured after `pmm_drain_pcp()` with a warmed slab
 cache, because an empty PCP refills a whole batch and a cold slab takes
 a page that never returns while the cache lives.
 
-### Phase 4 — Demand paging, anonymous
+### Phase 4 — Demand paging, anonymous (implemented)
 
 - Anon read fault → the shared, reserved zero page mapped read-only;
   write fault → allocate, zero, map writable. Entirely lazy anon VMAs.
@@ -570,6 +571,62 @@ a page that never returns while the cache lives.
 Verification: faults actually materialize pages (meminfo deltas), zero
 page shared across processes (RSS counts differ from page counts), stack
 growth + guard kill, spawn touches fewer pages than the eager loader did.
+
+Implemented shape (kernel/mm/mm.c, fs/exec.c, syscall.c,
+arch/x86_64/idt.c):
+
+- `mm_map_anon_range` now records policy only — no pages, no PTEs.
+  mmap and brk growth are therefore free; the fault path pays.
+- `mm_fault(mm, addr, error_code, user_rsp)` is the fault reconciler the
+  #PF hook calls: read/exec fault on a readable VMA maps the shared zero
+  page read-only (resident counted, no physical page consumed — RSS
+  legitimately exceeds physical pages); write fault on a writable VMA
+  allocates and maps a private zeroed page; a write onto a zero-page
+  mapping copy-replaces it with a private writable page (the CoW
+  primitive, with a local invlpg on the loaded space because the old RO
+  translation may be cached); a present+permitted PTE resumes (spurious).
+  A/D bits are set at PTE-install time, never relied on from the TLB.
+- The zero page: `mm_zero_page_init()` at boot (one page, zeroed,
+  reserved through `page_mark_reserved`), so no free path can return it
+  — `mm_unmap_range` clears its PTEs without freeing, and the reserved
+  stamp would panic any stray `put_page` anyway.
+- Stack auto-growth: `VM_GROWSDOWN` VMAs grow to cover faults below
+  their start, bounded by `MM_STACK_MAX` (8 MiB) and the classic rsp
+  window (64 KiB, Linux's expand_downwards heuristic); beyond either
+  bound the fault kills.  `elf_load` maps no stack pages at all — the
+  VMA is the initial 16 KiB plus growth; `r.pages` now counts eager
+  segment pages only, so a spawn consumes four pages fewer than the
+  eager loader did.
+- `mm_prefault_range` is the kernel-side stack builder (Linux's
+  `setup_arg_pages` analog): programmatic grow-down without the rsp
+  window, materializing writable pages for a computed range.
+  `spawn_process` dry-runs its argv-packing arithmetic, prefaults the
+  initial stack, and only then switches CR3 to write the ABI frame —
+  the eager-era code wrote directly to the child's stack top, which
+  panicked once the stack went lazy (caught by the userland session
+  test, not by any ktest).
+
+Validation (2026-12-07; tests used
+`OVMF_CODE=/tmp/aether-ovmf/usr/share/OVMF/OVMF_CODE_4M.fd`; logs
+`build/qemu-boot.log`, `build/qemu-p4-usb.log`,
+`build/qemu-p4-5g.log`, `build/qemu-userland.log`):
+
+| Guest / test | Result |
+|---|---|
+| 512 MiB, AHCI boot (`make test`) | 72493 assertions, 0 failed |
+| 512 MiB, USB/xHCI (`BOOT_TEST_USB=1 make test`) | 72495 assertions, 0 failed |
+| 5 GiB, AHCI (`BOOT_TEST_MEMORY=5G make test`) | 72870 assertions, 0 failed |
+| 512 MiB, userland (`make userland-test`) | login, file operations and pipelines passed on fully lazy stacks and heaps |
+
+The `mm` ktest suite now asserts the lazy semantics: mapping consumes
+nothing; read faults cost no physical pages and share one zero page
+across address spaces (checked by PTE-phys identity across two mms);
+write faults and CoW take exactly one page (with first-touch table-page
+tolerance); denied writes/execs fall through to the kill path; the stack
+grows inside the window and rsp, is refused below the floor and outside
+the window, and unmap returns exactly the materialized pages; teardown
+parity accounts the space's own root page (`before + 1`, measured with
+the PML4 held).
 
 ### Phase 5 — File mmap + page-cache integration
 
