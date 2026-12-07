@@ -117,6 +117,7 @@ typedef struct {
 typedef struct vfs_sb vfs_sb_t;
 
 /// \brief A refcounted inode; filesystem-specific state hangs off the ops.
+struct vma;
 typedef struct vfs_node vfs_node_t;
 
 /// \brief An open file description; the one type behind every fd.
@@ -338,6 +339,8 @@ struct vfs_node {
     uint64_t size;              ///< Cached file size in bytes.
     bool dead;                  ///< Inode deleted while references remained.
     struct vfs_mapping *mapping;///< Page cache for this inode (lazy; NULL = none).
+    struct vma *mmap_vmas;      ///< File VMAs mapping this inode — mm.c's reverse-mapping
+                                ///< list, guarded by its own leaf lock (i_mmap-lite).
     struct vfs_node *hnext_cache; ///< Inode-cache hash chain (sb->node_cache).
 };
 

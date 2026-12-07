@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+#include "arch/x86_64/tlb.h"
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "drivers/tty/serial.h"
@@ -23,6 +24,13 @@
 
 static uint64_t s_zero_page; ///< \brief shared read-only zero page (reserved)
 
+/// \brief Leaf lock guarding every inode's `mmap_vmas` reverse-mapping
+/// list.  Registration edits run under mm->lock (they happen inside VMA
+/// insert/split/remove), so the nesting order is mm -> rmap; the
+/// invalidation snapshot in mm_unmap_node_pages takes it alone, never
+/// holding it across an mm lock acquisition.
+static spinlock_t s_rmap_lock;
+
 static uint64_t align_up(uint64_t n) { return (n + PAGE_MSK) & ~PAGE_MSK; }
 
 /// \brief VM_* permissions to raw PTE bits.  Mirrors elf_load's discipline:
@@ -43,8 +51,8 @@ static uint64_t vm_flags_to_pte(uint32_t vm)
 
 /* ---- VMA list primitives (caller holds mm->lock) ----------------------- */
 
-static struct vma *vma_alloc(uint64_t start, uint64_t end, uint32_t flags,
-	struct vfs_node *node, uint64_t pgoff)
+static struct vma *vma_alloc(struct mm *mm, uint64_t start, uint64_t end,
+	uint32_t flags, struct vfs_node *node, uint64_t pgoff)
 {
 	struct vma *v = kmalloc(sizeof(*v));
 	if (v == NULL) {
@@ -55,14 +63,49 @@ static struct vma *vma_alloc(uint64_t start, uint64_t end, uint32_t flags,
 	v->flags = flags;
 	v->node  = node;   ///< \brief caller transferred a reference
 	v->pgoff = pgoff;
+	v->mm    = mm;
 	v->prev  = NULL;
 	v->next  = NULL;
+	v->rmap_prev = NULL;
+	v->rmap_next = NULL;
 	return v;
+}
+
+/// \brief Link a file VMA onto its inode's mmap_vmas list — the
+/// registration truncate invalidation uses to find this mapping.
+/// Caller holds mm->lock; s_rmap_lock is a leaf inside it.
+static void rmap_link(struct vma *v)
+{
+	uint64_t f = spinlock_acquire_irqsave(&s_rmap_lock);
+	v->rmap_next = v->node->mmap_vmas;
+	if (v->rmap_next != NULL) {
+		v->rmap_next->rmap_prev = v;
+	}
+	v->node->mmap_vmas = v;
+	spinlock_release_irqrestore(&s_rmap_lock, f);
+}
+
+/// \brief Drop a file VMA from its inode's list.  Same locking contract
+/// as rmap_link.
+static void rmap_unlink(struct vma *v)
+{
+	uint64_t f = spinlock_acquire_irqsave(&s_rmap_lock);
+	if (v->rmap_prev != NULL) {
+		v->rmap_prev->rmap_next = v->rmap_next;
+	} else {
+		v->node->mmap_vmas = v->rmap_next;
+	}
+	if (v->rmap_next != NULL) {
+		v->rmap_next->rmap_prev = v->rmap_prev;
+	}
+	v->rmap_prev = v->rmap_next = NULL;
+	spinlock_release_irqrestore(&s_rmap_lock, f);
 }
 
 static void vma_free(struct vma *v)
 {
 	if (v->node != NULL) {
+		rmap_unlink(v);
 		vfs_node_put(v->node);
 	}
 	kfree(v);
@@ -107,7 +150,7 @@ static bool vma_insert(struct mm *mm, uint64_t start, uint64_t end,
 		return true;
 	}
 
-	struct vma *v = vma_alloc(start, end, flags, node, pgoff);
+	struct vma *v = vma_alloc(mm, start, end, flags, node, pgoff);
 	if (v == NULL) {
 		return false;
 	}
@@ -116,6 +159,9 @@ static bool vma_insert(struct mm *mm, uint64_t start, uint64_t end,
 	*link   = v;
 	if (next != NULL) {
 		next->prev = v;
+	}
+	if (node != NULL) {
+		rmap_link(v);
 	}
 	return true;
 }
@@ -130,7 +176,7 @@ static struct vma *vma_split(struct mm *mm, struct vma *v, uint64_t addr)
 		return NULL;
 	}
 	struct vfs_node *node = v->node ? vfs_node_get(v->node) : NULL;
-	struct vma *tail = vma_alloc(addr, v->end, v->flags, node,
+	struct vma *tail = vma_alloc(mm, addr, v->end, v->flags, node,
 		v->pgoff + (addr - v->start) / PAGE);
 	if (tail == NULL) {
 		if (node != NULL) {
@@ -144,6 +190,9 @@ static struct vma *vma_split(struct mm *mm, struct vma *v, uint64_t addr)
 	v->next    = tail;
 	if (tail->next != NULL) {
 		tail->next->prev = tail;
+	}
+	if (node != NULL) {
+		rmap_link(tail);
 	}
 	return tail;
 }
@@ -435,7 +484,7 @@ bool mm_protect_range(struct mm *mm, uint64_t start, uint64_t len,
 		if (v->start < start || v->end > end) {
 			continue; /* not fully covered */
 		}
-		v->flags = flags | (v->flags & VM_ANON);
+		v->flags = flags | (v->flags & ~(VM_READ | VM_WRITE | VM_EXEC));
 		for (uint64_t a = v->start; a < v->end; a += PAGE) {
 			set_pte_flags(mm, a, pte);
 		}
@@ -807,13 +856,17 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 				}
 			}
 		}
-		vfs_fs_unlock();
-		__asm__ volatile("push %0; popfq"
-			:: "r"(saved) : "memory", "cc");
 
 		bool ok = false;
 		uint64_t phys = (cp != NULL) ? cp->phys : priv;
 		if (phys != 0) {
+			/* The PTE write stays inside the mutex hold: paired
+			 * with mm_unmap_node_pages running under it from
+			 * vfs_mapping_invalidate, {fill, install} is atomic
+			 * against truncate — a page the cache is dropping
+			 * can never be mapped in behind its back.  Lock
+			 * order is vfs -> mm->lock; nothing takes the
+			 * mutex while holding an mm lock. */
 			f = spinlock_acquire_irqsave(&mm->lock);
 			/* Re-validate: single-threaded means nothing should
 			 * have moved, but the window slept — verify before
@@ -846,6 +899,9 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 			}
 			spinlock_release_irqrestore(&mm->lock, f);
 		}
+		vfs_fs_unlock();
+		__asm__ volatile("push %0; popfq"
+			:: "r"(saved) : "memory", "cc");
 		vfs_node_put(node);
 		return ok;
 	}
@@ -934,7 +990,8 @@ int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len)
 		vfs_page_t *p = filecache_page_find(batch[i].node,
 			batch[i].index);
 		if (p == NULL) {
-			continue; /* mapped pages cannot be evicted; unreachable */
+			continue; /* invalidate dropped the PTE between collect
+				   * and flush */
 		}
 		p->dirty_from = 0;
 		p->dirty_to = VFS_PAGE_SIZE;
@@ -952,4 +1009,129 @@ int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len)
 	}
 	(void)flushed;
 	return ret;
+}
+
+/* ---- reverse mapping: invalidate unmaps user PTEs --------------------- */
+
+/// \brief Pin `mm` unless its last reference is already gone.  The rmap
+/// snapshot can meet a VMA whose owner is mid-teardown (the VMA unlinks
+/// under the locks teardown still has to take); a dead mm's own unmap
+/// clears those PTEs anyway, so skipping it is correct.
+static bool mm_get_unless_dead(struct mm *mm)
+{
+	uint32_t u = __atomic_load_n(&mm->users, __ATOMIC_RELAXED);
+	while (u != 0U) {
+		if (__atomic_compare_exchange_n(&mm->users, &u, u + 1U,
+			false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#define RMAP_BATCH 32U ///< \brief PTEs unmapped per mm->lock hold
+
+/// \brief One address space's share of mm_unmap_node_pages: clear every
+/// present PTE inside a VMA of `node` that points at that node's cached
+/// copy, then flush and drop the PTE's reference outside the lock.  A
+/// pass stops at RMAP_BATCH pages; cleared entries can never re-match,
+/// so each rescan makes progress.
+static void mm_unmap_mapping(struct mm *mm, struct vfs_node *node)
+{
+	for (;;) {
+		struct {
+			uint64_t va, phys;
+		} batch[RMAP_BATCH];
+		unsigned cnt = 0;
+
+		uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+		for (const struct vma *v = mm->vmas;
+			v != NULL && cnt < RMAP_BATCH; v = v->next) {
+			if (v->node != node) {
+				continue;
+			}
+			for (uint64_t a = v->start;
+				a < v->end && cnt < RMAP_BATCH; a += PAGE) {
+				uint64_t phys = 0;
+				if (!pte_present(mm, a, &phys)) {
+					continue;
+				}
+				uint64_t index = v->pgoff +
+					(a - v->start) / PAGE;
+				const vfs_page_t *p =
+					filecache_page_find(node, index);
+				if (p == NULL || phys != p->phys) {
+					continue;
+				}
+				vmm_space_unmap(mm->pgd, a);
+				--mm->resident;
+				batch[cnt].va   = a;
+				batch[cnt].phys = phys;
+				++cnt;
+			}
+		}
+		spinlock_release_irqrestore(&mm->lock, f);
+
+		if (cnt == 0) {
+			return;
+		}
+		for (unsigned i = 0; i < cnt; ++i) {
+			/* This mm may be loaded on another CPU — only the
+			 * owner runs it, but it need not be this one — so
+			 * the local invlpg is not enough; broadcast, then
+			 * release the PTE's reference (the lifecycle
+			 * contract: invalidation completes before reuse). */
+			if (mm_is_active(mm)) {
+				vmm_invlpg(batch[i].va);
+			}
+			tlb_shootdown_page(batch[i].va);
+			pmm_free_page(batch[i].phys);
+		}
+	}
+}
+
+void mm_unmap_node_pages(struct vfs_node *node)
+{
+	if (node == NULL || node->mapping == NULL) {
+		return;
+	}
+
+	/* Snapshot the distinct mms on the inode's VMA list.  VMAs created
+	 * during the invalidation are safe to miss: file PTEs only ever
+	 * appear through the fault path, which needs the VFS mutex the
+	 * caller is still holding. */
+	uint64_t f = spinlock_acquire_irqsave(&s_rmap_lock);
+	size_t n = 0;
+	for (const struct vma *v = node->mmap_vmas; v != NULL;
+		v = v->rmap_next) {
+		++n;
+	}
+	struct mm **mms = n > 0 ? kmalloc(n * sizeof(*mms)) : NULL;
+	size_t k = 0;
+	if (mms != NULL) {
+		for (const struct vma *v = node->mmap_vmas;
+			v != NULL && k < n; v = v->rmap_next) {
+			bool seen = false;
+			for (size_t i = 0; i < k; ++i) {
+				if (mms[i] == v->mm) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen && mm_get_unless_dead(v->mm)) {
+				mms[k++] = v->mm;
+			}
+		}
+	}
+	spinlock_release_irqrestore(&s_rmap_lock, f);
+
+	if (mms == NULL && n > 0) {
+		serial_write("mm: unmap_node_pages snapshot alloc failed; "
+			"stale mappings retained\n");
+	}
+	for (size_t i = 0; i < k; ++i) {
+		mm_unmap_mapping(mms[i], node);
+		mm_put(mms[i]);
+	}
+	kfree(mms);
 }

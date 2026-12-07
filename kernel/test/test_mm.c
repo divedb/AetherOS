@@ -4,8 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fs/pagecache/pagecache.h"
+#include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/mm.h"
+#include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 
@@ -26,6 +29,54 @@ static uint64_t pte_phys(struct mm *mm, uint64_t virt)
 		return 0;
 	}
 	return raw & 0x000ffffffffff000ULL;
+}
+
+/* ---- file-mapping fixtures ----------------------------------------- */
+
+/* A standalone inode + mapping + a_ops, so the file VMAs can be exercised
+ * without a mounted filesystem.  readpage fills with s_fill_byte so a
+ * refilled page is distinguishable from a stale one. */
+static uint8_t  s_fill_byte;
+static unsigned s_read_count;
+static unsigned s_write_count;
+
+static int mmtest_readpage(vfs_mapping_t *m, vfs_page_t *page)
+{
+	(void)m;
+	memset(page->addr, s_fill_byte, VFS_PAGE_SIZE);
+	page->uptodate = true;
+	++s_read_count;
+	return 0;
+}
+
+static int mmtest_writepage(vfs_mapping_t *m, vfs_page_t *page)
+{
+	(void)m;
+	(void)page;
+	++s_write_count;
+	return 0;
+}
+
+static vfs_node_t    s_fnode;
+static vfs_mapping_t s_fmap;
+static const vfs_as_ops_t s_faops = {
+	.readpage  = mmtest_readpage,
+	.writepage = mmtest_writepage,
+};
+
+static void fnode_reset(void)
+{
+	memset(&s_fnode, 0, sizeof(s_fnode));
+	memset(&s_fmap, 0, sizeof(s_fmap));
+	s_fnode.ref  = 1;             /* the fixture's own ref; VMAs hold theirs */
+	s_fnode.size = 64 * P;
+	s_fmap.node  = &s_fnode;
+	s_fmap.a_ops = &s_faops;
+	s_fmap.fs_block_size = VFS_PAGE_SIZE;
+	s_fnode.mapping = &s_fmap;
+	s_fill_byte   = 0;
+	s_read_count  = 0;
+	s_write_count = 0;
 }
 
 void test_mm_run(void)
@@ -288,6 +339,178 @@ void test_mm_run(void)
 		KTEST_ASSERT(!mm_access_ok(mm, 0x100000, 0x10));
 		KTEST_ASSERT(!mm_access_ok(mm, 0x900000, 0));
 		KTEST_ASSERT(!mm_access_ok(NULL, 0x100000, 0));
+	}
+
+	/* ---- file-backed VMAs: page-cache integration ---- */
+	{
+		fnode_reset();
+
+		/* Warm pass on a throwaway VMA: the vfs_page slab page and
+		 * the first-touch machinery are burned once, like the anon
+		 * warm-up above, so the section baseline measures exactly
+		 * what stays pinned.  All file VAs below sit inside the
+		 * 2 MiB region the brk test already materialized, so no
+		 * new page tables perturb the page counts either. */
+		uint64_t wbase = 0x540000;
+		for (unsigned i = 0; i < 6U; ++i) {
+			KTEST_ASSERT(mm_map_file_range(mm, wbase + i * P, P,
+				VM_READ | VM_WRITE, &s_fnode, 0));
+		}
+		KTEST_ASSERT(mm_fault(mm, wbase, 0, wbase));
+		vfs_fs_lock();
+		vfs_mapping_invalidate(&s_fnode);
+		vfs_fs_unlock();
+		mm_unmap_range(mm, wbase, wbase + 6U * P);
+		pmm_drain_pcp();
+		uint64_t free_f = pmm_free_pages();
+		uint64_t res_f  = mm->resident;
+		KTEST_ASSERT(s_fnode.mmap_vmas == NULL);
+		KTEST_ASSERT(s_fnode.ref == 1); /* the VMA's ref went back */
+
+		/* An 8-page private mapping records policy only. */
+		uint64_t fbase = 0x500000;
+		KTEST_ASSERT(mm_map_file_range(mm, fbase, 8 * P,
+			VM_READ | VM_WRITE, &s_fnode, 0));
+		KTEST_ASSERT(s_fnode.mmap_vmas != NULL);
+		KTEST_ASSERT(mm->resident == res_f);
+		KTEST_ASSERT(pmm_free_pages() == free_f);
+
+		/* Read fault: the cache page itself, read-only, holding the
+		 * file's bytes (the mmap-read == read() rule). */
+		s_fill_byte = 0xa5;
+		KTEST_ASSERT(mm_fault(mm, fbase, 0, fbase));
+		vfs_fs_lock();
+		vfs_page_t *cp = filecache_page_find(&s_fnode, 0);
+		vfs_fs_unlock();
+		KTEST_ASSERT(cp != NULL);
+		uint64_t cache_phys = cp ? cp->phys : 0;
+		KTEST_ASSERT(pte_phys(mm, fbase) == cache_phys);
+		KTEST_ASSERT(!pte_is(mm, fbase, VMM_WRITABLE, VMM_WRITABLE));
+		KTEST_ASSERT(pte_is(mm, fbase, VMM_USER | VMM_NX,
+			VMM_USER | VMM_NX));
+		KTEST_ASSERT(mm->resident == res_f + 1);
+		volatile const uint8_t *cv = (volatile const uint8_t *)
+			(uintptr_t)(vmm_direct_map_base() + cache_phys);
+		KTEST_ASSERT(cv[0] == 0xa5 && cv[P - 1] == 0xa5);
+
+		/* Readahead warmed the window on the miss; faulting into a
+		 * warmed page costs no readpage (the hit counter). */
+		vfs_fs_lock();
+		bool warm = filecache_page_present(&s_fnode, 1) &&
+			filecache_page_present(&s_fnode, 2) &&
+			filecache_page_present(&s_fnode, 3) &&
+			filecache_page_present(&s_fnode, 4);
+		vfs_fs_unlock();
+		KTEST_ASSERT(warm);
+		unsigned reads0 = s_read_count;
+		KTEST_ASSERT(mm_fault(mm, fbase + P, 0, fbase));
+		KTEST_ASSERT(s_read_count == reads0);
+		KTEST_ASSERT(mm->resident == res_f + 2);
+
+		/* Write fault on the private mapping: copy-on-write keeps
+		 * the copy private and preserves the read content. */
+		KTEST_ASSERT(mm_fault(mm, fbase, 2, fbase));
+		uint64_t priv_phys = pte_phys(mm, fbase);
+		KTEST_ASSERT(priv_phys != 0 && priv_phys != cache_phys);
+		KTEST_ASSERT(pte_is(mm, fbase, VMM_WRITABLE, VMM_WRITABLE));
+		volatile uint8_t *pv = (volatile uint8_t *)(uintptr_t)
+			(vmm_direct_map_base() + priv_phys);
+		KTEST_ASSERT(pv[0] == 0xa5);     /* copied, not re-zeroed */
+		pv[0] = 0x77;                    /* private divergence */
+		KTEST_ASSERT(cv[0] == 0xa5);     /* the cache page is untouched */
+		KTEST_ASSERT(mm->resident == res_f + 2); /* swap, not add */
+
+		/* MAP_SHARED in a second space maps the same cache page. */
+		struct mm *mm2 = mm_alloc();
+		KTEST_ASSERT(mm2 != NULL);
+		if (mm2 != NULL) {
+			uint64_t sbase = 0x510000;
+			KTEST_ASSERT(mm_map_file_range(mm2, sbase, 2 * P,
+				VM_READ | VM_WRITE | VM_SHARED, &s_fnode, 0));
+			/* A write fault installs the cache page writable in
+			 * place: every mapper and read() see the bytes. */
+			KTEST_ASSERT(mm_fault(mm2, sbase, 2, sbase));
+			KTEST_ASSERT(pte_phys(mm2, sbase) == cache_phys);
+			KTEST_ASSERT(pte_is(mm2, sbase, VMM_WRITABLE,
+				VMM_WRITABLE));
+
+			/* msync pushes a dirty shared page through
+			 * writepage. */
+			KTEST_ASSERT(vmm_space_protect(mm2->pgd, sbase,
+				VMM_USER | VMM_WRITABLE | 0x020 | 0x040));
+			unsigned writes0 = s_write_count;
+			KTEST_ASSERT(mm_sync_range(mm2, sbase, P) ==
+				(int64_t)P);
+			KTEST_ASSERT(s_write_count == writes0 + 1);
+
+			/* Invalidate unmaps it in every space — including
+			 * one the caller does not own — and drops the
+			 * PTE's reference with the page. */
+			vfs_fs_lock();
+			vfs_mapping_invalidate(&s_fnode);
+			vfs_fs_unlock();
+			KTEST_ASSERT(pte_phys(mm2, sbase) == 0);
+			KTEST_ASSERT(mm2->resident == 0);
+			mm_put(mm2);
+		}
+		/* The private CoW copy is not the mapping's page and stays;
+		 * the read-faulted cache mapping is gone. */
+		KTEST_ASSERT(pte_phys(mm, fbase) == priv_phys);
+		KTEST_ASSERT(pte_phys(mm, fbase + P) == 0);
+		KTEST_ASSERT(mm->resident == res_f + 1);
+
+		/* A refault refills through the cache: fresh bytes, not the
+		 * stale pinned page. */
+		s_fill_byte = 0x5b;
+		KTEST_ASSERT(mm_fault(mm, fbase + P, 0, fbase));
+		uint64_t re_phys = pte_phys(mm, fbase + P);
+		KTEST_ASSERT(re_phys != 0);
+		volatile const uint8_t *rv = (volatile const uint8_t *)
+			(uintptr_t)(vmm_direct_map_base() + re_phys);
+		KTEST_ASSERT(rv[0] == 0x5b);
+
+		/* munmap hands the PTE's reference back; the cache's own
+		 * keeps the page resident. */
+		uint64_t obase = 0x520000;
+		KTEST_ASSERT(mm_map_file_range(mm, obase, 2 * P,
+			VM_READ, &s_fnode, 8));
+		KTEST_ASSERT(mm_fault(mm, obase, 0, obase));
+		uint64_t op = pte_phys(mm, obase);
+		vfs_fs_lock();
+		vfs_page_t *p8 = filecache_page_find(&s_fnode, 8);
+		vfs_fs_unlock();
+		KTEST_ASSERT(p8 != NULL && p8->phys == op);
+		KTEST_ASSERT(page_refcount(op) >= 2);
+		mm_unmap_range(mm, obase, obase + 2 * P);
+		KTEST_ASSERT(pte_phys(mm, obase) == 0);
+		KTEST_ASSERT(page_refcount(op) == 1);
+
+		/* A VMA split keeps the tail registered: invalidate still
+		 * finds and unmaps the surviving half. */
+		uint64_t tbase = 0x530000;
+		KTEST_ASSERT(mm_map_file_range(mm, tbase, 2 * P,
+			VM_READ, &s_fnode, 12));
+		KTEST_ASSERT(mm_fault(mm, tbase + P, 0, tbase));
+		KTEST_ASSERT(pte_phys(mm, tbase + P) != 0);
+		mm_unmap_range(mm, tbase, tbase + P); /* head half: split */
+		vfs_fs_lock();
+		vfs_mapping_invalidate(&s_fnode);
+		vfs_fs_unlock();
+		KTEST_ASSERT(pte_phys(mm, tbase + P) == 0);
+		mm_unmap_range(mm, tbase + P, tbase + 2 * P);
+
+		/* Section parity: everything this section pinned returns —
+		 * the private copy, every mapped cache page's PTE ref, and
+		 * the cache's own pages through the final invalidate. */
+		mm_unmap_range(mm, fbase, fbase + 8 * P);
+		vfs_fs_lock();
+		vfs_mapping_invalidate(&s_fnode);
+		vfs_fs_unlock();
+		pmm_drain_pcp();
+		KTEST_ASSERT(mm->resident == res_f);
+		KTEST_ASSERT(pmm_free_pages() == free_f);
+		KTEST_ASSERT(s_fnode.mmap_vmas == NULL);
+		KTEST_ASSERT(s_fnode.ref == 1);
 	}
 
 	/* ---- teardown parity ---- */

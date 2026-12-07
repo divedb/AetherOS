@@ -27,6 +27,14 @@ struct vfs_node;
 /// way.  The final mm_put() may run from the scheduler's reaper (timer ISR,
 /// IF clear), so every path here is IRQ-safe and never waits for another
 /// CPU.
+///
+/// Two further locks join at the leaves.  A single `s_rmap_lock` guards
+/// every inode's `mmap_vmas` list (the reverse map truncate invalidation
+/// walks): VMA registration edits it inside `mm->lock`, so the order is
+/// mm -> rmap, and the invalidation snapshot takes it alone.  The VFS
+/// mutex sits *above* `mm->lock` — the file-fault fill and
+/// mm_unmap_node_pages both run vfs -> mm — and nothing may take the
+/// mutex while holding an mm lock.
 
 /* VMA access permissions; VM_ANON marks private anonymous backing.
  * VM_GROWSDOWN marks a stack VMA that the fault path may extend downward.
@@ -54,7 +62,9 @@ struct vma {
 	uint32_t flags;          ///< \brief VM_* combination
 	struct vfs_node *node;   ///< \brief file backing (NULL = anonymous); the VMA holds a node reference
 	uint64_t pgoff;          ///< \brief file page index of `start` (file VMAs)
+	struct mm *mm;           ///< \brief owning address space (rmap needs the pgd)
 	struct vma *prev, *next; ///< \brief sorted by start, guarded by mm->lock
+	struct vma *rmap_prev, *rmap_next; ///< \brief node->mmap_vmas chain (file VMAs only)
 };
 
 struct mm {
@@ -181,6 +191,16 @@ bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end);
 /// only — takes the VFS mutex.  Returns the byte count of the flushed
 /// range, or a negative VFS_E* on I/O failure.
 int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len);
+
+/// \brief unmap_mapping_range: drop every user PTE pointing at a cached
+/// page of `node`, in every address space registered on the inode's
+/// mmap_vmas list.  Clears each PTE under the owning mm's lock, flushes
+/// the translation (local invlpg plus cross-CPU shootdown), then drops
+/// the PTE's page reference — private CoW copies (phys differs from the
+/// cache page) are not the mapping's pages and stay mapped.
+/// Caller holds the VFS mutex (vfs_mapping_invalidate); the cache pages
+/// are still the cache's — their phys values are stable during the walk.
+void mm_unmap_node_pages(struct vfs_node *node);
 
 /// \brief Physical address of the shared zero page (for tests/debug).
 uint64_t mm_zero_page_phys(void);

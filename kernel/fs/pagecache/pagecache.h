@@ -144,7 +144,11 @@ int dir_block_dirty(vfs_node_t *node, uint32_t blk);
 /// \brief Drop every cached page of an inode.
 ///
 /// Used when on-disk data changes outside the page cache (directory
-/// mutations here; truncate) so no stale copy survives.
+/// mutations here; truncate) so no stale copy survives.  User mappings
+/// go first: mm_unmap_node_pages clears the PTEs pointing at these
+/// pages in every address space on the inode's mmap_vmas list, so a
+/// truncated region refaults (and refills) rather than reading stale
+/// bytes through a pinned page.
 /// \param node  the inode whose pages to forget.
 void vfs_mapping_invalidate(vfs_node_t *node);
 

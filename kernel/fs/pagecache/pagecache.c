@@ -5,6 +5,7 @@
 
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -371,6 +372,12 @@ void vfs_mapping_invalidate(vfs_node_t *node)
 {
     if (!node->mapping) return;
     vfs_mapping_t *m = node->mapping;
+    /// \brief unmap_mapping_range first: every user PTE pointing at one of
+    /// these pages is cleared, flushed and dereferenced while the cache
+    /// still owns them — private CoW copies keep their own pages.  Only
+    /// then can the cache's references go, or a mapping would keep stale
+    /// bytes the file no longer has.
+    mm_unmap_node_pages(node);
     for (uint32_t i = 0; i < 32; i++) {
         while (m->buckets[i]) {
             vfs_page_t *p = m->buckets[i];

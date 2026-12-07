@@ -1,13 +1,16 @@
 # Design: aligning the MM subsystem with Linux
 
-Status: Phases 0 through 4 IMPLEMENTED. Phase 1 replaced runtime bitmap
+Status: Phases 0 through 5 IMPLEMENTED. Phase 1 replaced runtime bitmap
 allocation with buddy/zones/per-CPU caches (the bitmap remains only for
 bootstrap allocations before the memmap exists); Phase 2 split the kernel
 allocators (slab magazines, vmalloc+guard pages, PAT-typed ioremap, DMA
 helpers); Phase 3 added the policy layer (`struct mm` + VMAs, anonymous
 mmap/munmap/mprotect/brk, the VMA fault-path hook, brk-backed userland
 malloc); Phase 4 made anonymous memory entirely lazy (demand paging with
-the shared zero page, the CoW fault primitive, stack auto-growth). Validation is recorded under each phase below. Grounded in the
+the shared zero page, the CoW fault primitive, stack auto-growth); Phase 5
+gave VMAs file backing (filemap_fault through the page cache, MAP_SHARED
+and MAP_PRIVATE, msync/mincore, readahead, demand-paged exec, and
+invalidate that unmaps user PTEs). Validation is recorded under each phase below. Grounded in the
 tree as of the clang-format branch (after the P13 locking/shootdown fixes)
 and verified file by file: kernel/mm/{pmm,vmm,heap,uaccess}.*,
 arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path in idt.c, the
@@ -125,12 +128,12 @@ The gaps, mapped layer by layer against the tour above:
 | SLUB | Phase 2: size classes, per-CPU magazines, typed `thread`/`vfs_page` caches, kzalloc; large kmalloc via buddy orders | per-CPU freelists are magazines, not lockless SLUB cpu slabs |
 | vmalloc/ioremap | Phase 2: 1 GiB vmalloc with guard pages and deferred vfree; PAT-typed ioremap for all MMIO (xHCI, AHCI, e1000, NVMe, LAPIC, framebuffer); kernel stacks vmalloc'd; DMA helpers on zones | no vmap-area rbtree (linear area list) |
 | mm_struct + VMA | Phase 3: `struct mm` + sorted VMA list, anon mmap/munmap/mprotect/brk, VMA fault-path policy, brk-backed userland malloc | no rbtree/maple index; single-threaded mm locking |
-| fault path | Phase 4: demand paging — read faults map the shared zero page, writes allocate private pages, writes onto zero-page mappings CoW, stack auto-grows; kernel faults stay extable-or-panic | file-backed faults are Phase 5 |
+| fault path | Phase 4: demand paging — read faults map the shared zero page, writes allocate private pages, writes onto zero-page mappings CoW, stack auto-grows; Phase 5: file faults fill through the page cache, shared writes upgrade in place, private writes CoW; kernel faults stay extable-or-panic | no swap fault (Phase 7 is directional only) |
 | lifecycle | spawn-only; `vmm_space_destroy` frees every mapped page (vmm.c:419-471) | no fork/exec, no page sharing anywhere (destroy's blind free is only correct because nothing is ever shared) |
 | TLB mgmt | broadcast to all CPUs, one page per IPI round (tlb.c:96-109) | no mm_cpumask, no range batching, no lazy TLB, no PCID — correct today, scales poorly |
-| page cache ↔ MM | reachable only via read()/write() through kernel buffers | pages never mapped into user space; write-through only; single-page fills, no readahead |
+| page cache ↔ MM | Phase 5: cache pages map into user space with PTE-held references pinning them out of eviction; mapped PTEs unmapped on invalidate | write-through only; no mmap'd writeback beyond msync's on-demand flush |
 | reclaim/OOM | none; page-cache eviction = global cap, clean pages, global LRU | no watermarks, no per-process budget (audit P6 :147-165), no OOM policy |
-| user API | Phase 3: mmap/munmap/mprotect/brk (Linux numbers 9-12); user heap = brk-grown free-list arena (stdlib.c) | no MAP_SHARED (Phase 5), no ASLR for ELF/stack, no mremap |
+| user API | Phase 3: mmap/munmap/mprotect/brk (Linux numbers 9-12); Phase 5: file-backed mmap with MAP_SHARED/MAP_PRIVATE plus msync/mincore (26-27); user heap = brk-grown free-list arena (stdlib.c) | no ASLR for ELF/stack, no mremap, no madvise/mlock |
 
 The original three prerequisites, with current status:
 
@@ -628,7 +631,7 @@ the window, and unmap returns exactly the materialized pages; teardown
 parity accounts the space's own root page (`before + 1`, measured with
 the PML4 held).
 
-### Phase 5 — File mmap + page-cache integration
+### Phase 5 — File mmap + page-cache integration (implemented)
 
 - VMAs gain file backing (node + pgoff); `filemap_fault` analog fills
   through the existing `readpage` a_ops — the page cache was built for
@@ -647,6 +650,59 @@ the PML4 held).
 Verification: mmap-read equals read(), MAP_SHARED writes visible to
 read() and a second mapper, MAP_PRIVATE isolation after write,
 truncate-during-mmap unmaps cleanly, readahead hit counter.
+
+Implemented shape (kernel/mm/mm.{c,h}, fs/exec.c, syscall.c,
+fs/pagecache/pagecache.c, fs/vfs.h):
+
+- `struct vma` carries `node` + `pgoff`; file VMAs never merge.  The
+  fault path's file branch fills through `filecache_page_get` (cache
+  reference taken for the PTE): a read/exec fault maps the cache page
+  read-only, a shared write maps it writable with D left to hardware so
+  msync flushes only real writes, and a private write copies under the
+  VFS mutex into a private page (`do_cow_fault`).  A write fault onto a
+  read-faulted shared page upgrades the same PTE in place
+  (`page_mkwrite` semantics); onto a private one it copy-replaces
+  (`do_wp_page`).  A fault miss prefetches `MM_READAHEAD` = 4 pages so
+  sequential walks hit the cache.
+- Syscalls: mmap accepts a fd for MAP_SHARED and MAP_PRIVATE (the 6th
+  argument, file offset, is not forwarded by the 5-register dispatch —
+  mappings start at file offset 0); msync 26, mincore 27.  A shared
+  writable mmap on a read-only fd is -EACCES.  Mapped pages hold the
+  PTE's reference, so `cache_shrink` skips them (refcount > 1) — they
+  leave the eviction set until unmapped.
+- exec is fully demand-paged: `elf_load` records one file VMA per
+  PT_LOAD and faults every page in through the cache — `out->pages` is
+  zero; nothing is eagerly mapped anymore.
+- The reverse map (`i_mmap`-lite): `vfs_node.mmap_vmas` is a doubly
+  linked list of the file VMAs on the inode, guarded by the leaf
+  `s_rmap_lock`; registration runs in vma_insert/split/remove under
+  `mm->lock` (order mm -> rmap).  `vfs_mapping_invalidate` first calls
+  `mm_unmap_node_pages`: it snapshots the distinct mms through the list
+  (a `users == 0` mm is skipped — its own teardown clears its PTEs),
+  then under each `mm->lock` clears every present PTE inside a VMA of
+  the node whose phys is that node's cached copy, broadcasts the
+  shootdown, and drops the PTE's reference — batched at 32 pages per
+  lock hold (mmu_gather's outline).  Private CoW copies keep their own
+  pages, matching Linux.  Only then does invalidate free the cache's
+  references, so a truncated region refaults with fresh bytes instead
+  of leaking a pinned stale page.
+- Deviation taken during implementation: the fault path's PTE install
+  moved inside the VFS-mutex window, making {fill, install} atomic
+  against invalidate — otherwise a page the cache had just dropped
+  could be mapped in behind its back.  Lock order is vfs -> mm->lock;
+  nothing takes the mutex while holding an mm lock.
+
+Validation: pending a QEMU run in this environment — run
+`make test`, `BOOT_TEST_USB=1 make test`, `BOOT_TEST_MEMORY=5G make test`
+and `make userland-test`.  The `mm` ktest suite's file-mapping section
+covers: private read faults mapping the cache page read-only with the
+file's bytes, the readahead window plus a hit that spends no readpage,
+private write CoW preserving content, MAP_SHARED mapping the same cache
+page writable in a second address space, msync pushing a dirty page
+through writepage, invalidate clearing PTEs in an mm the caller does not
+own while the private copy survives, refaults refilling fresh bytes,
+munmap returning the PTE's reference to the cache, and a split VMA's
+tail staying registered for invalidation.
 
 ### Phase 6 — fork + CoW + batched teardown
 

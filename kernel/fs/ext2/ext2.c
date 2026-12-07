@@ -1601,6 +1601,7 @@ static vfs_node_t *ext2_alloc_node(vfs_sb_t *sb, uint32_t ino)
     n->size       = inode_size_get(&raw);
     n->dead       = false;
     n->mapping    = m;
+    n->mmap_vmas  = NULL;
     n->hnext_cache = NULL;
     return n;
 }
