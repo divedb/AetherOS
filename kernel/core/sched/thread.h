@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct mm;
+
 typedef void (*thread_fn_t)(void *arg);
 
 typedef enum {
@@ -21,9 +23,14 @@ struct thread {
 	thread_state_t state;
 	uint32_t       tid;
 	bool           is_idle;    ///< \brief never add to run queue
-	bool           is_user;    ///< \brief ring-3 thread; cr3 is valid
+	bool           is_user;    ///< \brief ring-3 thread; mm/cr3 are valid
 	volatile bool  on_cpu;     ///< \brief executing on a CPU now; gates cross-CPU wakeups
-	uint64_t       cr3;        ///< \brief PML4 phys for user thread (0 = kernel)
+	/// \brief Owning reference to the address space.  The thread (not the
+	/// process struct) holds it because the scheduler's reaper frees the
+	/// space from the thread, after CR3 has switched away — reading
+	/// t->process there was a use-after-free (see schedule()).
+	struct mm    *mm;
+	uint64_t       cr3;        ///< \brief PML4 phys mirror of mm->pgd (0 = kernel)
 	struct thread *run_next;     ///< \brief run queue linkage
 	struct thread *wait_next;    ///< \brief process wait_queue linkage
 	/// \brief Mutex waiter-list linkage.  Deliberately NOT wait_next: that field is the
@@ -71,13 +78,15 @@ struct thread *thread_create(thread_fn_t fn, void *arg);
 
 /// \brief Create a user-mode thread. NOT added to the run queue — the owning process
 /// makes it runnable via process_start() once credentials/fds are initialized.
-/// entry_rip and user_rsp are the ring-3 RIP/RSP; cr3 is the process PML4 phys.
+/// entry_rip and user_rsp are the ring-3 RIP/RSP; the thread takes ownership
+/// of `mm` (it mirrors mm->pgd into cr3 for the context switch).
 ///
 /// \param entry_rip Initial instruction pointer in user mode.
 /// \param user_rsp Initial stack pointer in user mode.
-/// \param cr3 Physical address of the address-space root page table.
+/// \param mm Owning address-space handle; freed with the thread.
 /// \return Result of type struct thread *.
-struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_t cr3);
+struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
+	struct mm *mm);
 
 /// \brief Register the current execution context as a scheduler thread (BSP).
 ///

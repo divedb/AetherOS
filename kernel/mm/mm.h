@@ -1,0 +1,129 @@
+#ifndef KERNEL_MM_MM_H
+#define KERNEL_MM_MM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "core/spinlock.h"
+
+/// \file kernel/mm/mm.h
+///
+/// \brief The per-process address-space policy layer: `struct mm` plus its
+/// VMA list, and the range operations mmap/munmap/mprotect/brk are built on.
+///
+/// The page tables are the *cache* of the VMA list's decisions, never the
+/// source of truth: every mapping goes through a VMA, and the fault path
+/// consults the VMA (not just the PTE) before deciding that a user fault is
+/// fatal.  In Phase 3 pages are still mapped eagerly — mm_map_anon_range()
+/// allocates at mmap/brk time — so the fault path is a policy check only;
+/// Phase 4 will turn the same VMA decision into demand paging.
+///
+/// Locking: `mm->lock` (IRQ-safe) guards the VMA list, brk and the resident
+/// count.  It is taken *before* the VMM lock whenever both are needed
+/// (mapping and unmapping walk VMAs while editing PTEs), matching the
+/// existing `vmm_lock -> pmm` ordering: mm -> vmm -> pmm, never the other
+/// way.  The final mm_put() may run from the scheduler's reaper (timer ISR,
+/// IF clear), so every path here is IRQ-safe and never waits for another
+/// CPU.
+
+/* VMA access permissions; VM_ANON marks private anonymous backing. */
+#define VM_READ  0x1U
+#define VM_WRITE 0x2U
+#define VM_EXEC  0x4U
+#define VM_ANON  0x8U
+
+/* Layout of the user half (matches exec.c's stack and uaccess' limit). */
+#define MM_USER_TOP   0x800000000000ULL ///< \brief exclusive top of user space
+#define MM_MMAP_GAP   (64ULL * 1024 * 1024)   ///< \brief reserved below the stack
+#define MM_MMAP_TOP   (MM_USER_TOP - MM_MMAP_GAP)
+#define MM_ASLR_SPAN  (256ULL * 1024 * 1024) ///< \brief randomization window
+
+struct vma {
+	uint64_t start;          ///< \brief first byte, page-aligned
+	uint64_t end;            ///< \brief one past the last byte, page-aligned
+	uint32_t flags;          ///< \brief VM_* combination
+	struct vma *prev, *next; ///< \brief sorted by start, guarded by mm->lock
+};
+
+struct mm {
+	uint64_t    pgd;        ///< \brief PML4 physical (vmm_space_create result)
+	struct vma *vmas;       ///< \brief sorted list head, guarded by mm->lock
+	uint32_t    users;      ///< \brief reference count; last put destroys
+	uint64_t    resident;   ///< \brief mapped user pages (RSS)
+	uint64_t    start_brk;  ///< \brief heap origin, set by the ELF loader
+	uint64_t    brk;        ///< \brief current break (raw, like Linux)
+	spinlock_t  lock;       ///< \brief guards vmas/brk/resident
+};
+
+/// \brief Create an empty address space with one reference for the caller.
+struct mm *mm_alloc(void);
+
+/// \brief Take a reference; pairs with mm_put.
+void mm_get(struct mm *mm);
+
+/// \brief Drop a reference. The last one tears the whole space down: every
+/// VMA page is freed, then the page tables, then the mm itself.  Safe from
+/// the scheduler reaper (IRQs off), same contract as vmm_space_destroy.
+void mm_put(struct mm *mm);
+
+/// \brief Record a VMA for [start, start+len) without touching page tables.
+/// The page range must be free and mapped by the caller (the ELF loader
+/// maps segment pages itself); permissions land in the fault-path policy.
+/// Rounds start up and len up to page granularity.
+bool mm_add_vma(struct mm *mm, uint64_t start, uint64_t len, uint32_t flags);
+
+/// \brief Map one already-owned physical page at a page-aligned `virt`,
+/// counting it resident.  The mapping itself does not flush: it only ever
+/// fills a not-present entry, which cannot be cached anywhere.
+/// Used by the ELF loader, which fills the page itself before mapping it.
+bool mm_map_page(struct mm *mm, uint64_t virt, uint64_t phys,
+	uint32_t flags);
+
+/// \brief Record the heap origin after loading an image; sets start_brk=brk.
+void mm_set_brk_base(struct mm *mm, uint64_t brk_base);
+
+/// \brief Load CR3 with this mm's PML4.
+static inline void mm_switch(const struct mm *mm)
+{
+	__asm__ volatile("mov %0, %%cr3" : : "r"(mm->pgd) : "memory");
+}
+
+/// \brief The VMA covering `addr`, or NULL. Caller must hold mm->lock.
+struct vma *vma_find(const struct mm *mm, uint64_t addr);
+
+/// \brief Eagerly map `len` bytes of fresh zeroed pages at [start, start+len)
+/// and record the VMA. `start` must be page-aligned and overlap no VMA.
+/// \param flags VM_* permissions for the range.
+/// \return true on success; on failure everything mapped so far is unwound.
+bool mm_map_anon_range(struct mm *mm, uint64_t start, uint64_t len,
+	uint32_t flags);
+
+/// \brief Unmap [start, end) — PTEs cleared, backing pages freed, VMAs
+/// split/removed. Holes are skipped (Linux munmap semantics).
+void mm_unmap_range(struct mm *mm, uint64_t start, uint64_t end);
+
+/// \brief Change permissions of [start, start+len): PTEs rewritten and VMA
+/// flags updated, splitting the list as needed.
+/// \return true if every overlapping VMA permitted the change.
+bool mm_protect_range(struct mm *mm, uint64_t start, uint64_t len,
+	uint32_t flags);
+
+/// \brief Set the program break. addr 0 (or below start_brk) queries the
+/// current break; growth eagerly maps zeroed pages, shrink unmaps.
+/// \return the resulting break, or the old break if the request failed.
+uint64_t mm_brk(struct mm *mm, uint64_t addr);
+
+/// \brief Find a page-aligned, VMA-free `len`-sized gap for a new mapping.
+/// Uses `hint` as the first candidate (when free), then an ASLR-randomized
+/// slot in the window below MM_MMAP_TOP, then a deterministic top-down
+/// search.  The result never overlaps the stack gap or the kernel half.
+uint64_t mm_get_unmapped_area(struct mm *mm, uint64_t len, uint64_t hint);
+
+/// \brief VMA policy check for the #PF path: true when a VMA covers `addr`
+/// and permits the access encoded in the x86 error code.  Does not look at
+/// the PTE: with eager mapping a permitted fault with a present PTE is
+/// spurious (resume), and any other combination is fatal.
+/// \param error_code raw #PF error code (bit 1 = write, bit 4 = fetch).
+bool mm_access_ok(struct mm *mm, uint64_t addr, uint64_t error_code);
+
+#endif

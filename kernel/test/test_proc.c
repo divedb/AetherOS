@@ -11,6 +11,7 @@
 #include "net/core/socket.h"
 #include "fs/pipe.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "fs/fd.h"
@@ -40,7 +41,7 @@ void test_proc_run(void)
 
     struct process *p = process_create_from_result(&r);
     KTEST_ASSERT(p != NULL);
-    if (!p) { vmm_space_destroy(r.cr3); return; }
+    if (!p) return;
 
     uint32_t pid = p->pid;
     struct thread *t = p->thread;
@@ -84,6 +85,7 @@ void test_proc_run(void)
         struct process *p2 = process_create_from_result(&r2);
         KTEST_ASSERT(p2 != NULL);
         uint32_t pid2 = p2->pid;
+        struct thread *t2 = p2->thread;
 
         struct process *held = process_find_ref(pid2);
         KTEST_ASSERT(held == p2);
@@ -98,11 +100,12 @@ void test_proc_run(void)
         process_put(held);
         KTEST_ASSERT(!process_exists(pid2));
 
-        vmm_space_destroy(r2.cr3);
+        /// \brief Release what the parked thread owns, since nothing else will.
+        mm_put(t2->mm);
     }
 
     /// \brief Release what the parked thread owns, since nothing else will.
-    vmm_space_destroy(r.cr3);
+    mm_put(t->mm);
     vfree_unpublished(t->kstack);
     kfree(t);
 
@@ -170,7 +173,7 @@ void test_proc_run(void)
             elf_load_result_t fr;
             if (!elf_load(hello_elf_start, size, &fr)) break;
             struct process *fp = process_create_from_result(&fr);
-            if (fp == NULL) { vmm_space_destroy(fr.cr3); break; }
+            if (fp == NULL) break;
             filler[made] = fp;
         }
         /// \brief The table is full now (or we ran out of heap first, which is also a
@@ -200,7 +203,7 @@ void test_proc_run(void)
         }
         for (int i = 0; i < made; ++i) {
             struct thread *ft = filler[i]->thread;
-            vmm_space_destroy(filler[i]->cr3);
+            mm_put(ft->mm);
             process_mark_exited(filler[i], 0);
             process_reap(filler[i]);
             vfree_unpublished(ft->kstack);

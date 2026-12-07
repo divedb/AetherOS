@@ -623,6 +623,41 @@ void vmm_space_switch(uint64_t pml4_phys)
 	__asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
 }
 
+/// \brief Unmap one page of an explicit space.  No flush — see the header
+/// comment for when that is correct.  Returns whether a PTE was cleared.
+bool vmm_space_unmap(uint64_t pml4_phys, uint64_t virt)
+{
+	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
+	uint64_t *pte = pte_for_in(pml4_phys, virt);
+	bool cleared = false;
+	if (pte != NULL && (*pte & PAGE_PRESENT) != 0) {
+		*pte = 0;
+		cleared = true;
+	}
+	spinlock_release_irqrestore(&vmm_lock, f);
+	return cleared;
+}
+
+/// \brief Rewrite one page's flags of an explicit space; no flush.  Returns
+/// whether a PTE was changed.
+bool vmm_space_protect(uint64_t pml4_phys, uint64_t virt, uint64_t flags)
+{
+	uint64_t f = spinlock_acquire_irqsave(&vmm_lock);
+	uint64_t *pte = pte_for_in(pml4_phys, virt);
+	bool changed = false;
+	if (pte != NULL && (*pte & PAGE_PRESENT) != 0) {
+		*pte = (*pte & PAGE_MASK) | flags | PAGE_PRESENT;
+		changed = true;
+	}
+	spinlock_release_irqrestore(&vmm_lock, f);
+	return changed;
+}
+
+void vmm_invlpg(uint64_t virt)
+{
+	invlpg(virt);
+}
+
 
 /// \brief ioremap owns the physical range and rejects allocator RAM before calling.
 ///

@@ -1,10 +1,13 @@
 #include "arch/x86_64/idt.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
+#include "mm/mm.h"
 #include "mm/uaccess.h"
+#include "mm/vmm.h"
 #include "core/process.h"
 #include "core/sched/sched.h"
 #include "core/sched/thread.h"
@@ -99,6 +102,24 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 		if (fixup != 0) {
 			frame->rip = fixup;
 			return;
+		}
+	}
+
+	/* User-mode #PF: consult the VMA policy before declaring the process
+	   dead.  A fault whose access a VMA permits and whose PTE is present
+	   is spurious -- resume silently.  (Phase 3 maps eagerly, so a
+	   permitted-but-missing PTE cannot occur; Phase 4 will replace this
+	   branch with demand paging.)  Checked before the diagnostic dump so a
+	   spurious fault does not spam the serial log. */
+	if (user_mode && frame->vector == 14U) {
+		struct process *proc = sched_current_process();
+		uint64_t cr2 = read_cr2();
+		if (proc != NULL && proc->mm != NULL &&
+			mm_access_ok(proc->mm, cr2, frame->error_code)) {
+			uint64_t pte = 0;
+			if (vmm_pte_peek(cr2 & ~0xfffULL, &pte)) {
+				return;
+			}
 		}
 	}
 

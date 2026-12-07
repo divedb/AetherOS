@@ -11,6 +11,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
@@ -75,6 +76,12 @@ void syscall_init(void)
 #define SYS_WRITE     1U
 #define SYS_OPEN      2U
 #define SYS_CLOSE     3U
+/* Linux x86_64 numbers for the memory syscalls, matching the standard
+   numbers above (read/write/open/...). */
+#define SYS_MMAP      9U    ///< addr, len, prot, flags, fd, off
+#define SYS_MPROTECT  10U   ///< addr, len, prot
+#define SYS_MUNMAP    11U   ///< addr, len
+#define SYS_BRK       12U   ///< addr (0 = query)
 #define SYS_GETPID   39U
 #define SYS_EXIT     60U
 #define SYS_WAITPID  61U
@@ -965,6 +972,94 @@ static int64_t sys_dns(uint64_t host_virt, uint64_t ip_out_virt)
     return 0;
 }
 
+/* ---- Memory syscalls (Phase 3: anonymous mmap/munmap/mprotect/brk) ---- */
+
+/* Linux ABI values, kept identical so userland headers need no translation. */
+#define PROT_READ    0x1U
+#define PROT_WRITE   0x2U
+#define PROT_EXEC    0x4U
+#define MAP_SHARED   0x01U
+#define MAP_PRIVATE  0x02U
+#define MAP_FIXED    0x10U
+#define MAP_ANON_MSK 0x20U
+#define MMAP_MAX_LEN (1ULL << 30)  /* guard against eager-map DoS loops */
+
+/// \brief prot bits to VMA flags; 0 is PROT_NONE (a VMA no access can fault on).
+static uint32_t prot_to_vm(uint64_t prot)
+{
+    uint32_t vm = 0;
+    if (prot & PROT_READ)  vm |= VM_READ;
+    if (prot & PROT_WRITE) vm |= VM_WRITE;
+    if (prot & PROT_EXEC)  vm |= VM_EXEC;
+    return vm;
+}
+
+static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
+    uint64_t flags, uint64_t fd)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
+
+    /* Only private anonymous mappings exist until file mmap (Phase 5). */
+    if ((flags & MAP_ANON_MSK) == 0 || (flags & MAP_SHARED) != 0)
+        return -VFS_EINVAL;
+    if ((prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
+        return -VFS_EINVAL;
+    if (len == 0 || len > MMAP_MAX_LEN) return -VFS_EINVAL;
+    if ((fd != (uint64_t)-1) && (fd > 2U)) return -VFS_EINVAL;  /* fd unused */
+
+    uint32_t vm = VM_ANON | prot_to_vm(prot);
+    uint64_t base;
+
+    if (flags & MAP_FIXED) {
+        if ((addr & 0xfffULL) != 0 || addr >= MM_USER_TOP ||
+            len > MM_USER_TOP - addr)
+            return -VFS_EINVAL;
+        /* Linux replaces overlapping mappings: punch the hole, then fill. */
+        mm_unmap_range(p->mm, addr, addr + ((len + 0xfffULL) & ~0xfffULL));
+        base = addr;
+    } else {
+        base = mm_get_unmapped_area(p->mm, len, addr);
+        if (base == 0) return -VFS_ENOMEM;
+    }
+
+    if (!mm_map_anon_range(p->mm, base, len, vm)) return -VFS_ENOMEM;
+    return (int64_t)base;
+}
+
+static int64_t sys_munmap(uint64_t addr, uint64_t len)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
+    if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
+        len > MM_USER_TOP - addr)
+        return -VFS_EINVAL;
+    mm_unmap_range(p->mm, addr, addr + ((len + 0xfffULL) & ~0xfffULL));
+    return 0;
+}
+
+static int64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
+    if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
+        len > MM_USER_TOP - addr)
+        return -VFS_EINVAL;
+    if ((prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
+        return -VFS_EINVAL;
+    if (!mm_protect_range(p->mm, addr, len, prot_to_vm(prot)))
+        return -VFS_ENOMEM;
+    return 0;
+}
+
+static int64_t sys_brk(uint64_t addr)
+{
+    struct process *p = sched_current_process();
+    if (p == NULL || p->mm == NULL) return 0;
+    return (int64_t)mm_brk(p->mm, addr);
+}
+
+
 /// \brief Wrapped by syscall_dispatch, which handles a kill that arrived mid-syscall.
 ///
 /// \param nr Nr.
@@ -983,6 +1078,10 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_WRITE:   return sys_write(a0, a1, a2);
     case SYS_OPEN:    return sys_open(a0, a1, a2);
     case SYS_CLOSE:   return sys_close(a0);
+    case SYS_MMAP:    return sys_mmap(a0, a1, a2, a3, a4);
+    case SYS_MPROTECT: return sys_mprotect(a0, a1, a2);
+    case SYS_MUNMAP:  return sys_munmap(a0, a1);
+    case SYS_BRK:     return sys_brk(a0);
     case SYS_GETPID:  { struct process *p = sched_current_process(); return p ? (int64_t)p->pid : 0; }
     case SYS_EXIT:    return sys_exit(a0);
     case SYS_WAITPID: return sys_waitpid(a0, a1, a2);

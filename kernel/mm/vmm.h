@@ -43,6 +43,18 @@ bool vmm_pde_peek(uint64_t virt, uint64_t *out);
 /// \param out Output storage for the result.
 /// \return Result of type bool.
 bool vmm_space_pte_peek(uint64_t pml4_phys, uint64_t virt, uint64_t *out);
+/// \brief Unmap one page in an explicit address space.  No TLB flush of any
+/// kind: correct for spaces that are not loaded on any CPU, and for the
+/// user half of the loaded space when the caller follows up with
+/// vmm_invlpg (only the loading CPU can hold those translations while
+/// processes stay single-threaded).
+bool vmm_space_unmap(uint64_t pml4_phys, uint64_t virt);
+/// \brief Rewrite one page's flags in an explicit address space; same
+/// no-flush contract as vmm_space_unmap.
+bool vmm_space_protect(uint64_t pml4_phys, uint64_t virt, uint64_t flags);
+/// \brief Invalidate one local TLB entry (invlpg).  For user-half updates on
+/// the currently loaded space.
+void vmm_invlpg(uint64_t virt);
 bool vmm_virt_to_phys(uint64_t virtual_address, uint64_t *physical_address);
 uint64_t vmm_direct_map_base(void);
 uint64_t vmm_pml4_phys(void);

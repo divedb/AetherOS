@@ -4,22 +4,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct mm;
+
 typedef struct {
-    uint64_t entry;    ///< \brief user-mode entry point (RIP)
-    uint64_t user_sp;  ///< \brief initial user stack pointer (RSP)
-    uint64_t cr3;      ///< \brief PML4 physical address for the new address space
-    /// \brief Data pages resident in the new space (segments + stack, no page-table
-    /// pages): the seed of the loader's page accounting.
-    uint64_t pages;
+    uint64_t entry;    /* user-mode entry point (RIP) */
+    uint64_t user_sp;  /* initial user stack pointer (RSP) */
+    uint64_t cr3;      /* PML4 physical address (mm->pgd, kept for tests) */
+    struct mm *mm;     /* owning address-space handle; drop with mm_put() */
+    uint64_t pages;    /* eagerly mapped data+stack pages (resident seed) */
 } elf_load_result_t;
 
-/// \brief Load an ELF64 executable image into a fresh address space.
-/// Returns true on success and fills *out; false on any validation or OOM error.
-///
-/// \param image Image.
-/// \param size Size in bytes.
-/// \param out Output storage for the result.
-/// \return true on success and fills *out; false on any validation or OOM error.
+/* Load an ELF64 executable image into a fresh VMA-driven address space.
+   Segments and the stack are eagerly mapped (Phase 3 mechanics unchanged);
+   the VMA list and the heap break origin are recorded so mmap/brk/fault
+   policy has something to consult.  Returns true on success and fills *out;
+   false on any validation or OOM error (everything is unwound). */
 bool elf_load(const void *image, uint64_t size, elf_load_result_t *out);
 
 #endif

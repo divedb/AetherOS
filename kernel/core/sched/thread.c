@@ -6,6 +6,7 @@
 
 #include "core/panic.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "core/sched/sched.h"
 #include "test/ktrace.h"
 
@@ -64,6 +65,7 @@ static struct thread *alloc_thread(void)
 	t->is_idle    = false;
 	t->is_user    = false;
 	t->cr3        = 0;
+	t->mm         = NULL;
 	t->run_next   = NULL;
 	t->wait_next  = NULL;
 	t->mutex_next = NULL;
@@ -190,7 +192,8 @@ struct thread *thread_create_idle(void)
 	return t;
 }
 
-struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_t cr3)
+struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
+	struct mm *mm)
 {
 	struct thread *t = alloc_thread();
 	if (t == NULL) {
@@ -205,7 +208,8 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp, uint64_
 	}
 	t->kstack_top = (uint64_t)(uintptr_t)t->kstack + THREAD_KSTACK_SIZE;
 	t->is_user    = true;
-	t->cr3        = cr3;
+	t->mm         = mm;
+	t->cr3        = mm->pgd;
 
 	/// \brief Same 20-qword iretq frame as kernel threads, but with user selectors.
 	uint64_t *stack_top = (uint64_t *)(uintptr_t)t->kstack_top;

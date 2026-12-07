@@ -5,6 +5,7 @@
 
 #include "drivers/tty/serial.h"
 #include "lib/string.h"
+#include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "os/elf64.h"
@@ -68,10 +69,10 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
         return false;
     }
 
-    /// \brief Create a fresh address space.
-    uint64_t cr3 = vmm_space_create();
-    if (cr3 == 0) {
-        serial_write("elf: vmm_space_create failed\n");
+    /// \brief Create a fresh VMA-driven address space.
+    struct mm *mm = mm_alloc();
+    if (mm == NULL) {
+        serial_write("elf: mm_alloc failed\n");
         return false;
     }
 
@@ -98,14 +99,14 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
             goto fail;
         }
 
-        uint64_t flags = VMM_USER;
+        uint32_t vma_flags = VM_ANON;
         if (ph->p_flags & PF_W) {
-            flags |= VMM_WRITABLE;
+            vma_flags |= VM_WRITE;
         }
         /// \brief Honour the segment's execute bit instead of mapping everything RWX,
         /// so a write into a data segment cannot be turned into code.
-        if (!(ph->p_flags & PF_X)) {
-            flags |= VMM_NX;
+        if (ph->p_flags & PF_X) {
+            vma_flags |= VM_EXEC;
         }
 
         uint64_t vbase  = align_down(ph->p_vaddr, PAGE_SIZE);
@@ -152,10 +153,17 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
                 bytes_left -= copy_len;
             }
 
-            if (!vmm_space_map(cr3, virt_page, phys, flags)) {
-                serial_write("elf: vmm_space_map failed\n");
+            if (!mm_map_page(mm, virt_page, phys, vma_flags)) {
+                serial_write("elf: mm_map_page failed\n");
                 goto fail;
             }
+        }
+
+        /// \brief The VMA records the policy for the pages just mapped; an
+        /// adjacent segment with identical flags merges into this one.
+        if (!mm_add_vma(mm, vbase, vend - vbase, vma_flags)) {
+            serial_write("elf: vma add failed\n");
+            goto fail;
         }
     }
 
@@ -169,24 +177,48 @@ bool elf_load(const void *image, uint64_t size, elf_load_result_t *out)
         uint8_t *pv = (uint8_t *)(uintptr_t)(vmm_direct_map_base() + phys);
         memset(pv, 0, PAGE_SIZE);
         uint64_t virt = USER_STACK_BASE + p * PAGE_SIZE;
-        /// \brief The stack is never executed: mark it non-executable.
-        if (!vmm_space_map(cr3, virt, phys, VMM_USER | VMM_WRITABLE | VMM_NX)) {
-            serial_write("elf: stack vmm_space_map failed\n");
+        /// \brief The stack is never executed: the VMA carries no VM_EXEC, which
+        /// maps it NX and kills any execution attempt through the fault path.
+        if (!mm_map_page(mm, virt, phys,
+                VM_ANON | VM_READ | VM_WRITE)) {
+            serial_write("elf: stack mm_map_page failed\n");
             goto fail;
         }
     }
+    if (!mm_add_vma(mm, USER_STACK_BASE, USER_STACK_PAGES * PAGE_SIZE,
+            VM_ANON | VM_READ | VM_WRITE)) {
+        serial_write("elf: stack vma add failed\n");
+        goto fail;
+    }
+
+    /// \brief The program break starts one page past the highest segment, so
+    /// sys_brk can grow a private heap without colliding with anything.
+    uint64_t image_top = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        const struct elf64_phdr *ph = (const struct elf64_phdr *)
+            ((const uint8_t *)image + eh->e_phoff +
+             (uint64_t)i * eh->e_phentsize);
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) {
+            continue;
+        }
+        if (ph->p_vaddr + ph->p_memsz > image_top) {
+            image_top = ph->p_vaddr + ph->p_memsz;
+        }
+    }
+    mm_set_brk_base(mm, image_top);
 
     out->entry   = eh->e_entry;
     out->user_sp = USER_STACK_TOP - 16ULL;  ///< \brief 16-byte aligned below top
-    out->cr3     = cr3;
+    out->cr3     = mm->pgd;
+    out->mm      = mm;
     out->pages   = total_pages + USER_STACK_PAGES;
     return true;
 
 fail:
-    /// \brief Every failure past vmm_space_create must release the address space, or
-    /// the PML4, its page tables and every segment page mapped so far leak.
+    /// \brief Every failure past mm_alloc must release the whole address space,
+    /// or the PML4, its page tables and every segment page mapped so far leak.
     /// These paths are all reachable from a user-supplied ELF via sys_spawn, so
     /// leaking here lets an unprivileged loop exhaust physical memory.
-    vmm_space_destroy(cr3);
+    mm_put(mm);
     return false;
 }

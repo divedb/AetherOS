@@ -14,6 +14,7 @@
 #include "core/panic.h"
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/vmm.h"
 #include "core/sched/thread.h"
 #include "core/spinlock.h"
@@ -315,9 +316,9 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		/// by now CR3 has been switched to another thread, so the dead
 		/// thread's PML4 and page tables are no longer the active CR3 and
 		/// are safe to free.  Covers exit, kill, and segfault uniformly.
-		if (dead->is_user && dead->cr3 != 0) {
-			vmm_space_destroy(dead->cr3);
-			dead->cr3 = 0;
+		if (dead->is_user && dead->mm != NULL) {
+			mm_put(dead->mm);
+			dead->mm = NULL;
 		}
 		/// \brief The process struct is *not* touched here: t->process may already
 		/// have been freed by a parent's waitpid, and reading it to decide
@@ -339,9 +340,9 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		}
 		spinlock_release(&rq_lock);
 		if (z != NULL) {
-			if (z->is_user && z->cr3 != 0) {
-				vmm_space_destroy(z->cr3);
-				z->cr3 = 0;
+			if (z->is_user && z->mm != NULL) {
+				mm_put(z->mm);
+				z->mm = NULL;
 			}
 			vfree(z->kstack);
 			kfree(z);

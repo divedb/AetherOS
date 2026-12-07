@@ -8,6 +8,8 @@
 #include "fs/fd.h"
 #include "core/cred.h"
 
+struct mm;
+
 struct thread;
 
 struct process {
@@ -18,6 +20,10 @@ struct process {
     /// Ctrl+C path, killing or reaping — an unrelated process.
     uint32_t      ppid;
     struct thread *thread;
+    /// \brief Borrowed address-space handle: the thread owns the reference and
+    /// the reaper drops it, so this pointer is valid for the process's whole
+    /// lifetime.  sys_mmap/brk/#PF policy all operate through it.
+    struct mm    *mm;
     uint64_t      cr3;
     /// \brief Data pages resident in this process's address space (seeded from the
     /// ELF load; page-table pages excluded).  Per-process page accounting,

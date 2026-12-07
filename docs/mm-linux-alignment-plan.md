@@ -1,17 +1,21 @@
 # Design: aligning the MM subsystem with Linux
 
-Status: Phases 0 and 1 IMPLEMENTED. Phase 1 replaces runtime bitmap
-allocation with buddy/zones/per-CPU caches; the bitmap remains only for
-bootstrap allocations before the memmap exists. Validation is recorded
-under each phase below. Grounded in the tree as of the clang-format branch
-(after the P13 locking/shootdown fixes) and verified file by file: kernel/mm/{pmm,vmm,
-heap,uaccess}.*, arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path
-in idt.c, the reaper in sched.c, the boot page-table build, and the audits
-in docs/. It extends — and keeps the ordering of — the roadmap already
-sketched in docs/audit-2026-08-14.md ("a VMA list + a page-fault handler,
-in that order: demand paging → stack auto-growth → copy-on-write → fork →
-mmap") by adding the physical-layer work Linux does *underneath* those
-features, which the audit assumes but does not schedule.
+Status: Phases 0 through 3 IMPLEMENTED. Phase 1 replaced runtime bitmap
+allocation with buddy/zones/per-CPU caches (the bitmap remains only for
+bootstrap allocations before the memmap exists); Phase 2 split the kernel
+allocators (slab magazines, vmalloc+guard pages, PAT-typed ioremap, DMA
+helpers); Phase 3 added the policy layer (`struct mm` + VMAs, anonymous
+mmap/munmap/mprotect/brk, the VMA fault-path hook, brk-backed userland
+malloc). Validation is recorded under each phase below. Grounded in the
+tree as of the clang-format branch (after the P13 locking/shootdown fixes)
+and verified file by file: kernel/mm/{pmm,vmm,heap,uaccess}.*,
+arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path in idt.c, the
+reaper in sched.c, the boot page-table build, and the audits in docs/. It
+extends — and keeps the ordering of — the roadmap already sketched in
+docs/audit-2026-08-14.md ("a VMA list + a page-fault handler, in that
+order: demand paging → stack auto-growth → copy-on-write → fork → mmap")
+by adding the physical-layer work Linux does *underneath* those features,
+which the audit assumes but does not schedule.
 
 Deviations from the plan as written, taken during Phase 0:
 
@@ -117,15 +121,15 @@ The gaps, mapped layer by layer against the tour above:
 |---|---|---|
 | struct page | Phase 1: 32-byte descriptor per PFN, atomic references, reserved-page guards, zone/use/order and a free-list/tail-owner union | mapcount and cache ownership integration remain future phases |
 | zones/buddy/pcp | Phase 1 implemented: orders 0–10, DMA32/NORMAL, per-CPU order-0 lists and allocation context flags | 64 GiB direct-map ceiling remains; no watermarks, reclaim or OOM policy |
-| SLUB | one first-fit heap for everything (heap.c:131-134), in-band headers, page-at-a-time growth (heap.c:72-102) | no size classes, no typed caches, one global lock for all allocations |
-| vmalloc/ioremap | heap doubles as quasi-vmalloc at a fixed VA (heap.c:18); MMIO via direct-map alias; xHCI hand-maps its BAR at a hardcoded VA (xhci.c:25-26,720) with PCD only | no vmalloc API, no PAT/ioremap; and no kernel-half PML4 slot propagation (the open half of audit P13, :528) — new kernel VA regions post-boot are invisible to running processes |
-| mm_struct + VMA | process address space = raw page tables; no bookkeeping layer | audit-08-14 calls this "the largest single architectural gap" (:569) |
-| fault path | #PF = extable fixup, else kill (user) / panic (kernel) (idt.c:94-151) | no demand paging, no stack growth, no CoW |
+| SLUB | Phase 2: size classes, per-CPU magazines, typed `thread`/`vfs_page` caches, kzalloc; large kmalloc via buddy orders | per-CPU freelists are magazines, not lockless SLUB cpu slabs |
+| vmalloc/ioremap | Phase 2: 1 GiB vmalloc with guard pages and deferred vfree; PAT-typed ioremap for all MMIO (xHCI, AHCI, e1000, NVMe, LAPIC, framebuffer); kernel stacks vmalloc'd; DMA helpers on zones | no vmap-area rbtree (linear area list) |
+| mm_struct + VMA | Phase 3: `struct mm` + sorted VMA list, anon mmap/munmap/mprotect/brk, VMA fault-path policy, brk-backed userland malloc | no rbtree/maple index; single-threaded mm locking |
+| fault path | extable fixup; VMA policy hook: permitted+present → resume, else kill (idt.c) | no demand paging yet — Phase 4 |
 | lifecycle | spawn-only; `vmm_space_destroy` frees every mapped page (vmm.c:419-471) | no fork/exec, no page sharing anywhere (destroy's blind free is only correct because nothing is ever shared) |
 | TLB mgmt | broadcast to all CPUs, one page per IPI round (tlb.c:96-109) | no mm_cpumask, no range batching, no lazy TLB, no PCID — correct today, scales poorly |
 | page cache ↔ MM | reachable only via read()/write() through kernel buffers | pages never mapped into user space; write-through only; single-page fills, no readahead |
 | reclaim/OOM | none; page-cache eviction = global cap, clean pages, global LRU | no watermarks, no per-process budget (audit P6 :147-165), no OOM policy |
-| user API | SYS_MEMINFO only (syscall.c:109,1026-1032); user heap = static 256 KiB libc arena (user/libc/src/stdlib.c:4-13); fixed 16 KiB stack (exec.c:14-16) | no brk/mmap/munmap/mprotect, no ASLR, heap capped at compile time |
+| user API | Phase 3: mmap/munmap/mprotect/brk (Linux numbers 9-12); user heap = brk-grown free-list arena (stdlib.c) | no MAP_SHARED (Phase 5), no ASLR for ELF/stack, no mremap |
 
 The original three prerequisites, with current status:
 
@@ -134,9 +138,11 @@ The original three prerequisites, with current status:
    PML4 entries are pre-populated at boot, as the audit already prescribes.
 2. **`struct page` references — implemented in Phase 0**. The lifecycle
    APIs now support shared ownership; mapping and fault paths still need
-   to adopt them when sharing is introduced.
-3. **No VMA layer** — every user-visible memory feature (brk, mmap, lazy
-   stack, ASLR, mprotect) is a VMA operation plus a fault-path decision.
+   to adopt them when sharing is introduced (Phase 4/5).
+3. **No VMA layer — was the gap until Phase 3** — every user-visible
+   memory feature (brk, mmap, lazy stack, ASLR, mprotect) is a VMA
+   operation plus a fault-path decision; both exist now, and Phase 4's
+   demand paging hangs off the same fault hook.
 
 ## Principles: adopt, adapt, decline
 
@@ -405,7 +411,7 @@ The larger guests used `BOOT_TEST_TIMEOUT=120s`. Logs are
 `git diff --check` (scoped to this change) and shell syntax checks passed.
 No real-hardware or >64 GiB validation was performed.
 
-### Phase 2 — Slab + vmalloc + ioremap (the kernel allocator split)
+### Phase 2 — Slab + vmalloc + ioremap (implemented)
 
 - SLUB-lite: kmalloc size classes (32…4096) with per-CPU freelists, slabs
   carved from multi-page buddy allocations; keep the `kmalloc`/`kfree`
@@ -422,11 +428,51 @@ No real-hardware or >64 GiB validation was performed.
   DMA32 vs NORMAL, unifying the per-driver `pmm_alloc_page` +
   direct-map patterns (e1000.c:266-305, nvme.c:265-398, ahci.c:193-205).
 
-Verification: per-cache round-trips, per-CPU fill/drain, vmalloc
-map/write/unmap, guard-page fault kills only the offender, ioremap'd
-MMIO reads still work (xHCI leg boot test).
+Implemented shape (kernel/mm/heap.c, vmalloc.c, dma.c):
 
-### Phase 3 — mm_struct + VMAs + brk/mmap/mprotect (the policy layer)
+- `heap.c` is the slab: `kmem_cache_create/alloc/free/shrink/destroy/
+  get_stats` with per-cache magazines (`MAX_CPUS` slots of 16 objects,
+  refill batch 8, enabled by `heap_enable_percpu()` after LAPIC init so
+  the CPU id is stable). The 8 builtin `kmalloc` classes (32…4096) come
+  from the same registry; larger requests take a buddy order directly.
+  The freelist pointer lives inside free objects; a state word
+  (free/cached/used/large) plus the slab back-pointer make double frees
+  and wrong-cache frees panics, replacing `HEAP_MAGIC`. `kzalloc` was
+  added. Typed caches: `thread` (sched/thread.c) and `vfs_page`
+  (pagecache.c, lazily under the VFS mutex).
+- `vmalloc.c`: a 1 GiB region at 0xffff900000000000 (the old heap's VA,
+  repurposed); `vmalloc`/`vmalloc_guarded` (one unmapped page each side),
+  `vfree` deferred through a pending queue that `vmalloc_reap()` finishes
+  in thread context with IRQs on — pages are never reused before the
+  shootdown — plus `vfree_unpublished` for allocations no other CPU has
+  seen. Kernel stacks (all three thread-creation paths) are
+  `vmalloc_guarded(THREAD_KSTACK_SIZE)`.
+- `ioremap(phys, size, UC|WC)`: PAT-typed, page-aligned, deduplicated,
+  and `vmm_remove_boot_alias` splits the 2 MiB direct-map leaves so MMIO
+  is never aliased (the x86-64 policy). Clients: LAPIC, IOAPIC, AHCI
+  ABAR, e1000, the framebuffer (WC when PAT is on), NVMe, and xHCI — the
+  hardcoded-VA BAR mapping is gone.
+- `dma.c`: `dma_alloc_pages(order, mask)` on the zone API.
+- vmm.c gained `vmm_space_pte_peek` (read back PTEs of a not-loaded
+  space) and `vmm_remove_boot_alias`.
+
+Validation (2026-12-07, on the merge of the Phase 2 work into main,
+before Phase 3):
+
+| Guest / test | Result |
+|---|---|
+| 512 MiB, AHCI boot (`make test`) | 72393 assertions, 0 failed |
+| 512 MiB, USB/xHCI (`BOOT_TEST_USB=1 make test`) | 72391 assertions, 0 failed |
+| 5 GiB, AHCI (`BOOT_TEST_MEMORY=5G make test`) | 72765 assertions, 0 failed |
+| 512 MiB, userland (`make userland-test`) | login, file operations and pipelines passed |
+
+The new `allocators` ktest suite covers typed-cache round trips with
+magazine refill/drain statistics, shrink returning slab pages to the PMM,
+kzalloc zeroing, vmalloc guard pages (probed through the exception
+table), deferred vfree ordering, DMA mask constraints, and ioremap
+dedup/cache-type PTE bits including the WC path when PAT is enabled.
+
+### Phase 3 — mm_struct + VMAs + brk/mmap/mprotect (implemented)
 
 - `struct mm` (refcounted) owning a sorted VMA tree (rbtree or list;
   maple tree declined per the principles above): start/end, prot, flags,
@@ -444,9 +490,71 @@ MMIO reads still work (xHCI leg boot test).
 - Per-mm RSS feeds ps; the uaccess/`USER_ADDR_LIMIT` machinery is already
   correct for LA48 and stays.
 
-Verification: VMA merge/split correctness, map/unmap/protect round-trips
-in a scratch mm, brk grow/shrink, ASLR ranges within bounds, ELF load
-via VMAs byte-identical to the old loader (hash the address space).
+Implemented shape (kernel/mm/mm.{c,h}, fs/exec.c, syscall.c,
+arch/x86_64/idt.c, user/libc/src/stdlib.c):
+
+- `struct mm` { pgd, sorted doubly-linked VMA list, users refcount,
+  resident count, start_brk/brk, IRQ-safe lock }; `struct vma` {start,
+  end, VM_READ/WRITE/EXEC/ANON flags, prev/next}. Adjacent VMAs with
+  identical flags merge on insert (Linux's can_vma_merge).
+- Range operations: `mm_map_anon_range` (eager zeroed pages + VMA),
+  `mm_map_page`/`mm_add_vma` (the ELF loader's path), `mm_unmap_range`
+  (PTE clear + page free + VMA split/remove, Linux munmap hole
+  semantics), `mm_protect_range` (PTE rewrite + VMA split), `mm_brk`
+  (raw-address break like Linux, page-unit grow/shrink),
+  `mm_get_unmapped_area` (hint → ASLR window below MM_MMAP_TOP →
+  deterministic top-down), `mm_access_ok` (fault-path policy from the #PF
+  error code's write/fetch bits).
+- Deviations taken during implementation: the *thread* holds the owning
+  mm reference (not the process) because the scheduler's reaper frees
+  the space from the thread after CR3 switched away — reading
+  t->process there was the use-after-free the old comment warns about;
+  unmap/protect on the loaded space use space-scoped PTE ops plus a
+  local invlpg rather than vmm_unmap/protect's cross-CPU broadcast,
+  which must not run under the IRQ-off mm->lock (single-threaded user
+  halves need no broadcast; kernel-half flushes keep the existing
+  paths); mmap is capped at 1 GiB as the eager-mapping DoS guard the ELF
+  loader already has; MAP_FIXED replaces overlapping mappings by
+  unmapping first, per Linux.
+- Syscalls use Linux's x86_64 numbers: mmap 9, mprotect 10, munmap 11,
+  brk 12 (fd/off slot accepted and ignored for MAP_ANONYMOUS; MAP_SHARED
+  refused until Phase 5).
+- elf_load builds the mm through the same eager page loop (content
+  copies unchanged), records one VMA per PT_LOAD (segments' RWX from
+  p_flags) and one for the stack, and sets start_brk one page past the
+  highest segment. The failure path is a single `mm_put` — every mapped
+  page, table and VMA unwinds, which also fixed a latent leak in
+  process_create's table-full path (it destroyed the space without the
+  mm objects).
+- The #PF hook: user fault → `mm_access_ok` + PTE-present peek → resume
+  silently (spurious); anything else falls into the existing
+  segfault-kill path with the same serial log. A permitted VMA with a
+  missing PTE cannot occur while mapping stays eager — Phase 4 replaces
+  exactly that branch with demand paging.
+- tinylibc's malloc keeps its free-list block layout but the arena now
+  grows through brk(2) in 64 KiB steps; the 256 KiB static cap is gone.
+
+Validation (2026-12-07, on this tree; tests used
+`OVMF_CODE=/tmp/aether-ovmf/usr/share/OVMF/OVMF_CODE_4M.fd`; logs
+`build/qemu-boot.log`, `build/qemu-p3-usb.log`,
+`build/qemu-p3-5g.log`, `build/qemu-userland.log`):
+
+| Guest / test | Result |
+|---|---|
+| 512 MiB, AHCI boot (`make test`) | 76549 assertions, 0 failed |
+| 512 MiB, USB/xHCI (`BOOT_TEST_USB=1 make test`) | 76542 assertions, 0 failed |
+| 5 GiB, AHCI (`BOOT_TEST_MEMORY=5G make test`) | 76917 assertions, 0 failed |
+| 512 MiB, userland (`make userland-test`) | login, file operations and pipelines passed — every /bin program's malloc now runs through SYS_BRK |
+
+The new `mm` ktest suite covers: VMA add/find/merge/overlap-refusal,
+mm refcounting, anonymous map round-trips (PTE flags, zero-fill,
+partial unmap with exact page accounting), mprotect PTE and VMA flag
+transitions, brk grow/shrink (data-page-exact deltas that tolerate
+first-touch page-table pages), get_unmapped_area bounds/hint/ASLR
+behavior, mm_access_ok write/exec denial, and full teardown parity.
+Free-page deltas are measured after `pmm_drain_pcp()` with a warmed slab
+cache, because an empty PCP refills a whole batch and a cold slab takes
+a page that never returns while the cache lives.
 
 ### Phase 4 — Demand paging, anonymous
 

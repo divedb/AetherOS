@@ -11,6 +11,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/vmm.h"
 #include "net/core/socket.h"
 #include "fs/fd.h"
@@ -255,11 +256,12 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     struct process *proc = (struct process *)kmalloc(sizeof(struct process));
     if (proc == NULL) {
         serial_write("process: kmalloc failed\n");
-        vmm_space_destroy(r->cr3);
+        mm_put(r->mm);
         return NULL;
     }
 
     proc->cr3         = r->cr3;
+    proc->mm          = r->mm;   ///< \brief borrowed: the thread below owns the reference
     proc->resident_pages = r->pages;
     proc->exited      = false;
     proc->refs        = 0;
@@ -285,10 +287,10 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     fd_install_at(&proc->fds, 1, console_file());
     fd_install_at(&proc->fds, 2, console_file());
     cred_init(&proc->cred, 0, 0);
-    proc->thread = thread_create_user(r->entry, r->user_sp, r->cr3);
+    proc->thread = thread_create_user(r->entry, r->user_sp, r->mm);
     if (proc->thread == NULL) {
         serial_write("process: no memory for a thread\n");
-        vmm_space_destroy(r->cr3);
+        mm_put(r->mm);
         kfree(proc);
         return NULL;
     }
@@ -309,7 +311,10 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     if (!published) {
         serial_write("process: table full\n");
         /// \brief The thread was never made runnable, so nothing else can reach it.
-        vmm_space_destroy(r->cr3);
+        /// The thread owns the address-space reference, so dropping it here
+        /// releases the space and every VMA, page table and mapped page.
+        mm_put(proc->thread->mm);
+        proc->thread->mm = NULL;
         vfree_unpublished(proc->thread->kstack);
         kfree(proc->thread);
         kfree(proc);

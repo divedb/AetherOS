@@ -16,6 +16,8 @@ void test_pmm_run(void);
 void test_buddy_run(void);
 /// \brief Run the VMM mapping suite.
 void test_vmm_run(void);
+/// \brief Run the mm/VMA policy suite (list ops, mmap/brk, fault policy).
+void test_mm_run(void);
 /// \brief Run the string routine suite.
 void test_string_run(void);
 /// \brief Run the kernel heap suite.

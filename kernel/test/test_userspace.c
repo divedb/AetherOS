@@ -7,6 +7,7 @@
 #include "fs/exec.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
@@ -41,8 +42,9 @@ void test_userspace_run(void)
         /// difference is page-table pages).
         KTEST_ASSERT(r.pages > 0);
         KTEST_ASSERT(r.pages <= pages_before - pmm_free_pages());
-        /// \brief vmm_space_destroy must recover all allocated pages.
-        vmm_space_destroy(r.cr3);
+        /// \brief mm_put must recover all allocated pages (data, page tables,
+        /// and the address-space root).
+        mm_put(r.mm);
         KTEST_ASSERT(pmm_free_pages() == pages_before);
     }
 
