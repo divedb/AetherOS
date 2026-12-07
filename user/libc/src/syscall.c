@@ -111,6 +111,19 @@ pid_t spawn_as(const char *path, char **argv, uid_t uid, gid_t gid)
     return (pid_t)__sc4(501, (long)path, (long)argv, (long)uid, (long)gid);
 }
 
+pid_t fork(void)
+{
+    /* The kernel clones the address space (copy-on-write), credentials and
+       descriptor table; the child resumes here with 0. */
+    return (pid_t)__sc1(57, 0);
+}
+
+int execve(const char *path, char **argv)
+{
+    /* On success this never returns — the kernel sysrets into the new image. */
+    return (int)__sc2(59, (long)path, (long)argv);
+}
+
 int pipe(int pipefd[2])
 {
     return (int)__sc1(22, (long)pipefd);

@@ -10,7 +10,10 @@ malloc); Phase 4 made anonymous memory entirely lazy (demand paging with
 the shared zero page, the CoW fault primitive, stack auto-growth); Phase 5
 gave VMAs file backing (filemap_fault through the page cache, MAP_SHARED
 and MAP_PRIVATE, msync/mincore, readahead, demand-paged exec, and
-invalidate that unmaps user PTEs). Validation is recorded under each phase below. Grounded in the
+invalidate that unmaps user PTEs); Phase 6 added fork/execve with
+cross-space copy-on-write, mmu_gather-lite batched teardown, mm_cpumask
+targeted shootdowns and lazy TLB for kernel threads. Validation is
+recorded under each phase below. Grounded in the
 tree as of the clang-format branch (after the P13 locking/shootdown fixes)
 and verified file by file: kernel/mm/{pmm,vmm,heap,uaccess}.*,
 arch/x86_64/tlb.*, fs/exec.c, fs/pagecache/, the #PF path in idt.c, the
@@ -123,17 +126,17 @@ The gaps, mapped layer by layer against the tour above:
 
 | Linux layer | AetherOS today | Gap |
 |---|---|---|
-| struct page | Phase 1: 32-byte descriptor per PFN, atomic references, reserved-page guards, zone/use/order and a free-list/tail-owner union | mapcount and cache ownership integration remain future phases |
+| struct page | Phase 1: 32-byte descriptor per PFN, atomic references, reserved-page guards, zone/use/order and a free-list/tail-owner union; Phase 6: the refcount doubles as the CoW sharing test (a dedicated mapcount proved unnecessary — the zero page and cache pages always carry an outside reference, so "refcount == 1" is exactly "sole owner") | cache ownership integration (vfs_page fields into the descriptor) remains a future phase |
 | zones/buddy/pcp | Phase 1 implemented: orders 0–10, DMA32/NORMAL, per-CPU order-0 lists and allocation context flags | 64 GiB direct-map ceiling remains; no watermarks, reclaim or OOM policy |
 | SLUB | Phase 2: size classes, per-CPU magazines, typed `thread`/`vfs_page` caches, kzalloc; large kmalloc via buddy orders | per-CPU freelists are magazines, not lockless SLUB cpu slabs |
 | vmalloc/ioremap | Phase 2: 1 GiB vmalloc with guard pages and deferred vfree; PAT-typed ioremap for all MMIO (xHCI, AHCI, e1000, NVMe, LAPIC, framebuffer); kernel stacks vmalloc'd; DMA helpers on zones | no vmap-area rbtree (linear area list) |
 | mm_struct + VMA | Phase 3: `struct mm` + sorted VMA list, anon mmap/munmap/mprotect/brk, VMA fault-path policy, brk-backed userland malloc | no rbtree/maple index; single-threaded mm locking |
 | fault path | Phase 4: demand paging — read faults map the shared zero page, writes allocate private pages, writes onto zero-page mappings CoW, stack auto-grows; Phase 5: file faults fill through the page cache, shared writes upgrade in place, private writes CoW; kernel faults stay extable-or-panic | no swap fault (Phase 7 is directional only) |
-| lifecycle | spawn-only; `vmm_space_destroy` frees every mapped page (vmm.c:419-471) | no fork/exec, no page sharing anywhere (destroy's blind free is only correct because nothing is ever shared) |
-| TLB mgmt | broadcast to all CPUs, one page per IPI round (tlb.c:96-109) | no mm_cpumask, no range batching, no lazy TLB, no PCID — correct today, scales poorly |
+| lifecycle | Phase 6: fork (57) clones VMAs + PTEs with shared CoW pages; execve (59) swaps the running thread's image in place; teardown batches PTE clears and drops references (file pages to the cache, CoW pages to the last owner) | spawn remains alongside (not yet reimplemented as fork+exec); multi-threaded address spaces deferred |
+| TLB mgmt | Phase 6: `tlb_shootdown_mask(start, end, mask)` targets `mm->cpu_mask` (LAPIC-id indexed), per-page invlpg up to `TLB_SPAN_MAX` else CR3 reload; lazy TLB keeps the last mm loaded for kernel threads, deferred flushes drain via `cpu_need_flush` at dispatch | no PCID |
 | page cache ↔ MM | Phase 5: cache pages map into user space with PTE-held references pinning them out of eviction; mapped PTEs unmapped on invalidate | write-through only; no mmap'd writeback beyond msync's on-demand flush |
 | reclaim/OOM | none; page-cache eviction = global cap, clean pages, global LRU | no watermarks, no per-process budget (audit P6 :147-165), no OOM policy |
-| user API | Phase 3: mmap/munmap/mprotect/brk (Linux numbers 9-12); Phase 5: file-backed mmap with MAP_SHARED/MAP_PRIVATE plus msync/mincore (26-27); user heap = brk-grown free-list arena (stdlib.c) | no ASLR for ELF/stack, no mremap, no madvise/mlock |
+| user API | Phase 3: mmap/munmap/mprotect/brk (Linux numbers 9-12); Phase 5: file-backed mmap with MAP_SHARED/MAP_PRIVATE plus msync/mincore (26-27); Phase 6: fork 57, execve 59 with libc wrappers; user heap = brk-grown free-list arena (stdlib.c) | no ASLR for ELF/stack, no mremap, no madvise/mlock, spawn (500-501) not yet retired |
 
 The original three prerequisites, with current status:
 
@@ -723,10 +726,70 @@ tail staying registered for invalidation.
   refcounting) are explicitly deferred; the doc notes what changes when
   they arrive.
 
+Implemented shape (kernel/mm/mm.{c,h}, arch/x86_64/tlb.{c,h},
+core/sched/{sched,thread}.{c,h}, core/process.{c,h}, fs/fd.{c,h},
+syscall/syscall.c, user/libc):
+
+- `mm_fork` copies the VMA list (node refs taken for file VMAs) and
+  walks the parent's present PTEs under `mm->lock`: every mapped page
+  gets a reference for the child's PTE (the reserved zero page shares
+  by contract), and private writable PTEs lose `VMM_WRITABLE` in BOTH
+  spaces so either side's next write faults into CoW — a
+  `dup_mmap`+PTE-walk like Linux's, with the parent's downgrade flushed
+  after the lock against `cpu_mask`.
+- The CoW resolution is unified under the page refcount rather than a
+  per-source rule: a present-RO-write on a private VMA checks
+  `page_refcount` — `== 1` flips the PTE writable in place (the last
+  writer inherits the page, `do_wp_page`'s reuse), `> 1` copies.  That
+  one test covers fork-shared anon pages, private file CoW and cache
+  pages, because the zero page and cache pages always carry an outside
+  reference and can never qualify for reuse.  No `_mapcount` was added:
+  it would only ever equal the refcount on non-compound pages.
+- `sys_fork` (57) translates the 15-qword syscall-entry frame at
+  `kstack_top` into the child's 20-qword scheduler iretq frame through
+  `thread_create_user_ctx` — same post-syscall RIP/RSP/registers,
+  `rax = 0` — purely in C.  `sys_execve` (59) loads a fresh
+  demand-paged image via the helpers factored out of `spawn_process`
+  (`open_exec_image`, `build_initial_stack`, `apply_image_cred`), then
+  in one cli window swaps CR3 + thread/process bookkeeping and rewrites
+  the saved frame so the sysret enters the new image; `sched_mm_replaced`
+  retires this CPU's lazily-held mm reference and the old space is put
+  after re-enabling interrupts.  libc grew `fork()`/`execve()`; spawn
+  stays for now.
+- `mm->cpu_mask` (LAPIC-id indexed) is the live "where is this mm
+  loaded" bitmap — `mm_cpu_enter` before the CR3 load, `mm_cpu_leave`
+  after switching away.  `cpu_mm[MAX_CPUS]` in sched.c holds a
+  reference on the mm each CPU keeps loaded: a kernel thread no longer
+  switches to the kernel PML4 (lazy TLB — safe because every kernel
+  half PML4 slot was prepopulated at boot and lower tables are shared),
+  and a stale-entry debt is recorded in `mm->cpu_need_flush` so a CPU
+  that missed an IPI (or could not receive one under IF-off) reloads
+  CR3 before running that mm's thread again.
+- Teardown and invalidate are mmu_gather-lite: `mm_unmap_range` clears
+  PTEs in bounded batches under `mm->lock`, then `mm_flush_range` does
+  the per-batch shootdown — local invlpg (or CR3 reload past
+  `TLB_SPAN_MAX`) plus `tlb_shootdown_mask` to the rest of `cpu_mask` —
+  and the page references drop last, after the flush, so a remote stale
+  entry can never reach a recycled page.  `mm_unmap_mapping`,
+  `mm_protect_range` and `mm_unmap_node_pages` share the same engine.
+- `process_create_fork` clones creds/cwd/name, `fd_table_clone` takes a
+  `vfs_file_get` per open slot (shared descriptions, matching dup
+  semantics), and the thread is published parked for `process_start`
+  exactly like spawn's contract.
+
 Verification: fork page accounting (shared pages counted once), CoW
 produces private copies on write, parent/child content equality at fork,
 batched teardown returns exactly what test_userspace's destroy-parity
 checks demand today.
+
+Validation: pending a QEMU run in this environment — run `make test`
+and `make userland-test`.  The `mm` ktest suite's fork section covers:
+same-phys PTE cloning with private writables downgraded on both sides,
+zero-page and shared-file mappings keeping their flags, content
+equality at fork, parent-writes-first producing a private copy while
+the child inherits sole ownership (refcount-1 writable in place),
+child teardown returning only its own references, and the section's
+page parity.
 
 ### Phase 7 — Reclaim, OOM, and the long tail (pick by need)
 

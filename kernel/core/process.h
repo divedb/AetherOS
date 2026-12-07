@@ -11,6 +11,7 @@
 struct mm;
 
 struct thread;
+struct user_ctx;
 
 struct process {
     uint32_t      pid;
@@ -59,6 +60,21 @@ struct process {
 /// \param r R.
 /// \return Result of type struct process *.
 struct process *process_create_from_result(const elf_load_result_t *r);
+
+/// \brief fork()'s half of the clone: a parked child process sharing `parent`'s
+/// credentials, cwd, name and descriptor table (fresh references on each
+/// open file), whose thread resumes in `ctx` — the parent's saved user
+/// context with rax=0.  `child_mm` is the already-duplicated address space;
+/// the new thread takes its reference.  Returns the parked child — make it
+/// runnable with process_start().
+///
+/// \param parent The process being cloned.
+/// \param child_mm Duplicated address space (mm_fork result).
+/// \param ctx Child's initial user register state.
+/// \return the parked child process, or NULL on allocation failure (child_mm
+///         is released on every failure path).
+struct process *process_create_fork(struct process *parent,
+	struct mm *child_mm, const struct user_ctx *ctx);
 
 /// \brief Make a fully-initialized process runnable (adds its thread to the run queue).
 /// Call only after credentials, fds, and name are set.

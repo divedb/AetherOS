@@ -192,8 +192,7 @@ struct thread *thread_create_idle(void)
 	return t;
 }
 
-struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
-	struct mm *mm)
+struct thread *thread_create_user_ctx(struct mm *mm, const struct user_ctx *ctx)
 {
 	struct thread *t = alloc_thread();
 	if (t == NULL) {
@@ -211,7 +210,8 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
 	t->mm         = mm;
 	t->cr3        = mm->pgd;
 
-	/// \brief Same 20-qword iretq frame as kernel threads, but with user selectors.
+	/// \brief Same 20-qword iretq frame as kernel threads, but with user
+	/// selectors and every GP register the resumed context carries.
 	uint64_t *stack_top = (uint64_t *)(uintptr_t)t->kstack_top;
 	uint64_t *frame     = stack_top - FRAME_QWORDS;
 
@@ -219,10 +219,25 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
 		frame[i] = 0;
 	}
 
-	frame[IDX_RIP]    = entry_rip;
+	frame[IDX_R15] = ctx->r15;
+	frame[IDX_R14] = ctx->r14;
+	frame[IDX_R13] = ctx->r13;
+	frame[IDX_R12] = ctx->r12;
+	frame[IDX_R11] = ctx->r11;
+	frame[IDX_R10] = ctx->r10;
+	frame[IDX_R9]  = ctx->r9;
+	frame[IDX_R8]  = ctx->r8;
+	frame[IDX_RSI] = ctx->rsi;
+	frame[IDX_RDI] = ctx->rdi;
+	frame[IDX_RBP] = ctx->rbp;
+	frame[IDX_RDX] = ctx->rdx;
+	frame[IDX_RCX] = ctx->rcx;
+	frame[IDX_RBX] = ctx->rbx;
+	frame[IDX_RAX] = ctx->rax;
+	frame[IDX_RIP]    = ctx->rip;
 	frame[IDX_CS]     = 0x33ULL;   ///< \brief GDT_USER_CODE_64, RPL=3
-	frame[IDX_RFLAGS] = 0x202ULL;  ///< \brief IF=1
-	frame[IDX_RSP]    = user_rsp;
+	frame[IDX_RFLAGS] = ctx->rflags;
+	frame[IDX_RSP]    = ctx->rsp;
 	frame[IDX_SS]     = 0x2bULL;   ///< \brief GDT_USER_DATA, RPL=3
 
 	t->rsp = (uint64_t)(uintptr_t)frame;
@@ -232,6 +247,16 @@ struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
 	/// process_start(); otherwise the child can be scheduled on another CPU
 	/// and run with stale (root) credentials and no inherited fds.
 	return t;
+}
+
+struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
+	struct mm *mm)
+{
+	struct user_ctx ctx = { 0 };
+	ctx.rip    = entry_rip;
+	ctx.rsp    = user_rsp;
+	ctx.rflags = 0x202ULL;   ///< \brief IF=1
+	return thread_create_user_ctx(mm, &ctx);
 }
 
 void thread_exit(void)

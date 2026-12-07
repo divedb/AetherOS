@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+#include "arch/x86_64/apic.h"
 #include "arch/x86_64/tlb.h"
 #include "core/panic.h"
 #include "core/spinlock.h"
@@ -258,14 +259,38 @@ static bool range_free(const struct mm *mm, uint64_t start, uint64_t end)
 
 /* ---- PTE helpers --------------------------------------------------------- */
 
-/// \brief A user fault or syscall touching this mm runs on this CPU exactly
-/// when CR3 equals the mm's PML4.  Only that CPU can hold translations of a
-/// single-threaded user half, so updates use the no-broadcast space ops plus
-/// a local invlpg when loaded — deliberately avoiding vmm_unmap/protect,
-/// whose cross-CPU broadcast must not run under the IRQ-off mm->lock.
-static bool mm_is_active(const struct mm *mm)
+
+
+/// \brief Flush [start, end) of `mm` on every CPU where its translations may
+/// be cached: local invlpg when this CPU's bit is set in cpu_mask, and a
+/// directed range shootdown to the rest of the mask.  Wide spans reload the
+/// whole translation on each end instead of looping invlpg.
+/// Never callable under mm->lock: the remote half waits for IPI acks, which
+/// requires interrupts enabled and no IRQ-off lock held — callers collect
+/// under the lock and flush right after dropping it.
+static void mm_flush_range(struct mm *mm, uint64_t start, uint64_t end)
 {
-	return mm->pgd == vmm_current_cr3();
+	uint64_t self = (uint64_t)lapic_id();
+	uint64_t mask = __atomic_load_n(&mm->cpu_mask, __ATOMIC_ACQUIRE);
+	if ((mask & (1ULL << self)) != 0U) {
+		if (end - start > TLB_SPAN_MAX * PAGE) {
+			/* A CR3 reload drops every non-global entry — the
+			 * same thing the remote handler does for big spans. */
+			vmm_space_switch(mm->pgd);
+		} else {
+			for (uint64_t a = start; a < end; a += PAGE) {
+				vmm_invlpg(a);
+			}
+		}
+	}
+	mask &= ~(1ULL << self);
+	if (mask != 0U) {
+		/* Record the debt unconditionally: a CPU that misses the IPI
+		 * (or that we cannot reach with IF off) still flushes before
+		 * this mm's thread next runs there — see cpu_need_flush. */
+		__atomic_or_fetch(&mm->cpu_need_flush, mask, __ATOMIC_SEQ_CST);
+		tlb_shootdown_mask(start, end, mask);
+	}
 }
 
 static bool pte_present(const struct mm *mm, uint64_t virt, uint64_t *phys)
@@ -284,19 +309,7 @@ static bool pte_present(const struct mm *mm, uint64_t virt, uint64_t *phys)
 	return true;
 }
 
-static void clear_pte(struct mm *mm, uint64_t virt)
-{
-	if (vmm_space_unmap(mm->pgd, virt) && mm_is_active(mm)) {
-		vmm_invlpg(virt);
-	}
-}
 
-static void set_pte_flags(struct mm *mm, uint64_t virt, uint64_t flags)
-{
-	if (vmm_space_protect(mm->pgd, virt, flags) && mm_is_active(mm)) {
-		vmm_invlpg(virt);
-	}
-}
 
 /* ---- mm lifecycle ------------------------------------------------------- */
 
@@ -424,30 +437,62 @@ bool mm_map_file_range(struct mm *mm, uint64_t start, uint64_t len,
 	return true;
 }
 
+#define UNMAP_BATCH 256U ///< \brief PTEs cleared per mm->lock hold in unmap
+
 void mm_unmap_range(struct mm *mm, uint64_t start, uint64_t end)
 {
 	if (end <= start) {
 		return;
 	}
 
-	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
-	for (const struct vma *v = mm->vmas; v != NULL; v = v->next) {
-		uint64_t s = v->start > start ? v->start : start;
+	/* mmu_gather-lite: PTEs come out under mm->lock in bounded batches, the
+	 * covered span is flushed once per batch (targeted at cpu_mask, not the
+	 * broadcast a per-page shootdown would cost), and the page references
+	 * drop last — a remote CPU keeps a stale entry at worst until the flush
+	 * it just acknowledged, so reuse can never reach it. */
+	uint64_t cursor = start;
+	for (;;) {
+		uint64_t phys[UNMAP_BATCH];
+		unsigned cnt = 0;
+
+		uint64_t f = spinlock_acquire_irqsave(&mm->lock);
+		struct vma *v = mm->vmas;
+		while (v != NULL && !(v->end > cursor && v->start < end)) {
+			v = v->next;
+		}
+		if (v == NULL) {
+			spinlock_release_irqrestore(&mm->lock, f);
+			break;
+		}
+		uint64_t s = v->start > cursor ? v->start : cursor;
 		uint64_t e = v->end < end ? v->end : end;
-		for (uint64_t a = s; a < e; a += PAGE) {
-			uint64_t phys = 0;
-			if (pte_present(mm, a, &phys)) {
-				clear_pte(mm, a);
+		uint64_t batch_end = e - s > UNMAP_BATCH * PAGE ?
+			s + UNMAP_BATCH * PAGE : e;
+		for (uint64_t a = s; a < batch_end; a += PAGE) {
+			uint64_t p = 0;
+			if (pte_present(mm, a, &p)) {
+				vmm_space_unmap(mm->pgd, a);
 				--mm->resident;
-				/* Zero-page mappings are shared and immortal: the
-				 * PTE goes, the page stays.  (Reserved-stamped at
-				 * init, so a free here would panic anyway.) */
-				if (phys != s_zero_page) {
-					pmm_free_page(phys);
-				}
+				phys[cnt++] = p;
 			}
 		}
+		spinlock_release_irqrestore(&mm->lock, f);
+
+		if (cnt != 0) {
+			mm_flush_range(mm, s, batch_end);
+		}
+		for (unsigned i = 0; i < cnt; ++i) {
+			/* Zero-page mappings are shared and immortal: the
+			 * PTE goes, the page stays.  (Reserved-stamped at
+			 * init, so a free here would panic anyway.) */
+			if (phys[i] != s_zero_page) {
+				pmm_free_page(phys[i]);
+			}
+		}
+		cursor = batch_end;
 	}
+
+	uint64_t f = spinlock_acquire_irqsave(&mm->lock);
 	(void)vma_remove(mm, start, end);
 	spinlock_release_irqrestore(&mm->lock, f);
 }
@@ -486,10 +531,13 @@ bool mm_protect_range(struct mm *mm, uint64_t start, uint64_t len,
 		}
 		v->flags = flags | (v->flags & ~(VM_READ | VM_WRITE | VM_EXEC));
 		for (uint64_t a = v->start; a < v->end; a += PAGE) {
-			set_pte_flags(mm, a, pte);
+			vmm_space_protect(mm->pgd, a, pte);
 		}
 	}
 	spinlock_release_irqrestore(&mm->lock, f);
+	/* Narrowing permissions must reach every CPU caching this mm; one
+	 * targeted span flush instead of a per-page local invlpg. */
+	mm_flush_range(mm, start, end);
 	return true;
 }
 
@@ -697,14 +745,15 @@ bool mm_prefault_range(struct mm *mm, uint64_t start, uint64_t end)
 			spinlock_release_irqrestore(&mm->lock, f);
 			return false;
 		}
-		if (present) {
-			if (mm_is_active(mm)) {
-				vmm_invlpg(a);
-			}
-		} else {
+		if (!present) {
 			++mm->resident;
 		}
 		spinlock_release_irqrestore(&mm->lock, f);
+		if (present) {
+			/* The replaced entry's stale translation must die
+			 * everywhere the mm is loaded, not just locally. */
+			mm_flush_range(mm, a, a + PAGE);
+		}
 	}
 	return true;
 }
@@ -775,15 +824,34 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 			 * same physical page in place — every mapper and read()
 			 * must see the writes.  Leave D to hardware so msync
 			 * only flushes pages actually written. */
-			set_pte_flags(mm, page,
+			vmm_space_protect(mm->pgd, page,
 				vm_flags_to_pte(v->flags) & ~PTE_DIRTY);
 			spinlock_release_irqrestore(&mm->lock, f);
+			/* A stale read-only entry can linger on any CPU that
+			 * still has this mm loaded — flush after the lock. */
+			mm_flush_range(mm, page, page + PAGE);
+			return true;
+		}
+
+		/* do_wp_page's reuse check: sole owner of the mapped page —
+		 * grant the write in place instead of copying.  The zero
+		 * page and file cache pages always carry an outside
+		 * reference so they can never qualify; a fork-shared page
+		 * drops to 1 once the other space unmaps or copies, and the
+		 * last writer then inherits it. */
+		if (old_phys != s_zero_page && page_refcount(old_phys) == 1U) {
+			vmm_space_protect(mm->pgd, page,
+				vm_flags_to_pte(v->flags));
+			spinlock_release_irqrestore(&mm->lock, f);
+			mm_flush_range(mm, page, page + PAGE);
 			return true;
 		}
 
 		/* Write onto a read-only private mapping: copy-on-write.  The
-		 * source content is either the shared zero page (anon) or the
-		 * read-faulted cache page (file) — this is do_wp_page. */
+		 * source content is the shared zero page (anon), the
+		 * read-faulted cache page (file), or a page fork still
+		 * shares with the other address space — all uniform under
+		 * refcount > 1. */
 		uint64_t priv = pmm_alloc_page();
 		if (priv == PMM_ALLOC_FAILED) {
 			spinlock_release_irqrestore(&mm->lock, f);
@@ -798,17 +866,15 @@ bool mm_fault(struct mm *mm, uint64_t addr, uint64_t error_code,
 				(vmm_direct_map_base() + old_phys), PAGE);
 		}
 		vmm_space_unmap(mm->pgd, page);
-		if (old_phys != s_zero_page) {
-			/* Release the read fault's reference on the cache page. */
-			pmm_free_page(old_phys);
-		}
 		vmm_space_map(mm->pgd, page, priv, vm_flags_to_pte(v->flags));
-		if (mm_is_active(mm)) {
-			/* The old RO translation may be cached on this CPU. */
-			vmm_invlpg(page);
-		}
 		/* resident: one PTE replaced by one PTE — unchanged. */
 		spinlock_release_irqrestore(&mm->lock, f);
+		/* Retire the stale translation everywhere before dropping
+		 * the old page's PTE reference (unmap-then-flush order). */
+		mm_flush_range(mm, page, page + PAGE);
+		if (old_phys != s_zero_page) {
+			pmm_free_page(old_phys);
+		}
 		return true;
 	}
 
@@ -1075,16 +1141,18 @@ static void mm_unmap_mapping(struct mm *mm, struct vfs_node *node)
 		if (cnt == 0) {
 			return;
 		}
+		/* One targeted flush for the whole batch's span — this mm may
+		 * be loaded on another CPU (lazily, under a kernel thread), so
+		 * the local invlpg is not enough — then the PTE references
+		 * drop (the lifecycle contract: invalidation completes
+		 * before reuse). */
+		uint64_t lo = batch[0].va, hi = batch[0].va;
+		for (unsigned i = 1; i < cnt; ++i) {
+			if (batch[i].va < lo) lo = batch[i].va;
+			if (batch[i].va > hi) hi = batch[i].va;
+		}
+		mm_flush_range(mm, lo, hi + PAGE);
 		for (unsigned i = 0; i < cnt; ++i) {
-			/* This mm may be loaded on another CPU — only the
-			 * owner runs it, but it need not be this one — so
-			 * the local invlpg is not enough; broadcast, then
-			 * release the PTE's reference (the lifecycle
-			 * contract: invalidation completes before reuse). */
-			if (mm_is_active(mm)) {
-				vmm_invlpg(batch[i].va);
-			}
-			tlb_shootdown_page(batch[i].va);
 			pmm_free_page(batch[i].phys);
 		}
 	}
@@ -1134,4 +1202,100 @@ void mm_unmap_node_pages(struct vfs_node *node)
 		mm_put(mms[i]);
 	}
 	kfree(mms);
+}
+
+/* ---- fork: duplicate the address space ---------------------------------- */
+
+#define FORK_FLUSH_SPANS 16U ///< \brief VMA ranges flushed individually past this
+
+struct mm *mm_fork(struct mm *parent)
+{
+	if (parent == NULL) {
+		return NULL;
+	}
+	struct mm *child = mm_alloc();
+	if (child == NULL) {
+		return NULL;
+	}
+
+	uint64_t spans[FORK_FLUSH_SPANS][2];
+	unsigned nspans = 0;
+	bool flush_all = false;
+
+	uint64_t f = spinlock_acquire_irqsave(&parent->lock);
+	for (const struct vma *pv = parent->vmas; pv != NULL; pv = pv->next) {
+		struct vfs_node *held =
+			pv->node != NULL ? vfs_node_get(pv->node) : NULL;
+		/* The child is still private: its own lock is unneeded, and the
+		 * rmap link inside vma_insert nests under the parent lock we
+		 * already hold.  vma_insert allocates the child's VMA. */
+		if (!vma_insert(child, pv->start, pv->end, pv->flags, held,
+				pv->pgoff)) {
+			if (held != NULL) {
+				vfs_node_put(held);
+			}
+			goto fork_fail; /* earlier downgrades still need a flush */
+		}
+
+		/* Private writable mappings become copy-on-write: the parent's
+		 * PTE loses write too, so its next write faults exactly like
+		 * the child's.  Shared and read-only pages keep their flags —
+		 * VM_SHARED file pages stay one physical page across both. */
+		bool cow = (pv->flags & VM_WRITE) != 0 &&
+			(pv->flags & VM_SHARED) == 0;
+		bool downgraded = false;
+		for (uint64_t a = pv->start; a < pv->end; a += PAGE) {
+			uint64_t raw = 0;
+			if (!vmm_space_pte_peek(parent->pgd, a, &raw) ||
+				(raw & 0x001ULL) == 0) {
+				continue;
+			}
+			uint64_t phys = raw & 0x000ffffffffff000ULL;
+			uint64_t cfl = raw & ~0x000ffffffffff000ULL;
+			if (cow && (raw & VMM_WRITABLE) != 0) {
+				cfl &= ~VMM_WRITABLE;
+				vmm_space_protect(parent->pgd, a, cfl);
+				downgraded = true;
+			}
+			if (!vmm_space_map(child->pgd, a, phys, cfl)) {
+				goto fork_fail;
+			}
+			/* The child's PTE takes its own reference; the zero
+			 * page is reserved and shared by contract instead. */
+			if (phys != s_zero_page) {
+				page_ref_get(phys);
+			}
+			++child->resident;
+		}
+		if (downgraded) {
+			if (nspans < FORK_FLUSH_SPANS) {
+				spans[nspans][0] = pv->start;
+				spans[nspans][1] = pv->end;
+				++nspans;
+			} else {
+				flush_all = true;
+			}
+		}
+	}
+	child->start_brk = parent->start_brk;
+	child->brk       = parent->brk;
+	spinlock_release_irqrestore(&parent->lock, f);
+
+	/* The parent's downgraded PTEs must lose their stale writable
+	 * translations wherever it is loaded — flush after the lock, targeted
+	 * at cpu_mask (this CPU's bit covers the usual "still running" case). */
+	if (flush_all) {
+		mm_flush_range(parent, 0, MM_USER_TOP);
+	} else {
+		for (unsigned i = 0; i < nspans; ++i) {
+			mm_flush_range(parent, spans[i][0], spans[i][1]);
+		}
+	}
+	return child;
+
+fork_fail:
+	spinlock_release_irqrestore(&parent->lock, f);
+	mm_flush_range(parent, 0, MM_USER_TOP);
+	mm_put(child);
+	return NULL;
 }

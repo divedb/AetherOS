@@ -52,4 +52,14 @@ vfs_file_t *fd_get(fd_table_t *t, int fd);
 /// \return -1 for a free slot.
 int fd_close(fd_table_t *t, int fd);
 
+/// \brief fork()'s descriptor inheritance: copy every occupied slot from src
+/// to dst, taking a fresh reference on each description so the two processes
+/// share the open file (and its position/pipe end), not just the number.
+/// dst must be freshly initialized (empty).
+///
+/// \param dst Destination table (empty).
+/// \param src Source table.
+/// \return No value.
+void fd_table_clone(fd_table_t *dst, const fd_table_t *src);
+
 #endif

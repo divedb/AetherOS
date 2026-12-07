@@ -108,6 +108,8 @@ void syscall_init(void)
 #define SYS_KILL      62U
 #define SYS_CHMOD     90U
 #define SYS_RENAME    82U
+#define SYS_FORK      57U   ///< \brief Linux x86_64 number
+#define SYS_EXECVE    59U   ///< \brief Linux x86_64 number
 #define SYS_SPAWN    500U
 #define SYS_SPAWN_AS 501U
 #define SYS_SETEUID  502U
@@ -459,71 +461,52 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
 #define MAX_SPAWN_ARGS 16
 #define MAX_ARG_LEN    256
 
-/// \brief Build a process from an ELF path and parent-inherited state, returning it
-/// PARKED (thread not yet runnable) via *out_proc.  Callers must finish any
-/// further setup (e.g. spawn_as uid override) and then call process_start().
-/// Returns 0 on success, or a negative errno on failure.
+/// \brief Open `path`, stat it, and check execute permission — the shared
+/// first step of spawn and execve.  One held description binds the
+/// permission check, the size, the bytes loaded and the credentials to the
+/// same inode: resolving the path separately for each was what made the
+/// binary swappable mid-load.  On success *img is an open reference and
+/// the mode/uid/gid outputs describe the file actually opened.
 ///
-/// \param path_virt Path virt.
-/// \param argv_virt Argv virt.
-/// \param stdin_fd_parent Stdin fd parent.
-/// \param stdout_fd_parent Stdout fd parent.
-/// \param out_proc Out proc.
-/// \return 0 on success, or a negative errno on failure.
-static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
-                             int64_t stdin_fd_parent, int64_t stdout_fd_parent,
-                             struct process **out_proc)
+/// \return 0 on success, negative errno on failure.
+static int64_t open_exec_image(const char *path, vfs_file_t **img,
+                               uint16_t *fmode, uint32_t *fuid, uint32_t *fgid)
 {
-    /// \brief Copy path from user space into a kernel buffer immediately, before any
-    /// CR3 switches, so the string remains accessible throughout this function.
-    char kern_path[512];
-    if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
-                          sizeof(kern_path)) < 0)
-        return -14;
-    const char *path = kern_path;
-
-    /// \brief Open FIRST, then take every decision from that one description.
-    /// This used to resolve `path` four separate times -- stat for execute
-    /// permission, stat for size, open to read, and stat *again* to decide
-    /// whether to grant euid = fuid -- each taking and dropping vfs_lock on its
-    /// own.  Anyone able to write the containing directory could therefore swap
-    /// the binary between the read and that final stat, and the kernel would
-    /// execute their image while granting root from the original file's inode.
-    /// One held description binds the permission check, the size, the bytes
-    /// loaded and the credentials to the same inode.
-    vfs_file_t *img = NULL;
-    int64_t or = vfs_open_file(path, VFS_O_RDONLY, vfs_cred_current(), &img);
+    vfs_file_t *f = NULL;
+    int64_t or = vfs_open_file(path, VFS_O_RDONLY, vfs_cred_current(), &f);
     if (or) return (or == -VFS_EACCES) ? -13 : -2;
 
     vfs_stat_t st;
-    if (vfs_file_stat(img, &st) != 0) {
-        vfs_file_put(img);
+    if (vfs_file_stat(f, &st) != 0) {
+        vfs_file_put(f);
         return -2;
     }
-    uint16_t fmode = st.mode;
-    uint32_t fuid = st.uid, fgid = st.gid;
-    uint64_t fsize = st.size;
 
     /// \brief Check execute permission before loading.
-    {
-        struct process *cp = sched_current_process();
-        if (cp && !cred_check(&cp->cred, fuid, fgid, fmode, 1u)) {
-            vfs_file_put(img);
-            return -13; ///< \brief EACCES
-        }
+    struct process *cp = sched_current_process();
+    if (cp && !cred_check(&cp->cred, st.uid, st.gid, st.mode, 1u)) {
+        vfs_file_put(f);
+        return -13; ///< \brief EACCES
     }
 
-    if (fsize == 0) { vfs_file_put(img); return -2; }
+    if (st.size == 0) { vfs_file_put(f); return -2; }
 
-    /// \brief Demand-paged load (Phase 5): read only the ELF header and
-    /// program headers through the page cache — every segment page faults
-    /// in from the cache on execution, so the whole-image read, its heap
-    /// buffer, and the 4 MiB cap are gone.  The VMAs hold their own node
-    /// references, so the file can be closed right here.
-    elf_load_result_t result;
-    if (!elf_load_node(img->node, &result)) { vfs_file_put(img); return -1; }
-    vfs_file_put(img);
+    *fmode = st.mode;
+    *fuid  = st.uid;
+    *fgid  = st.gid;
+    *img   = f;
+    return 0;
+}
 
+/// \brief Copy argv strings, prefault the initial-stack range, and pack the
+/// ABI frame (argc / argv pointers / strings) inside the target address
+/// space.  result->user_sp moves to the final layout.  Shared by
+/// spawn_process and sys_execve — the only difference is which mm it
+/// lands in.
+///
+/// \return true on success; on false result->mm is still the caller's to drop.
+static bool build_initial_stack(elf_load_result_t *result, uint64_t argv_virt)
+{
     /// \brief Copy argv strings from user space into kernel buffers. Local (not static)
     /// so concurrent spawns don't clobber each other (4 KiB on a 64 KiB kstack).
     char arg_store[MAX_SPAWN_ARGS][MAX_ARG_LEN];
@@ -550,28 +533,24 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     /// panic instead of resolving.  mm_prefault_range is the kernel-side
     /// stack builder (Linux's setup_arg_pages analog).
     {
-        uint64_t need_sp = result.user_sp;
+        uint64_t need_sp = result->user_sp;
         for (int i = argc - 1; i >= 0; i--) {
             need_sp -= strlen(arg_store[i]) + 1U;
             need_sp &= ~7ULL;
         }
         need_sp &= ~0xfULL;
         need_sp -= 8 + 8ULL * (uint64_t)argc + 8;
-        if (!mm_prefault_range(result.mm, need_sp, result.user_sp)) {
-            mm_put(result.mm);
-            return -12;
+        if (!mm_prefault_range(result->mm, need_sp, result->user_sp)) {
+            return false;
         }
     }
 
-    /// \brief Write the ABI initial stack into the child's address space.  Switch to the
-    /// child's CR3 so its user virtual addresses are accessible (the kernel half
+    /// \brief Write the ABI initial stack into the target address space.  Switch to its
+    /// CR3 so its user virtual addresses are accessible (the kernel half
     /// is identical, copied at vmm_space_create time).  Interrupts must be OFF for
-    /// the whole window: this manual CR3 switch does not update the parent
-    /// thread's saved cr3, so a timer preemption here would resume the parent on
-    /// the parent's CR3 and our writes would land in the wrong address space.
-    ///
-    /// \param memory Memory region to operate on.
-    /// \return Result of type __asm__.
+    /// the whole window: this manual CR3 switch does not update the calling
+    /// thread's saved cr3, so a timer preemption here would resume the caller on
+    /// its own CR3 and our writes would land in the wrong address space.
     __asm__ volatile("cli" ::: "memory");
     /// \brief Save the address space that is actually installed, not vmm_pml4_phys():
     /// that returns the kernel's boot-time PML4, so restoring it below put the
@@ -582,12 +561,12 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     /// map in the user half, and the first instruction fetch faulted with
     /// error=0x15 at rip.  That was H23.
     uint64_t old_cr3 = vmm_current_cr3();
-    vmm_space_switch(result.cr3);
-    /// \brief The writes below go straight to the child's user addresses rather than
+    vmm_space_switch(result->cr3);
+    /// \brief The writes below go straight to the target's user addresses rather than
     /// through copy_to_user, so they need their own SMAP window.
     user_access_begin();
 
-    uint64_t sp = result.user_sp;  ///< \brief 0x7ffffffffffff0
+    uint64_t sp = result->user_sp;  ///< \brief 0x7ffffffffffff0
 
     /// \brief Pack strings from top downward.
     uint64_t str_ptrs[MAX_SPAWN_ARGS];
@@ -619,7 +598,87 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     vmm_space_switch(old_cr3);
     __asm__ volatile("sti" ::: "memory");
 
-    result.user_sp = sp;
+    result->user_sp = sp;
+    return true;
+}
+
+/// \brief The set-uid half of exec: a setuid image elevates euid (and egid
+/// for root), then the saved ids follow the effective ones so a privileged
+/// program can drop and later restore.
+static void apply_image_cred(struct process *proc, uint16_t fmode,
+                             uint32_t fuid)
+{
+    if (fmode & 04000U) {
+        proc->cred.euid = fuid;
+        if (fuid == 0) proc->cred.egid = 0;
+    }
+    proc->cred.suid = proc->cred.euid;
+    proc->cred.sgid = proc->cred.egid;
+}
+
+/// \brief The saved user registers of the syscall currently in flight: the
+/// 15-qword frame syscall_entry.asm leaves at the top of the thread's kernel
+/// stack.  Layout, lowest first: r9, r8, r10, rdx, rsi, rdi, r15, r14, r13,
+/// r12, rbx, rbp, rflags (saved r11), rip (saved rcx), user_rsp.  fork reads
+/// it to seed the child's context; exec rewrites it so the sysret enters the
+/// new image.
+#define SYSCALL_FRAME_QWORDS 15U
+static uint64_t *syscall_frame(struct thread *t)
+{
+    return (uint64_t *)t->kstack_top - SYSCALL_FRAME_QWORDS;
+}
+#define SFR_R9      0U
+#define SFR_R8      1U
+#define SFR_R10     2U
+#define SFR_RDX     3U
+#define SFR_RSI     4U
+#define SFR_RDI     5U
+#define SFR_R15     6U
+#define SFR_R14     7U
+#define SFR_R13     8U
+#define SFR_R12     9U
+#define SFR_RBX    10U
+#define SFR_RBP    11U
+#define SFR_RFLAGS 12U
+#define SFR_RIP    13U
+#define SFR_USP    14U
+
+/// \brief Build a process from an ELF path and parent-inherited state, returning it
+/// PARKED (thread not yet runnable) via *out_proc.  Callers must finish any
+/// further setup (e.g. spawn_as uid override) and then call process_start().
+/// Returns 0 on success, or a negative errno on failure.
+static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
+                             int64_t stdin_fd_parent, int64_t stdout_fd_parent,
+                             struct process **out_proc)
+{
+    /// \brief Copy path from user space into a kernel buffer immediately, before any
+    /// CR3 switches, so the string remains accessible throughout this function.
+    char kern_path[512];
+    if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
+                          sizeof(kern_path)) < 0)
+        return -14;
+    const char *path = kern_path;
+
+    vfs_file_t *img = NULL;
+    uint16_t fmode;
+    uint32_t fuid, fgid;
+    int64_t or = open_exec_image(path, &img, &fmode, &fuid, &fgid);
+    if (or) return or;
+
+    /// \brief Demand-paged load (Phase 5): read only the ELF header and
+    /// program headers through the page cache — every segment page faults
+    /// in from the cache on execution, so the whole-image read, its heap
+    /// buffer, and the 4 MiB cap are gone.  The VMAs hold their own node
+    /// references, so the file can be closed right here.
+    elf_load_result_t result;
+    if (!elf_load_node(img->node, &result)) { vfs_file_put(img); return -1; }
+    vfs_file_put(img);
+
+    if (!build_initial_stack(&result, argv_virt)) {
+        mm_put(result.mm);
+        return -12;
+    }
+
     struct process *proc = process_create_from_result(&result);
     /// \brief Out of memory, or the process table is full.  The new address space is
     /// freed by process_create_from_result on every failure path, so a spawn loop
@@ -643,21 +702,10 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         if (parent) proc->cred = parent->cred;
     }
 
-    /// \brief Setuid: if the executable's inode has the setuid bit (04000), elevate euid.
-    {
-        /// \brief fmode/fuid/fgid come from the description the image was actually
-        /// read from -- not from a fresh lookup of `path`, which is what made
-        /// this swappable.
-        if (fmode & 04000U) {
-            proc->cred.euid = fuid;
-            if (fuid == 0) proc->cred.egid = 0;
-        }
-    }
-
-    /// \brief Saved set-ids reflect the effective ids at exec time, so a privileged
-    /// program can drop to its real uid and later restore via seteuid.
-    proc->cred.suid = proc->cred.euid;
-    proc->cred.sgid = proc->cred.egid;
+    /// \brief fmode/fuid come from the description the image was actually
+    /// read from -- not from a fresh lookup of `path`, which is what made
+    /// this swappable.
+    apply_image_cred(proc, fmode, fuid);
 
     /// \brief Inherit pipe ends from parent into child at fd 0 (stdin) / fd 1 (stdout).
     /// The child shares the parent's description (extra reference taken by
@@ -685,12 +733,6 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
 }
 
 /// \brief Thin wrapper: spawn then make the child runnable once fully initialized.
-///
-/// \param path_virt Path virt.
-/// \param argv_virt Argv virt.
-/// \param stdin_fd_parent Stdin fd parent.
-/// \param stdout_fd_parent Stdout fd parent.
-/// \return Result of type int64_t.
 static int64_t sys_spawn(uint64_t path_virt, uint64_t argv_virt,
                          int64_t stdin_fd_parent, int64_t stdout_fd_parent)
 {
@@ -700,6 +742,133 @@ static int64_t sys_spawn(uint64_t path_virt, uint64_t argv_virt,
     if (r < 0) return r;
     process_start(proc);
     return (int64_t)proc->pid;
+}
+
+/// \brief fork(): duplicate the address space (every page shared
+/// copy-on-write), then clone credentials, descriptors, cwd and the saved
+/// user context into a parked child that resumes at the instruction after
+/// this syscall with rax=0.  The parent gets the child's pid.
+static int64_t sys_fork(void)
+{
+    struct thread *t = sched_current();
+    struct process *parent =
+        (t && t->is_user) ? (struct process *)t->process : NULL;
+    if (parent == NULL || parent->mm == NULL || t->mm == NULL) {
+        return -VFS_EINVAL;
+    }
+
+    const uint64_t *sf = syscall_frame(t);
+
+    struct mm *cmm = mm_fork(parent->mm);
+    if (cmm == NULL) {
+        return -VFS_ENOMEM;
+    }
+
+    /// \brief The child continues exactly where the parent returns: same
+    /// post-syscall RIP, same stack, same registers — only rax differs
+    /// (0 = "you are the child").  rcx/r11 carry the same values the
+    /// parent's sysret would leave: the saved RIP and RFLAGS.
+    struct user_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.rax = 0;
+    ctx.rbx = sf[SFR_RBX]; ctx.rcx = sf[SFR_RIP]; ctx.rdx = sf[SFR_RDX];
+    ctx.rbp = sf[SFR_RBP]; ctx.rsi = sf[SFR_RSI]; ctx.rdi = sf[SFR_RDI];
+    ctx.r8  = sf[SFR_R8];  ctx.r9  = sf[SFR_R9];  ctx.r10 = sf[SFR_R10];
+    ctx.r11 = sf[SFR_RFLAGS];
+    ctx.r12 = sf[SFR_R12]; ctx.r13 = sf[SFR_R13];
+    ctx.r14 = sf[SFR_R14]; ctx.r15 = sf[SFR_R15];
+    ctx.rip    = sf[SFR_RIP];
+    ctx.rflags = sf[SFR_RFLAGS];
+    ctx.rsp    = sf[SFR_USP];
+
+    struct process *child = process_create_fork(parent, cmm, &ctx);
+    if (child == NULL) {
+        mm_put(cmm);
+        return -VFS_ENOMEM;
+    }
+    process_start(child);
+    return (int64_t)child->pid;
+}
+
+/// \brief execve(): replace the current image with a fresh demand-paged
+/// ELF.  The thread keeps its identity (pid, thread, descriptors, creds
+/// modulo setuid) but the whole address space swaps: the saved syscall
+/// frame is rewritten so the sysret lands at the new entry point with a
+/// clean register slate — from userland's view the syscall never returned.
+static int64_t sys_execve(uint64_t path_virt, uint64_t argv_virt)
+{
+    struct thread *t = sched_current();
+    struct process *p =
+        (t && t->is_user) ? (struct process *)t->process : NULL;
+    if (p == NULL || p->mm == NULL || t->mm == NULL) {
+        return -VFS_EINVAL;
+    }
+
+    char kern_path[512];
+    if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
+                          sizeof(kern_path)) < 0)
+        return -14;
+
+    vfs_file_t *img = NULL;
+    uint16_t fmode;
+    uint32_t fuid, fgid;
+    int64_t or = open_exec_image(kern_path, &img, &fmode, &fuid, &fgid);
+    if (or) return or;
+
+    elf_load_result_t result;
+    if (!elf_load_node(img->node, &result)) { vfs_file_put(img); return -1; }
+    vfs_file_put(img);
+
+    /// \brief argv is copied and the ABI stack packed while the OLD address
+    /// space is still live — the reads source from it, the writes target the
+    /// new one through build_initial_stack's own CR3 window.
+    if (!build_initial_stack(&result, argv_virt)) {
+        mm_put(result.mm);
+        return -12;
+    }
+
+    /// \brief Commit: one cli window swaps CR3, the thread's bookkeeping and
+    /// the saved frame, so no preemption can observe the half-swapped state
+    /// or reinstall the old CR3.  sched_mm_replaced retires this CPU's
+    /// lazily-held reference on the space we are about to drop.
+    uint64_t *sf = syscall_frame(t);
+    struct mm *old_mm = t->mm;
+    __asm__ volatile("cli" ::: "memory");
+    vmm_space_switch(result.cr3);
+    t->mm  = result.mm;
+    t->cr3 = result.cr3;
+    p->mm  = result.mm;
+    p->cr3 = result.cr3;
+    p->resident_pages = result.mm->resident;
+    sched_mm_replaced(result.mm);
+    for (unsigned i = 0; i < SFR_USP; ++i) {
+        sf[i] = 0;
+    }
+    sf[SFR_RIP]    = result.entry;
+    sf[SFR_RFLAGS] = 0x202ULL;   ///< \brief IF=1, reserved bit
+    sf[SFR_USP]    = result.user_sp;
+    __asm__ volatile("sti" ::: "memory");
+
+    /// \brief The thread's own reference on the old space: the last put tears
+    /// it down — every VMA, the shared CoW references, and the page tables.
+    /// Nothing can be loaded on it any more (this CPU switched, and any
+    /// lazy holder elsewhere keeps its own reference alive).
+    mm_put(old_mm);
+
+    /// \brief Setuid: identical to spawn's tail — effective id from the
+    /// inode's setuid bit, saved ids follow.
+    apply_image_cred(p, fmode, fuid);
+
+    /// \brief Process name from the basename of the new image.
+    {
+        const char *base = kern_path;
+        for (const char *q = kern_path; *q; q++)
+            if (*q == '/') base = q + 1;
+        uint32_t i = 0;
+        while (i < 31 && base[i]) { p->name[i] = base[i]; i++; }
+        p->name[i] = '\0';
+    }
+    return 0;
 }
 
 static int64_t sys_chown(uint64_t path_virt, uint64_t uid, uint64_t gid)
@@ -1198,6 +1367,8 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_SETEUID:   return sys_seteuid(a0);
     case SYS_SETEGID:   return sys_setegid(a0);
     case SYS_PIPE:      return sys_pipe(a0);
+    case SYS_FORK:      return sys_fork();
+    case SYS_EXECVE:    return sys_execve(a0, a1);
     case SYS_SPAWN:     return sys_spawn(a0, a1, (int64_t)a2, (int64_t)a3);
     case SYS_SPAWN_AS:  return sys_spawn_as(a0, a1, a2, a3);
     case SYS_STAT:    return sys_stat(a0, a1);

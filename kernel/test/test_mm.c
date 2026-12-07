@@ -513,6 +513,104 @@ void test_mm_run(void)
 		KTEST_ASSERT(s_fnode.ref == 1);
 	}
 
+	/* ---- fork: shared CoW pages, then private resolution ---- */
+	{
+		struct mm *par = mm_alloc();
+		struct mm *chd = NULL;
+		KTEST_ASSERT(par != NULL);
+		if (par == NULL) goto done;
+
+		/* Private writable anon page (patterned) + a zero-page
+		 * mapping + a private file page + a shared file page. */
+		const uint64_t abase = 0x400000;
+		KTEST_ASSERT(mm_map_anon_range(par, abase, 2 * P,
+			VM_READ | VM_WRITE));
+		KTEST_ASSERT(mm_fault(par, abase, 2, abase));
+		uint64_t aphys = pte_phys(par, abase);
+		KTEST_ASSERT(aphys != 0 && aphys != zero);
+		volatile uint8_t *av = (volatile uint8_t *)(uintptr_t)
+			(vmm_direct_map_base() + aphys);
+		av[0] = 0x31; av[P - 1] = 0x32;
+		KTEST_ASSERT(mm_fault(par, abase + P, 0, abase));
+		KTEST_ASSERT(pte_phys(par, abase + P) == zero);
+
+		fnode_reset();
+		s_fill_byte = 0x66;
+		const uint64_t fprv = 0x480000;
+		const uint64_t fshr = 0x4c0000;
+		KTEST_ASSERT(mm_map_file_range(par, fprv, P,
+			VM_READ | VM_WRITE, &s_fnode, 0));
+		KTEST_ASSERT(mm_fault(par, fprv, 0, fprv));
+		uint64_t fphys = pte_phys(par, fprv);
+		KTEST_ASSERT(fphys != 0);
+		KTEST_ASSERT(mm_map_file_range(par, fshr, P,
+			VM_READ | VM_WRITE | VM_SHARED, &s_fnode, 1));
+		KTEST_ASSERT(mm_fault(par, fshr, 2, fshr));
+		uint64_t shphys = pte_phys(par, fshr);
+		KTEST_ASSERT(shphys != 0);
+		KTEST_ASSERT(pte_is(par, fshr, VMM_WRITABLE, VMM_WRITABLE));
+
+		uint64_t par_res = par->resident;
+		chd = mm_fork(par);
+		KTEST_ASSERT(chd != NULL);
+		if (chd == NULL) { mm_put(par); goto done; }
+
+		/* Every present PTE is cloned to the same physical page;
+		 * private writable ones go read-only on BOTH sides. */
+		KTEST_ASSERT(chd->resident == par_res);
+		KTEST_ASSERT(chd->brk == par->brk &&
+			chd->start_brk == par->start_brk);
+		KTEST_ASSERT(pte_phys(chd, abase) == aphys);
+		KTEST_ASSERT(!pte_is(chd, abase, VMM_WRITABLE, VMM_WRITABLE));
+		KTEST_ASSERT(!pte_is(par, abase, VMM_WRITABLE, VMM_WRITABLE));
+		KTEST_ASSERT(page_refcount(aphys) == 2);
+		/* Zero page shared without a reference. */
+		KTEST_ASSERT(pte_phys(chd, abase + P) == zero);
+		/* The file-private read mapping and the shared write one. */
+		KTEST_ASSERT(pte_phys(chd, fprv) == fphys);
+		KTEST_ASSERT(!pte_is(chd, fprv, VMM_WRITABLE, VMM_WRITABLE));
+		KTEST_ASSERT(pte_phys(chd, fshr) == shphys);
+		KTEST_ASSERT(pte_is(chd, fshr, VMM_WRITABLE, VMM_WRITABLE));
+
+		/* Content equality at fork: the child sees the parent's bytes. */
+		volatile const uint8_t *cv2 = (volatile const uint8_t *)
+			(uintptr_t)(vmm_direct_map_base() + aphys);
+		KTEST_ASSERT(cv2[0] == 0x31 && cv2[P - 1] == 0x32);
+
+		/* Parent writes first: a private copy for it, the shared
+		 * page drops to the child's sole ownership. */
+		KTEST_ASSERT(mm_fault(par, abase, 2, abase));
+		uint64_t par_priv = pte_phys(par, abase);
+		KTEST_ASSERT(par_priv != aphys);
+		KTEST_ASSERT(pte_is(par, abase, VMM_WRITABLE, VMM_WRITABLE));
+		KTEST_ASSERT(pte_phys(chd, abase) == aphys);
+		KTEST_ASSERT(page_refcount(aphys) == 1);
+		volatile uint8_t *pv2 = (volatile uint8_t *)(uintptr_t)
+			(vmm_direct_map_base() + par_priv);
+		KTEST_ASSERT(pv2[0] == 0x31);          /* content copied */
+		pv2[0] = 0x99;
+		KTEST_ASSERT(cv2[0] == 0x31);          /* child's copy intact */
+
+		/* Child writes last: sole owner inherits the page — writable
+		 * in place, no copy. */
+		KTEST_ASSERT(mm_fault(chd, abase, 2, abase));
+		KTEST_ASSERT(pte_phys(chd, abase) == aphys);
+		KTEST_ASSERT(pte_is(chd, abase, VMM_WRITABLE, VMM_WRITABLE));
+
+		/* Tearing down the child frees only its PTE references:
+		 * the parent's pages are untouched. */
+		mm_put(chd);
+		KTEST_ASSERT(pte_phys(par, abase) == par_priv);
+		KTEST_ASSERT(pte_phys(par, fshr) == shphys);
+		KTEST_ASSERT(s_fnode.ref == 1 + 2); /* parent's two file VMAs */
+
+		vfs_fs_lock();
+		vfs_mapping_invalidate(&s_fnode);
+		vfs_fs_unlock();
+		mm_put(par);
+done:;
+	}
+
 	/* ---- teardown parity ---- */
 	/* `before` was captured with the PML4 held (after mm_alloc): every
 	 * mapped page and page table comes back, plus the space's own root. */

@@ -137,6 +137,15 @@ void sched_ap_enter(void);
 /// \brief Per-CPU idle loop (sched_asm.asm): interrupts on, halt, repeat.
 void sched_idle_loop(void);
 
+struct mm;
+
+/// \brief exec() swapped the running thread's address space outside a
+/// context switch: adopt `new_mm` as this CPU's loaded (lazy-TLB) mm,
+/// releasing the previously held one.  Call with the new CR3 already
+/// loaded; takes/releases mm references and cpu_mask bits itself.
+/// \param new_mm  the mm now loaded on this CPU.
+void sched_mm_replaced(struct mm *new_mm);
+
 /// \brief Block the current thread for approximately `ms` milliseconds.
 ///
 /// TIMER_DEAD-hazard safe: a thread killed after entering is never put to

@@ -74,6 +74,19 @@ struct mm {
 	uint64_t    resident;   ///< \brief mapped user pages (RSS)
 	uint64_t    start_brk;  ///< \brief heap origin, set by the ELF loader
 	uint64_t    brk;        ///< \brief current break (raw, like Linux)
+	/// \brief CPUs whose CR3 currently holds this mm's PML4 — the target set
+	/// for user-half shootdowns.  Maintained by the context switch: a bit is
+	/// set before the CPU loads the mm and cleared after it loads something
+	/// else.  A kernel thread inherits whatever mm the CPU last ran (lazy
+	/// TLB), so a set bit does not mean this mm's thread is running there —
+	/// only that its translations may still be cached.
+	uint64_t    cpu_mask;
+	/// \brief CPUs in cpu_mask that owe this mm a full flush.  A shooter that
+	/// cannot wait for IPI acks (anything running under IF-off, e.g. the #PF
+	/// path) sets these bits; the target clears its own at its next dispatch
+	/// into the mm and reloads CR3.  Stale entries can never be *used* while
+	/// a bit is pending — user code for this mm only runs after that check.
+	uint64_t    cpu_need_flush;
 	spinlock_t  lock;       ///< \brief guards vmas/brk/resident
 };
 
@@ -108,6 +121,29 @@ void mm_set_brk_base(struct mm *mm, uint64_t brk_base);
 static inline void mm_switch(const struct mm *mm)
 {
 	__asm__ volatile("mov %0, %%cr3" : : "r"(mm->pgd) : "memory");
+}
+
+/// \brief Context-switch bookkeeping for cpu_mask: call on the switching CPU
+/// BEFORE loading this mm's PML4, and AFTER loading a different one.  The
+/// asymmetry is the safe direction both ways: a set bit can only ever
+/// over-report a CPU as a shootdown target, never miss one that is loaded.
+static inline void mm_cpu_enter(struct mm *mm, uint32_t cpu)
+{
+	__atomic_or_fetch(&mm->cpu_mask, 1ULL << cpu, __ATOMIC_SEQ_CST);
+}
+
+static inline void mm_cpu_leave(struct mm *mm, uint32_t cpu)
+{
+	__atomic_and_fetch(&mm->cpu_mask, ~(1ULL << cpu), __ATOMIC_SEQ_CST);
+}
+
+/// \brief Clear this CPU's deferred-flush bit, reporting whether one was
+/// pending — the dispatcher reloads CR3 when it was.  Called on every
+/// user-thread dispatch; a fresh load already subsumes the flush.
+static inline bool mm_flush_test_and_clear(struct mm *mm, uint32_t cpu)
+{
+	return (__atomic_and_fetch(&mm->cpu_need_flush,
+		~(1ULL << cpu), __ATOMIC_SEQ_CST) & (1ULL << cpu)) != 0U;
 }
 
 /// \brief The VMA covering `addr`, or NULL. Caller must hold mm->lock.
@@ -201,6 +237,15 @@ int64_t mm_sync_range(struct mm *mm, uint64_t start, uint64_t len);
 /// Caller holds the VFS mutex (vfs_mapping_invalidate); the cache pages
 /// are still the cache's — their phys values are stable during the walk.
 void mm_unmap_node_pages(struct vfs_node *node);
+
+/// \brief dup_mm: build a private copy of `parent`'s address space for fork.
+/// Every VMA is duplicated (file VMAs take their own node reference and rmap
+/// link); every present PTE is cloned into the child's page tables with its
+/// own page reference.  Private writable pages are write-protected in BOTH
+/// spaces — the first write faults through the same refcount-1/copy CoW
+/// logic as the zero page — while VM_SHARED pages keep their flags and stay
+/// a single physical page.  Returns the new mm (one reference), NULL on OOM.
+struct mm *mm_fork(struct mm *parent);
 
 /// \brief Physical address of the shared zero page (for tests/debug).
 uint64_t mm_zero_page_phys(void);

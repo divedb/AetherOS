@@ -6,6 +6,17 @@
 
 struct mm;
 
+/// \brief Complete ring-3 register state for a thread that starts (or
+/// restarts) in userland mid-program: a fork child's copy of its parent's
+/// context, or a fresh image's clean slate.  The GP set is every register
+/// user code can observe after a syscall — rax is where the fork return
+/// value (0) goes.
+struct user_ctx {
+	uint64_t rax, rbx, rcx, rdx, rbp, rsi, rdi;
+	uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+	uint64_t rip, rflags, rsp;
+};
+
 typedef void (*thread_fn_t)(void *arg);
 
 typedef enum {
@@ -87,6 +98,17 @@ struct thread *thread_create(thread_fn_t fn, void *arg);
 /// \return Result of type struct thread *.
 struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
 	struct mm *mm);
+
+/// \brief Create a user-mode thread resuming in an explicit context — the
+/// fork path, whose child continues at the parent's post-syscall RIP with
+/// rax=0.  NOT added to the run queue (same contract as
+/// thread_create_user); the thread takes ownership of `mm`.
+///
+/// \param mm Owning address-space handle; freed with the thread.
+/// \param ctx Full user register state (rip/rflags/rsp plus all GP regs).
+/// \return Result of type struct thread *.
+struct thread *thread_create_user_ctx(struct mm *mm,
+	const struct user_ctx *ctx);
 
 /// \brief Register the current execution context as a scheduler thread (BSP).
 ///

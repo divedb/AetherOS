@@ -22,9 +22,10 @@
 
 extern void tlb_shootdown_isr(void);
 
-/// \brief The page every other CPU is being told to invalidate.  Written under
-/// shoot_lock, read by the IPI handlers.
+/// \brief The span every targeted CPU is being told to invalidate.  Written
+/// under shoot_lock, read by the IPI handlers.
 static volatile uint64_t s_shoot_addr;
+static volatile uint64_t s_shoot_end;
 
 /// \brief Number of CPUs that have yet to acknowledge the current shootdown.
 static volatile uint32_t s_shoot_pending;
@@ -52,7 +53,20 @@ void tlb_set_cpu_count(uint32_t cpus)
 /// \return No value.
 void tlb_shootdown_handler(void)
 {
-	__asm__ volatile("invlpg (%0)" : : "r"((uintptr_t)s_shoot_addr) : "memory");
+	uint64_t a = s_shoot_addr;
+	uint64_t e = s_shoot_end;
+	if (e - a > TLB_SPAN_MAX * 4096ULL) {
+		/// \brief Wide span: a CR3 reload drops every non-global entry in one
+		/// instruction — kernel-half entries are global and survive, and the
+		/// caller asked for a full user-half flush anyway.
+		uint64_t cr3;
+		__asm__ volatile("mov %%cr3, %0" : "=r"(cr3) :: "memory");
+		__asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+	} else {
+		for (; a < e; a += 4096ULL) {
+			__asm__ volatile("invlpg (%0)" : : "r"((uintptr_t)a) : "memory");
+		}
+	}
 	__atomic_fetch_sub(&s_shoot_pending, 1U, __ATOMIC_SEQ_CST);
 	lapic_eoi();
 }
@@ -62,6 +76,19 @@ static bool interrupts_enabled(void)
 	uint64_t flags;
 	__asm__ volatile("pushfq; pop %0" : "=r"(flags));
 	return (flags & 0x200ULL) != 0ULL;
+}
+
+/// \brief Wait for every target to acknowledge, with a bound: a CPU wedged
+/// with interrupts off must not hang the machine.
+static void await_acks(void)
+{
+	for (uint64_t spins = 0; spins < 100000000ULL; ++spins) {
+		if (__atomic_load_n(&s_shoot_pending, __ATOMIC_SEQ_CST) == 0U) {
+			return;
+		}
+		__asm__ volatile("pause");
+	}
+	panic("TLB shootdown timed out; refusing unsafe page reuse");
 }
 
 void tlb_shootdown_page(uint64_t virt)
@@ -104,21 +131,49 @@ void tlb_shootdown_page(uint64_t virt)
 	__asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
 	__asm__ volatile("invlpg (%0)" :: "r"(virt) : "memory");
 	s_shoot_addr = virt;
+	s_shoot_end  = virt + 4096ULL;
 	__atomic_store_n(&s_shoot_pending, s_cpus_online - 1U, __ATOMIC_SEQ_CST);
 
 	lapic_broadcast_ipi(TLB_SHOOTDOWN_VECTOR);
 	__asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
 
-	/// \brief Bounded: a CPU wedged with interrupts off must not hang the machine.
-	for (uint64_t spins = 0; spins < 100000000ULL; ++spins) {
-		if (__atomic_load_n(&s_shoot_pending, __ATOMIC_SEQ_CST) == 0U) {
-			break;
+	await_acks();
+	spinlock_release(&shoot_lock);
+}
+
+void tlb_shootdown_mask(uint64_t start, uint64_t end, uint64_t mask)
+{
+	if (mask == 0U || s_cpus_online <= 1U) {
+		return;
+	}
+	if (!interrupts_enabled()) {
+		/// \brief Same discipline as tlb_shootdown_page — see its comment.
+		static bool warned;
+		if (!warned) {
+			warned = true;
+			serial_write("tlb: masked shootdown skipped, interrupts disabled "
+				     "(expected during ktest only)\n");
 		}
-		__asm__ volatile("pause");
+		return;
 	}
 
-	if (__atomic_load_n(&s_shoot_pending, __ATOMIC_SEQ_CST) != 0U) {
-		panic("TLB shootdown timed out; refusing unsafe page reuse");
+	spinlock_acquire(&shoot_lock);
+	/// \brief Publish the span and arm the ack counter before the first IPI
+	/// leaves: a target could acknowledge a shot it was never sent.
+	uint64_t flags;
+	__asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+	s_shoot_addr = start;
+	s_shoot_end  = end;
+	__atomic_store_n(&s_shoot_pending,
+		(uint32_t)__builtin_popcountll(mask), __ATOMIC_SEQ_CST);
+	for (uint64_t m = mask; m != 0U; m &= m - 1U) {
+		uint32_t cpu = (uint32_t)__builtin_ctzll(m);
+		/// \brief Fixed delivery, level-assert — the ICR_LO encoding
+		/// lapic_broadcast_ipi uses, minus the all-but-self shorthand.
+		lapic_send_ipi((uint8_t)cpu, 0x00004000U | TLB_SHOOTDOWN_VECTOR);
 	}
+	__asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+
+	await_acks();
 	spinlock_release(&shoot_lock);
 }

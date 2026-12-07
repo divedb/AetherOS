@@ -456,6 +456,80 @@ uint32_t process_ps(char *buf, uint32_t bufsz)
     return bufsz;
 }
 
+struct process *process_create_fork(struct process *parent,
+	struct mm *child_mm, const struct user_ctx *ctx)
+{
+    struct process *proc = (struct process *)kmalloc(sizeof(struct process));
+    if (proc == NULL) {
+        serial_write("process: fork kmalloc failed\n");
+        mm_put(child_mm);
+        return NULL;
+    }
+
+    proc->cr3         = child_mm->pgd;
+    proc->mm          = child_mm;   ///< \brief borrowed: the thread owns the reference
+    proc->resident_pages = child_mm->resident;
+    proc->exited      = false;
+    proc->refs        = 0;
+    proc->reaped      = false;
+    proc->exit_status = 0;
+    proc->wait_queue  = NULL;
+    proc->in_waitpid      = false;
+    proc->in_console_read = false;
+    proc->ppid        = parent->pid;
+    proc->cred        = parent->cred;
+    strncpy(proc->cwd, parent->cwd, sizeof(proc->cwd) - 1);
+    proc->cwd[sizeof(proc->cwd) - 1] = '\0';
+    strncpy(proc->name, parent->name, sizeof(proc->name) - 1);
+    proc->name[sizeof(proc->name) - 1] = '\0';
+
+    fd_table_init(&proc->fds);
+    /// \brief Shared descriptions, not just numbers: the child gets a fresh
+    /// reference on every open file, so a close in either process leaves the
+    /// other's descriptor — and a shared pipe end — alive.
+    fd_table_clone(&proc->fds, &parent->fds);
+
+    proc->thread = thread_create_user_ctx(child_mm, ctx);
+    if (proc->thread == NULL) {
+        serial_write("process: fork: no memory for a thread\n");
+        process_close_all_fds(proc);
+        mm_put(child_mm);
+        kfree(proc);
+        return NULL;
+    }
+    proc->thread->process = proc;
+
+    /// \brief Same publication contract as process_create_from_result: a
+    /// process without a table slot could never be waited on or reaped, so
+    /// the failure unwinds the whole clone.
+    bool published = false;
+    uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
+    proc->pid = alloc_pid_locked();
+    for (int i = 0; i < MAX_PROCS; ++i) {
+        if (!s_procs[i]) { s_procs[i] = proc; published = true; break; }
+    }
+    spinlock_release_irqrestore(&proc_table_lock, f);
+
+    if (!published) {
+        serial_write("process: fork: table full\n");
+        process_close_all_fds(proc);
+        mm_put(proc->thread->mm);
+        proc->thread->mm = NULL;
+        vfree_unpublished(proc->thread->kstack);
+        kfree(proc->thread);
+        kfree(proc);
+        return NULL;
+    }
+
+    serial_write("process: fork pid=");
+    serial_write_dec(proc->pid);
+    serial_write(" of=");
+    serial_write_dec(parent->pid);
+    serial_write("\n");
+
+    return proc;
+}
+
 struct process *process_create_from_elf(const void *elf_data, uint64_t size)
 {
     elf_load_result_t result;

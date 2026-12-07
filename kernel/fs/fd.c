@@ -52,3 +52,11 @@ int fd_close(fd_table_t *t, int fd)
     vfs_file_put(f);
     return 0;
 }
+
+void fd_table_clone(fd_table_t *dst, const fd_table_t *src)
+{
+    for (int i = 0; i < MAX_FDS; ++i) {
+        vfs_file_t *f = src->fds[i];
+        dst->fds[i] = f ? vfs_file_get(f) : NULL;
+    }
+}

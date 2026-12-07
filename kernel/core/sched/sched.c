@@ -128,6 +128,14 @@ static struct thread *prev_off_cpu[MAX_CPUS];
 static struct thread *cpu_current[MAX_CPUS];
 static struct thread *cpu_idle[MAX_CPUS];
 
+/// \brief The user address space loaded on each CPU's CR3 — lazily kept while
+/// kernel threads run (lazy TLB), so returning to the same user thread skips
+/// the CR3 write entirely.  A reference is held for as long as the mm stays
+/// loaded, which is what lets teardown never free page tables still in use:
+/// the last mm_put only runs once the CPU has switched the mm out.  NULL is
+/// "kernel space" — no user half was ever loaded.
+static struct mm *cpu_mm[MAX_CPUS];
+
 /// \brief TSC of the last real timer interrupt each CPU took, for failure
 /// diagnostics: a CPU whose delta keeps growing is not scheduling at all
 /// (timer dead, or spinning with IF clear) rather than merely busy.
@@ -466,16 +474,68 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		__asm__ volatile("fxrstor64 (%0)" : : "r"(next->fpu) : "memory");
 	}
 
-	/// \brief Update TSS rsp0 and CR3 when entering a user thread.
+	/// \brief Update TSS rsp0 and the address space when entering a user thread.
+	/// A kernel thread keeps whatever mm the CPU last ran (lazy TLB): the
+	/// user half's translations stay cached and cpu_mask keeps this CPU a
+	/// valid shootdown target, and the held reference keeps the page tables
+	/// alive for as long as they are loaded.
 	if (next->is_user && next->cr3 != 0) {
 		tss_set_rsp0(next->kstack_top);
 		cpu_local_data[cpu].kernel_rsp = next->kstack_top;
-		vmm_space_switch(next->cr3);
-	} else {
-		vmm_space_switch(vmm_pml4_phys());
+		struct mm *want = next->mm;
+		if (cpu_mm[cpu] != want) {
+			struct mm *old = cpu_mm[cpu];
+			if (want != NULL) {
+				mm_get(want);
+				/// \brief Publish membership BEFORE the load — the safe
+				/// order for shootdown targeting (over-reports at worst).
+				mm_cpu_enter(want, cpu);
+			}
+			vmm_space_switch(next->cr3);
+			if (want != NULL) {
+				/// \brief The fresh load already subsumes any flush a
+				/// shooter requested while we were away.
+				mm_flush_test_and_clear(want, cpu);
+			}
+			if (old != NULL) {
+				mm_cpu_leave(old, cpu);
+				mm_put(old);
+			}
+			cpu_mm[cpu] = want;
+		} else if (want != NULL && mm_flush_test_and_clear(want, cpu)) {
+			/// \brief Same-mm resume after a lazy kernel interlude: a
+			/// shooter invalidated while we ran something else, so the
+			/// stale entries the lazy path kept must go after all.
+			vmm_space_switch(next->cr3);
+		}
 	}
 
 	return next->rsp;
+}
+
+/// \brief exec() swapped the running thread's address space behind the
+/// scheduler's back: adopt `new_mm` as this CPU's loaded mm, retiring the
+/// lazily-held previous one.  Call with the new CR3 already loaded and
+/// interrupts off (the caller commits both in one window).
+///
+/// \param new_mm New mm.
+/// \return No value.
+void sched_mm_replaced(struct mm *new_mm)
+{
+	uint32_t cpu = current_cpu_id();
+	struct mm *old = cpu_mm[cpu];
+	if (old == new_mm) {
+		return;
+	}
+	if (new_mm != NULL) {
+		mm_get(new_mm);
+		mm_cpu_enter(new_mm, cpu);
+	}
+	if (old != NULL) {
+		mm_cpu_leave(old, cpu);
+		mm_put(old);
+	}
+	cpu_mm[cpu] = new_mm;
 }
 
 uint64_t sched_ticks(void)
