@@ -13,39 +13,57 @@
 /// docs/task-struct-design.md layout.  Holds the two table locks: every
 /// reader and writer of s_procs[]/next_pid goes through the functions
 /// here.
+///
+/// Lifetime rule after the process/thread merge: a user task's struct is
+/// freed only when ALL of these hold — the table slot is released
+/// (reaped), no process_find_ref references are outstanding (refs == 0),
+/// and the scheduler's reaper has freed the kernel stack
+/// (TASK_F_STACK_FREED).  Whichever of the three finishers runs last
+/// performs the kfree, so a zombie task can never be freed out from
+/// under its own stack or a live lookup.  Kernel tasks are never
+/// published: the reaper frees them directly.
 
 #define MAX_PROCS 64
-static struct process *s_procs[MAX_PROCS];
+static struct task_struct *s_procs[MAX_PROCS];
 static uint32_t next_pid = 1;
 
 /// \brief Protects s_procs[] and next_pid against concurrent spawn/reap/find on SMP.
 static spinlock_t proc_table_lock = SPINLOCK_INIT;
 
-static struct process *find_locked(uint32_t pid)
+static struct task_struct *find_locked(uint32_t pid)
 {
     for (int i = 0; i < MAX_PROCS; ++i)
         if (s_procs[i] && s_procs[i]->pid == pid) return s_procs[i];
     return NULL;
 }
 
-struct process *process_find_ref(uint32_t pid)
+/// \brief Whether the struct may be freed: table slot released, no references
+/// outstanding, and the reaper has freed the kernel stack.  Caller holds
+/// proc_table_lock; the actual kfree happens outside it.
+static bool task_freeable_locked(struct task_struct *t)
+{
+    return t->reaped && t->refs == 0 &&
+           (t->flags & TASK_F_STACK_FREED) != 0;
+}
+
+struct task_struct *process_find_ref(uint32_t pid)
 {
     uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
-    struct process *p = find_locked(pid);
+    struct task_struct *p = find_locked(pid);
     if (p) p->refs++;
     spinlock_release_irqrestore(&proc_table_lock, f);
     return p;
 }
 
-void process_put(struct process *proc)
+void process_put(struct task_struct *proc)
 {
     if (!proc) return;
     bool freeit = false;
     uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
     if (proc->refs > 0) proc->refs--;
-    /// \brief Only the reaper that claimed the table slot sets `reaped`, so exactly one
-    /// path frees, and it is whichever of the two finishes last.
-    if (proc->refs == 0 && proc->reaped) freeit = true;
+    /// \brief Whichever finisher runs last frees: a reap already done, the
+    /// stack already released, and this was the last reference.
+    if (task_freeable_locked(proc)) freeit = true;
     spinlock_release_irqrestore(&proc_table_lock, f);
     if (freeit) kfree(proc);
 }
@@ -79,9 +97,9 @@ static uint32_t alloc_pid_locked(void)
 /// ps, could never be waited on, and was never reaped — so refuse to create
 /// it at all rather than leaving a running orphan behind.
 ///
-/// \param proc Fully built, still parked process.
+/// \param proc Fully built, still parked task.
 /// \return true if a table slot was claimed (proc->pid set), false if full.
-bool process_publish(struct process *proc)
+bool process_publish(struct task_struct *proc)
 {
     bool published = false;
     uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
@@ -93,13 +111,19 @@ bool process_publish(struct process *proc)
     return published;
 }
 
-/// \brief Free an exited process's struct and release its table slot. Caller must
-/// have already collected exit_status (e.g. from sys_waitpid). The associated
-/// thread struct is freed independently by the scheduler's deferred reaper.
+/// \brief Free an exited task's struct and release its table slot. Caller must
+/// have already collected exit_status (e.g. from sys_waitpid). The struct
+/// itself is freed only once the stack has also been released — the
+/// scheduler reaper's task_release_stack() completes the free for a task
+/// that is reaped while still schedulable (e.g. sys_exit's own reap).
+/// Idempotent: only the caller that removes the table entry frees the
+/// struct, so a racing second reap of the same process is a no-op rather
+/// than a double free.  If references are outstanding the free is deferred
+/// to the last process_put.
 ///
 /// \param proc Process to operate on.
 /// \return No value.
-void process_reap(struct process *proc)
+void process_reap(struct task_struct *proc)
 {
     if (!proc) return;
     /// \brief Claim the table slot under the lock and free only if we won.  Two callers
@@ -115,10 +139,28 @@ void process_reap(struct process *proc)
         }
     }
     /// \brief Defer the free while anyone still holds a reference from
-    /// process_find_ref; their process_put does it instead.
-    if (claimed && proc->refs == 0) freeit = true;
+    /// process_find_ref, or while the scheduler reaper still needs the
+    /// struct to free its stack; those finishers do it instead.
+    if (claimed && task_freeable_locked(proc)) freeit = true;
     spinlock_release_irqrestore(&proc_table_lock, f);
     if (freeit) kfree(proc);
+}
+
+/// \brief Scheduler reaper half of the lifetime rule: called once the dead
+/// task's kernel stack has been freed and its mm reference dropped, i.e.
+/// at the last instant the scheduler still needs the struct.  Marks the
+/// stack released and frees the struct if the table already let go.
+///
+/// \param t Dead task whose stack was just freed.
+/// \return No value.
+void task_release_stack(struct task_struct *t)
+{
+    bool freeit = false;
+    uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
+    t->flags |= TASK_F_STACK_FREED;
+    if (task_freeable_locked(t)) freeit = true;
+    spinlock_release_irqrestore(&proc_table_lock, f);
+    if (freeit) kfree(t);
 }
 
 /// \brief Called when `parent` exits.  Any child of its that is already a zombie will
@@ -129,14 +171,14 @@ void process_reap(struct process *proc)
 ///
 /// \param parent Parent object.
 /// \return No value.
-void process_orphan_children(struct process *parent)
+void process_orphan_children(struct task_struct *parent)
 {
     if (!parent) return;
     for (;;) {
-        struct process *zombie = NULL;
+        struct task_struct *zombie = NULL;
         uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
         for (int i = 0; i < MAX_PROCS; ++i) {
-            struct process *c = s_procs[i];
+            struct task_struct *c = s_procs[i];
             if (!c || c->ppid != parent->pid || c == parent) continue;
             if (c->exited) { zombie = c; break; }
             c->ppid = 0;    ///< \brief orphan: reaped by the scheduler when it dies
@@ -178,7 +220,7 @@ uint32_t process_ps(char *buf, uint32_t bufsz)
     /// section stays short.
     uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
     for (int i = 0; i < MAX_PROCS; ++i) {
-        struct process *p = s_procs[i];
+        struct task_struct *p = s_procs[i];
         if (!p || p->exited) continue;
         if (off + 48 >= bufsz) break;
 

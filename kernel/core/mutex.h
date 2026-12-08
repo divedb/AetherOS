@@ -5,13 +5,13 @@
 
 #include "core/spinlock.h"
 
-struct thread;
+struct task_struct;
 
 typedef struct {
 	spinlock_t     lock;
 	bool           locked;
-	struct thread *owner;
-	struct thread *waiters;  ///< \brief linked via thread->mutex_next
+	struct task_struct *owner;
+	struct task_struct *waiters;  ///< \brief linked via task->mutex_next
 } mutex_t;
 
 #define MUTEX_INIT { .lock = SPINLOCK_INIT, .locked = false, \

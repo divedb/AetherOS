@@ -32,8 +32,8 @@ extern void sched_idle_loop(void);
 /// \brief Run queue
 
 static spinlock_t rq_lock = SPINLOCK_INIT;
-static struct thread *rq_head;
-static struct thread *rq_tail;
+static struct task_struct *rq_head;
+static struct task_struct *rq_tail;
 /// \brief Entries currently queued, so rq_take can bound how far it rotates.
 static uint32_t rq_len;
 
@@ -41,13 +41,13 @@ static uint32_t rq_len;
 /// every CPU contributes its own.  Voluntary yields no longer inflate it (they come
 /// in on a separate vector), but sleep deadlines use the TSC regardless.
 static volatile uint64_t g_ticks;
-static struct thread *sleep_head;  ///< \brief protected by rq_lock
+static struct task_struct *sleep_head;  ///< \brief protected by rq_lock
 
 /// \brief Threads killed while off-CPU, waiting to be freed by the next tick.  A thread
 /// that dies while running is handled by reap_pending[cpu] instead: it is still
 /// executing on its own stack, so it cannot be freed until it has switched off.
 /// Protected by rq_lock.
-static struct thread *zombie_head;
+static struct task_struct *zombie_head;
 
 /// \brief Unlink t from the sleep list if it is on it.  Returns true if it was — the
 /// caller then knows the thread was blocked in sched_sleep_ms and is therefore on
@@ -55,9 +55,9 @@ static struct thread *zombie_head;
 ///
 /// \param t T.
 /// \return true if it was — the caller then knows the thread was blocked in sched_sleep_ms and is therefore on no other queue, which is what makes it safe to free.
-static bool sleep_unlink_locked(struct thread *t)
+static bool sleep_unlink_locked(struct task_struct *t)
 {
-	for (struct thread **sp = &sleep_head; *sp; sp = &(*sp)->sleep_next) {
+	for (struct task_struct **sp = &sleep_head; *sp; sp = &(*sp)->sleep_next) {
 		if (*sp == t) {
 			*sp = t->sleep_next;
 			t->sleep_next = NULL;
@@ -67,7 +67,7 @@ static bool sleep_unlink_locked(struct thread *t)
 	return false;
 }
 
-static void rq_add(struct thread *t)
+static void rq_add(struct task_struct *t)
 {
 	rq_len++;
 	t->run_next = NULL;
@@ -77,7 +77,7 @@ static void rq_add(struct thread *t)
 		rq_head = t;
 	}
 	rq_tail = t;
-	ktrace(KTRACE_RQADD, t->tid, 0);
+	ktrace(KTRACE_RQADD, t->pid, 0);
 }
 
 /// \brief Take the first runnable thread that is not still switching off some *other*
@@ -92,14 +92,14 @@ static void rq_add(struct thread *t)
 /// every tick.
 ///
 /// \param self Self.
-/// \return Result of type struct thread *.
-static struct thread *rq_take(struct thread *self)
+/// \return Result of type struct task_struct *.
+static struct task_struct *rq_take(struct task_struct *self)
 {
 	uint32_t scanned = 0;
 	uint32_t queued  = rq_len;
 
 	while (rq_head != NULL && scanned < queued) {
-		struct thread *t = rq_head;
+		struct task_struct *t = rq_head;
 		rq_head = t->run_next;
 		if (rq_head == NULL) {
 			rq_tail = NULL;
@@ -108,7 +108,7 @@ static struct thread *rq_take(struct thread *self)
 		rq_len--;
 
 		if (!t->on_cpu || t == self) {
-			ktrace(KTRACE_RQTAKE, t->tid, 0);
+			ktrace(KTRACE_RQTAKE, t->pid, 0);
 			return t;
 		}
 		/// \brief Still on another CPU's stack: put it back and try the next.
@@ -123,10 +123,10 @@ static struct thread *rq_take(struct thread *self)
 /// \brief The thread this CPU switched away from on its last pass through schedule(),
 /// whose on_cpu flag may only be cleared once we are genuinely off its stack.
 /// See sched_finish_switch.
-static struct thread *prev_off_cpu[MAX_CPUS];
+static struct task_struct *prev_off_cpu[MAX_CPUS];
 
-static struct thread *cpu_current[MAX_CPUS];
-static struct thread *cpu_idle[MAX_CPUS];
+static struct task_struct *cpu_current[MAX_CPUS];
+static struct task_struct *cpu_idle[MAX_CPUS];
 
 /// \brief The user address space loaded on each CPU's CR3 — lazily kept while
 /// kernel threads run (lazy TLB), so returning to the same user thread skips
@@ -143,7 +143,7 @@ static uint64_t cpu_last_tick_tsc[MAX_CPUS];
 
 /// \brief Dead thread waiting to be freed on the next tick (we can't free a thread's
 /// kstack while still running on it; deferring one tick ensures we've switched).
-static struct thread *reap_pending[MAX_CPUS];
+static struct task_struct *reap_pending[MAX_CPUS];
 
 /// \brief The executing CPU's LAPIC ID, validated as a per-CPU array index.  smp_init
 /// refuses to start an AP whose LAPIC ID is >= MAX_CPUS and sched_init rejects
@@ -172,7 +172,7 @@ void sched_init(void)
 	idt_install_gate(SCHED_YIELD_VECTOR, sched_yield_isr, 0);
 
 	/// \brief Register the BSP as thread 0.
-	struct thread *bsp = thread_create_current();
+	struct task_struct *bsp = thread_create_current();
 	uint32_t cpu = current_cpu_id();
 	cpu_current[cpu] = bsp;
 	bsp->on_cpu = true;
@@ -191,8 +191,8 @@ void sched_init(void)
 
 	serial_write("sched: init cpu=");
 	serial_write_dec(cpu);
-	serial_write(" bsp_tid=");
-	serial_write_dec(bsp->tid);
+	serial_write(" bsp_pid=");
+	serial_write_dec(bsp->pid);
 	serial_write("\n");
 }
 
@@ -201,26 +201,26 @@ void sched_init(void)
 ///
 /// \param t T.
 /// \return No value.
-void sched_add(struct thread *t)
+void sched_add(struct task_struct *t)
 {
 	uint64_t f = spinlock_acquire_irqsave(&rq_lock);
 	rq_add(t);
 	spinlock_release_irqrestore(&rq_lock, f);
 }
 
-struct thread *sched_current(void)
+struct task_struct *task_current(void)
 {
 	return cpu_current[current_cpu_id()];
 }
 
-struct process *sched_current_process(void)
+struct task_struct *task_current_process(void)
 {
-	struct thread *t = sched_current();
-	if (!t) return NULL;
-	return (struct process *)t->process;
+	struct task_struct *t = task_current();
+	if (!t || t->mm == NULL) return NULL;
+	return t;
 }
 
-bool sched_wake(struct thread *t)
+bool sched_wake(struct task_struct *t)
 {
 	/// \brief Wait until the thread has left its CPU before making it runnable.  A
 	/// thread blocks by setting BLOCKED, dropping its lock, then yielding via
@@ -246,7 +246,7 @@ bool sched_wake(struct thread *t)
 		woke = true;
 	}
 	spinlock_release_irqrestore(&rq_lock, f);
-	ktrace(KTRACE_WAKE, t->tid, woke ? 1u : 0u);
+	ktrace(KTRACE_WAKE, t->pid, woke ? 1u : 0u);
 	/// \brief Reported so a caller that must not lose the wakeup -- mutex_unlock, which
 	/// has already released the lock -- can try the next waiter rather than
 	/// assume this one took it.
@@ -261,7 +261,7 @@ bool sched_wake(struct thread *t)
 ///
 /// \param t T.
 /// \return Result of type bool.
-bool sched_kill(struct thread *t)
+bool sched_kill(struct task_struct *t)
 {
 	if (!t) return true;
 	uint64_t f = spinlock_acquire_irqsave(&rq_lock);
@@ -269,7 +269,7 @@ bool sched_kill(struct thread *t)
 		spinlock_release_irqrestore(&rq_lock, f);
 		return true;
 	}
-	ktrace(KTRACE_KILL, t->tid, 0);
+	ktrace(KTRACE_KILL, t->pid, 0);
 	/// \brief Never kill a thread that holds a kernel lock.  Stopping it dead left the
 	/// lock held forever — a victim killed inside the VFS wedged the filesystem for
 	/// every other process — and releasing the lock on its behalf would be worse,
@@ -277,7 +277,7 @@ bool sched_kill(struct thread *t)
 	/// it: the syscall runs to completion, releases everything, and the thread dies
 	/// on the way out (see syscall_dispatch).
 	if (t->locks_held > 0) {
-		t->kill_pending = true;
+		t->flags |= TASK_F_KILL_PENDING;
 		spinlock_release_irqrestore(&rq_lock, f);
 		serial_write("sched: kill deferred to syscall return (holds a lock)\n");
 		return false;
@@ -293,7 +293,7 @@ bool sched_kill(struct thread *t)
 	/// memory.  The struct and its 64 KiB stack leak: a bounded, deliberate cost
 	/// next to the use-after-free the old code produced.  A RUNNING or READY thread
 	/// is reaped by sched_tick, which already handles both.
-	if (was_sleeping && !t->on_waitq && !t->on_cpu) {
+	if (was_sleeping && !(t->flags & TASK_F_ON_WAITQ) && !t->on_cpu) {
 		t->sleep_next = zombie_head;
 		zombie_head   = t;
 	} else if (blocked) {
@@ -318,22 +318,26 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	/// \brief Free any thread that died during the previous tick.  We deferred this
 	/// because we couldn't kfree a stack while still running on it.
 	if (reap_pending[cpu] != NULL) {
-		struct thread *dead = reap_pending[cpu];
+		struct task_struct *dead = reap_pending[cpu];
 		reap_pending[cpu] = NULL;
 		/// \brief Tear down the user address space here rather than in sys_exit:
 		/// by now CR3 has been switched to another thread, so the dead
 		/// thread's PML4 and page tables are no longer the active CR3 and
 		/// are safe to free.  Covers exit, kill, and segfault uniformly.
-		if (dead->is_user && dead->mm != NULL) {
+		if (dead->mm != NULL) {
 			mm_put(dead->mm);
 			dead->mm = NULL;
 		}
-		/// \brief The process struct is *not* touched here: t->process may already
-		/// have been freed by a parent's waitpid, and reading it to decide
-		/// orphan status was a use-after-free.  sys_exit and process_kill now
-		/// collect an orphan themselves, while the process is still live.
 		vfree(dead->kstack);
-		kfree(dead);
+		/// \brief Kernel tasks are never published: free the struct outright.
+		/// A user task's struct belongs to the process table — mark the
+		/// stack released and let task_release_stack free it once the table
+		/// slot and all find_ref references are also gone.
+		if (dead->flags & TASK_F_KTHREAD) {
+			kfree(dead);
+		} else {
+			task_release_stack(dead);
+		}
 	}
 
 	/// \brief Free one thread that was killed while off-CPU (see sched_kill).  One per
@@ -341,23 +345,27 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	/// pass.  Plain acquire: the ISR path already runs with IF clear.
 	{
 		spinlock_acquire(&rq_lock);
-		struct thread *z = zombie_head;
+		struct task_struct *z = zombie_head;
 		if (z != NULL) {
 			zombie_head   = z->sleep_next;
 			z->sleep_next = NULL;
 		}
 		spinlock_release(&rq_lock);
 		if (z != NULL) {
-			if (z->is_user && z->mm != NULL) {
+			if (z->mm != NULL) {
 				mm_put(z->mm);
 				z->mm = NULL;
 			}
 			vfree(z->kstack);
-			kfree(z);
+			if (z->flags & TASK_F_KTHREAD) {
+				kfree(z);
+			} else {
+				task_release_stack(z);
+			}
 		}
 	}
 
-	struct thread *cur = cpu_current[cpu];
+	struct task_struct *cur = cpu_current[cpu];
 	cur->rsp = old_rsp;
 
 	/// \brief Only a real interrupt is acknowledged.  Doing this for a software
@@ -378,9 +386,9 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		cpu_last_tick_tsc[cpu] = apic_now_tsc();
 	}
 	uint64_t now_tsc = apic_now_tsc();
-	struct thread **sp = &sleep_head;
+	struct task_struct **sp = &sleep_head;
 	while (*sp) {
-		struct thread *st = *sp;
+		struct task_struct *st = *sp;
 		if (st->sleep_deadline <= now_tsc) {
 			/// \brief A thread whose deadline has already passed may still be running on
 			/// another CPU.  sched_sleep_ms marks itself BLOCKED and links itself
@@ -411,7 +419,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 			if (st->state == THREAD_BLOCKED) {
 				st->state = THREAD_READY;
 				rq_add(st);
-				ktrace(KTRACE_SLEEPWAKE, st->tid, 0);
+				ktrace(KTRACE_SLEEPWAKE, st->pid, 0);
 			} else if (st->state == THREAD_DEAD && !st->on_cpu) {
 				st->sleep_next = zombie_head;
 				zombie_head    = st;
@@ -422,20 +430,20 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	}
 
 	/// \brief Re-enqueue current thread only if it was preempted while RUNNING.
-	if (cur->state == THREAD_RUNNING && !cur->is_idle) {
+	if (cur->state == THREAD_RUNNING && !(cur->flags & TASK_F_IDLE)) {
 		cur->state = THREAD_READY;
 		rq_add(cur);
-		ktrace(KTRACE_REQUEUE, cur->tid, 0);
+		ktrace(KTRACE_REQUEUE, cur->pid, 0);
 	} else if (cur->state == THREAD_DEAD) {
 		/// \brief Don't re-queue; schedule for deferred free next tick.
 		reap_pending[cpu] = cur;
-		ktrace(KTRACE_REAPSET, cur->tid, 0);
+		ktrace(KTRACE_REAPSET, cur->pid, 0);
 	}
 
 	/// \brief Never dispatch a corpse.  A thread killed while sitting READY in the run
 	/// queue is still linked here; dispatching it would iretq straight back into
 	/// a process that has already been torn down.  Drop it and take the next.
-	struct thread *next = rq_take(cur);
+	struct task_struct *next = rq_take(cur);
 	while (next != NULL && next->state == THREAD_DEAD) {
 		if (!next->on_cpu) {
 			next->sleep_next = zombie_head;
@@ -459,7 +467,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	}
 	next->on_cpu     = true;
 	cpu_current[cpu] = next;
-	ktrace(KTRACE_DISPATCH, cur->tid, next->tid);
+	ktrace(KTRACE_DISPATCH, cur->pid, next->pid);
 
 	spinlock_release(&rq_lock);
 
@@ -479,7 +487,7 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 	/// user half's translations stay cached and cpu_mask keeps this CPU a
 	/// valid shootdown target, and the held reference keeps the page tables
 	/// alive for as long as they are loaded.
-	if (next->is_user && next->cr3 != 0) {
+	if (next->mm != NULL && next->cr3 != 0) {
 		tss_set_rsp0(next->kstack_top);
 		cpu_local_data[cpu].kernel_rsp = next->kstack_top;
 		struct mm *want = next->mm;
@@ -598,8 +606,8 @@ uint64_t sched_yield_tick(uint64_t old_rsp)
 
 void sched_sleep_ms(uint64_t ms)
 {
-	struct thread *t = sched_current();
-	if (!t || t->is_idle) return;
+	struct task_struct *t = task_current();
+	if (!t || (t->flags & TASK_F_IDLE)) return;
 
 	uint64_t f = spinlock_acquire_irqsave(&rq_lock);
 	/// \brief THREAD_DEAD is terminal, and this is one of the two places that used to
@@ -620,7 +628,7 @@ void sched_sleep_ms(uint64_t ms)
 	t->state          = THREAD_BLOCKED;
 	t->sleep_next     = sleep_head;
 	sleep_head        = t;
-	ktrace(KTRACE_SLEEP, t->tid, (uint32_t)ms);
+	ktrace(KTRACE_SLEEP, t->pid, (uint32_t)ms);
 	/// \brief Drop the lock but stay in the irqsave window: the timer must not preempt
 	/// between marking BLOCKED and yielding, and int $SCHED_YIELD_VECTOR fires with IF clear.
 	/// The ISR's iretq restores IF=0, so restore the caller's flags after.
@@ -648,11 +656,11 @@ void sched_ap_prepare(uint32_t cpu_id)
 void sched_finish_switch(void)
 {
 	uint32_t cpu = current_cpu_id();
-	struct thread *prev = prev_off_cpu[cpu];
+	struct task_struct *prev = prev_off_cpu[cpu];
 	if (prev != NULL) {
 		prev_off_cpu[cpu] = NULL;
 		__atomic_store_n(&prev->on_cpu, false, __ATOMIC_SEQ_CST);
-		ktrace(KTRACE_OFFCPU, prev->tid, 0);
+		ktrace(KTRACE_OFFCPU, prev->pid, 0);
 	}
 }
 
@@ -660,7 +668,7 @@ void sched_ap_enter(void)
 {
 	uint32_t cpu = current_cpu_id();
 	/// \brief Idle thread was pre-allocated by the BSP via sched_ap_prepare.
-	struct thread *idle = cpu_idle[cpu];
+	struct task_struct *idle = cpu_idle[cpu];
 	if (idle == NULL) {
 		/// \brief Fallback: should not happen if smp_init called sched_ap_prepare.
 		idle = thread_create_idle();

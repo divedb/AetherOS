@@ -136,9 +136,9 @@ void syscall_init(void)
 
 static fd_table_t *current_fds(void)
 {
-    struct thread *t = sched_current();
-    if (!t || !t->process) return NULL;
-    struct process *p = (struct process *)t->process;
+    struct task_struct *t = task_current();
+    if (!t || !t->mm) return NULL;
+    struct task_struct *p = t;
     return &p->fds;
 }
 
@@ -356,8 +356,8 @@ static int64_t sys_close(uint64_t fd)
 
 static int64_t sys_exit(uint64_t status)
 {
-    struct thread *t = sched_current();
-    struct process *proc = (struct process *)t->process;
+    struct task_struct *t = task_current();
+    struct task_struct *proc = (t && t->mm != NULL) ? t : NULL;
 
     /// \brief Record exit status and wake any sys_waitpid callers.
     if (proc) {
@@ -371,7 +371,7 @@ static int64_t sys_exit(uint64_t status)
         process_mark_exited(proc, (int32_t)(status & 0xffU));
         /// \brief Collect ourselves if no one can ever waitpid us (no parent, or it is
         /// gone), while `proc` is still known to be live.  The thread reaper used
-        /// to do this via t->process, which a parent's waitpid could already have
+        /// to do this via t->mm, which a parent's waitpid could already have
         /// freed.
         process_reap_if_orphaned(proc);
     }
@@ -398,14 +398,14 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
 {
     /// \brief Referenced for the duration: this function blocks, polls the console and
     /// may kill the target, all while holding this pointer.
-    struct process *target = process_find_ref((uint32_t)pid);
+    struct task_struct *target = process_find_ref((uint32_t)pid);
     if (!target) return -10;   ///< \brief ECHILD
 
     /// \brief Only a process's own parent may wait on it.  Without this check any user
     /// could wait on an arbitrary pid and then take the Ctrl+C path below to
     /// kill it — bypassing the uid check in sys_kill — or race a second waiter
     /// into process_reap and free a struct the other one is still holding.
-    struct process *caller = sched_current_process();
+    struct task_struct *caller = task_current_process();
     if (!caller || target->ppid != caller->pid) {
         process_put(target);
         return -10; ///< \brief ECHILD
@@ -483,7 +483,7 @@ static int64_t open_exec_image(const char *path, vfs_file_t **img,
     }
 
     /// \brief Check execute permission before loading.
-    struct process *cp = sched_current_process();
+    struct task_struct *cp = task_current_process();
     if (cp && !cred_check(&cp->cred, st.uid, st.gid, st.mode, 1u)) {
         vfs_file_put(f);
         return -13; ///< \brief EACCES
@@ -605,7 +605,7 @@ static bool build_initial_stack(elf_load_result_t *result, uint64_t argv_virt)
 /// \brief The set-uid half of exec: a setuid image elevates euid (and egid
 /// for root), then the saved ids follow the effective ones so a privileged
 /// program can drop and later restore.
-static void apply_image_cred(struct process *proc, uint16_t fmode,
+static void apply_image_cred(struct task_struct *proc, uint16_t fmode,
                              uint32_t fuid)
 {
     if (fmode & 04000U) {
@@ -623,7 +623,7 @@ static void apply_image_cred(struct process *proc, uint16_t fmode,
 /// it to seed the child's context; exec rewrites it so the sysret enters the
 /// new image.
 #define SYSCALL_FRAME_QWORDS 15U
-static uint64_t *syscall_frame(struct thread *t)
+static uint64_t *syscall_frame(struct task_struct *t)
 {
     return (uint64_t *)t->kstack_top - SYSCALL_FRAME_QWORDS;
 }
@@ -649,7 +649,7 @@ static uint64_t *syscall_frame(struct thread *t)
 /// Returns 0 on success, or a negative errno on failure.
 static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
                              int64_t stdin_fd_parent, int64_t stdout_fd_parent,
-                             struct process **out_proc)
+                             struct task_struct **out_proc)
 {
     /// \brief Copy path from user space into a kernel buffer immediately, before any
     /// CR3 switches, so the string remains accessible throughout this function.
@@ -679,7 +679,7 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         return -12;
     }
 
-    struct process *proc = process_create_from_result(&result);
+    struct task_struct *proc = process_create_from_result(&result);
     /// \brief Out of memory, or the process table is full.  The new address space is
     /// freed by process_create_from_result on every failure path, so a spawn loop
     /// that keeps failing no longer leaks one per attempt.
@@ -697,8 +697,7 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
 
     /// \brief Inherit credentials from parent.
     {
-        struct thread *ct = sched_current();
-        struct process *parent = ct ? (struct process *)ct->process : NULL;
+        struct task_struct *parent = task_current_process();
         if (parent) proc->cred = parent->cred;
     }
 
@@ -736,7 +735,7 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
 static int64_t sys_spawn(uint64_t path_virt, uint64_t argv_virt,
                          int64_t stdin_fd_parent, int64_t stdout_fd_parent)
 {
-    struct process *proc = NULL;
+    struct task_struct *proc = NULL;
     int64_t r = spawn_process(path_virt, argv_virt,
                               stdin_fd_parent, stdout_fd_parent, &proc);
     if (r < 0) return r;
@@ -750,9 +749,9 @@ static int64_t sys_spawn(uint64_t path_virt, uint64_t argv_virt,
 /// this syscall with rax=0.  The parent gets the child's pid.
 static int64_t sys_fork(void)
 {
-    struct thread *t = sched_current();
-    struct process *parent =
-        (t && t->is_user) ? (struct process *)t->process : NULL;
+    struct task_struct *t = task_current();
+    struct task_struct *parent =
+        (t && t->mm != NULL) ? t : NULL;
     if (parent == NULL || parent->mm == NULL || t->mm == NULL) {
         return -VFS_EINVAL;
     }
@@ -781,7 +780,7 @@ static int64_t sys_fork(void)
     ctx.rflags = sf[SFR_RFLAGS];
     ctx.rsp    = sf[SFR_USP];
 
-    struct process *child = process_create_fork(parent, cmm, &ctx);
+    struct task_struct *child = process_create_fork(parent, cmm, &ctx);
     if (child == NULL) {
         mm_put(cmm);
         return -VFS_ENOMEM;
@@ -797,9 +796,9 @@ static int64_t sys_fork(void)
 /// clean register slate — from userland's view the syscall never returned.
 static int64_t sys_execve(uint64_t path_virt, uint64_t argv_virt)
 {
-    struct thread *t = sched_current();
-    struct process *p =
-        (t && t->is_user) ? (struct process *)t->process : NULL;
+    struct task_struct *t = task_current();
+    struct task_struct *p =
+        (t && t->mm != NULL) ? t : NULL;
     if (p == NULL || p->mm == NULL || t->mm == NULL) {
         return -VFS_EINVAL;
     }
@@ -837,9 +836,7 @@ static int64_t sys_execve(uint64_t path_virt, uint64_t argv_virt)
     vmm_space_switch(result.cr3);
     t->mm  = result.mm;
     t->cr3 = result.cr3;
-    p->mm  = result.mm;
-    p->cr3 = result.cr3;
-    p->resident_pages = result.mm->resident;
+    t->resident_pages = result.mm->resident;
     sched_mm_replaced(result.mm);
     for (unsigned i = 0; i < SFR_USP; ++i) {
         sf[i] = 0;
@@ -876,36 +873,35 @@ static int64_t sys_chown(uint64_t path_virt, uint64_t uid, uint64_t gid)
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
         return -14;
-    struct thread *t = sched_current();
-    struct process *p = t ? (struct process *)t->process : NULL;
+    struct task_struct *p = task_current_process();
     if (!p || p->cred.euid != 0) return -1; ///< \brief EPERM
     return sys_err(vfs_chown(path, (uint32_t)uid, (uint32_t)gid, NULL));
 }
 
 static int64_t sys_setuid(uint64_t uid)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (!p) return -1;
     return cred_setuid(&p->cred, (uint32_t)uid) ? 0 : -1; ///< \brief EPERM
 }
 
 static int64_t sys_setgid(uint64_t gid)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (!p) return -1;
     return cred_setgid(&p->cred, (uint32_t)gid) ? 0 : -1;
 }
 
 static int64_t sys_seteuid(uint64_t uid)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (!p) return -1;
     return cred_seteuid(&p->cred, (uint32_t)uid) ? 0 : -1;
 }
 
 static int64_t sys_setegid(uint64_t gid)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (!p) return -1;
     return cred_setegid(&p->cred, (uint32_t)gid) ? 0 : -1;
 }
@@ -922,13 +918,12 @@ static int64_t sys_setegid(uint64_t gid)
 static int64_t sys_spawn_as(uint64_t path_virt, uint64_t argv_virt,
                              uint64_t child_uid, uint64_t child_gid)
 {
-    struct thread *ct = sched_current();
-    struct process *caller = ct ? (struct process *)ct->process : NULL;
+    struct task_struct *caller = task_current_process();
     if (!caller || caller->cred.euid != 0) return -1; ///< \brief EPERM
 
     /// \brief Spawn parked, set the target credentials, THEN start — so the child never
     /// runs as root before being dropped to the requested uid/gid.
-    struct process *child = NULL;
+    struct task_struct *child = NULL;
     int64_t r = spawn_process(path_virt, argv_virt, -1, -1, &child);
     if (r < 0) return r;
 
@@ -1183,7 +1178,7 @@ static uint32_t prot_to_vm(uint64_t prot)
 static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
     uint64_t flags, uint64_t fd)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
 
     if ((prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
@@ -1262,7 +1257,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
 
 static int64_t sys_munmap(uint64_t addr, uint64_t len)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
     if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
         len > MM_USER_TOP - addr)
@@ -1273,7 +1268,7 @@ static int64_t sys_munmap(uint64_t addr, uint64_t len)
 
 static int64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
     if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
         len > MM_USER_TOP - addr)
@@ -1287,7 +1282,7 @@ static int64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
 
 static int64_t sys_brk(uint64_t addr)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return 0;
     return (int64_t)mm_brk(p->mm, addr);
 }
@@ -1300,7 +1295,7 @@ static int64_t sys_brk(uint64_t addr)
 /// and ignored.
 static int64_t sys_msync(uint64_t addr, uint64_t len, uint64_t flags)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
     if (flags & ~(uint64_t)7U) return -VFS_EINVAL;
     return mm_sync_range(p->mm, addr, len);
@@ -1310,7 +1305,7 @@ static int64_t sys_msync(uint64_t addr, uint64_t len, uint64_t flags)
 /// present in the caller's page tables, 0 otherwise.
 static int64_t sys_mincore(uint64_t addr, uint64_t len, uint64_t vec_virt)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     if (p == NULL || p->mm == NULL) return -VFS_EINVAL;
     if ((addr & 0xfffULL) != 0 || len == 0 || addr >= MM_USER_TOP ||
         len > MM_USER_TOP - addr)
@@ -1354,13 +1349,13 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_BRK:     return sys_brk(a0);
     case SYS_MSYNC:   return sys_msync(a0, a1, a2);
     case SYS_MINCORE: return sys_mincore(a0, a1, a2);
-    case SYS_GETPID:  { struct process *p = sched_current_process(); return p ? (int64_t)p->pid : 0; }
+    case SYS_GETPID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->pid : 0; }
     case SYS_EXIT:    return sys_exit(a0);
     case SYS_WAITPID: return sys_waitpid(a0, a1, a2);
-    case SYS_GETUID:  { struct process *p = (struct process *)sched_current()->process; return p ? (int64_t)p->cred.uid  : 0; }
-    case SYS_GETGID:  { struct process *p = (struct process *)sched_current()->process; return p ? (int64_t)p->cred.gid  : 0; }
-    case SYS_GETEUID: { struct process *p = (struct process *)sched_current()->process; return p ? (int64_t)p->cred.euid : 0; }
-    case SYS_GETEGID: { struct process *p = (struct process *)sched_current()->process; return p ? (int64_t)p->cred.egid : 0; }
+    case SYS_GETUID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.uid  : 0; }
+    case SYS_GETGID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.gid  : 0; }
+    case SYS_GETEUID: { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.euid : 0; }
+    case SYS_GETEGID: { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.egid : 0; }
     case SYS_CHOWN:     return sys_chown(a0, a1, a2);
     case SYS_SETUID:    return sys_setuid(a0);
     case SYS_SETGID:    return sys_setgid(a0);
@@ -1395,7 +1390,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         char path[512];
         if (strncpy_from_user(path, (const void *)(uintptr_t)a0, sizeof(path)) < 0)
             return -14;
-        struct process *p = sched_current_process();
+        struct task_struct *p = task_current_process();
         if (!p) return -1;
         vfs_stat_t st;
         int r = vfs_stat(path, &st, vfs_cred_current());
@@ -1412,12 +1407,12 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     }
     case SYS_SLEEP:   sched_sleep_ms(a0); return 0;
     case SYS_KILL: {
-        struct process *caller = sched_current_process();
+        struct task_struct *caller = task_current_process();
         if (!caller) return -1;
         /// \brief Hold a reference across the permission check and the kill: the
         /// victim's parent could otherwise waitpid-reap and free the struct
         /// between the lookup and either dereference.
-        struct process *victim = process_find_ref((uint32_t)a0);
+        struct task_struct *victim = process_find_ref((uint32_t)a0);
         if (!victim) return -3; ///< \brief ESRCH
         if (caller->cred.euid != 0 && caller->cred.uid != victim->cred.uid) {
             process_put(victim);
@@ -1454,7 +1449,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         return 0;
     }
     case 169: {   ///< \brief sys_reboot — root-only (effective uid)
-        struct process *p = sched_current_process();
+        struct task_struct *p = task_current_process();
         if (!p || p->cred.euid != 0) return -1;
         if (a0 == 0) acpi_poweroff();
         else         acpi_reboot();
@@ -1483,8 +1478,8 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     /// process_mark_exited precisely when sched_kill defers, so that nothing can
     /// free the struct while this thread is still running with a pointer to it.
     /// That is why the teardown below has to be complete.
-    struct thread *t = sched_current();
-    if (t && t->kill_pending) {
+    struct task_struct *t = task_current();
+    if (t && (t->flags & TASK_F_KILL_PENDING)) {
         /// \brief process_kill left the process untouched so that nothing could free it
         /// while we were still running, so do the whole teardown here: fds,
         /// children, exit status.  130 = 128 + SIGINT, matching process_kill.

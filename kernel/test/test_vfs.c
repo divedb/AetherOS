@@ -26,7 +26,7 @@
 /// loses updates, and the test would then fail for its own reasons.
 static volatile int s_stress_done[VFS_STRESS_THREADS];
 static volatile int s_stress_errs[VFS_STRESS_THREADS];
-static struct thread *s_stress_thr[VFS_STRESS_THREADS];
+static struct task_struct *s_stress_thr[VFS_STRESS_THREADS];
 
 static void vfs_stress_thread(void *arg)
 {
@@ -87,11 +87,11 @@ static void test_vfs_concurrency(void)
         /// went quiet gets the NMI probe to say why.
         sched_report_timer_state();
         for (int i = 0; i < VFS_STRESS_THREADS; ++i) {
-            struct thread *t = s_stress_thr[i];
+            struct task_struct *t = s_stress_thr[i];
             serial_write("ktest:   stress thr");
             serial_write_dec((uint64_t)i);
             if (t) {
-                serial_write(" tid=");    serial_write_dec(t->tid);
+                serial_write(" tid=");    serial_write_dec(t->pid);
                 serial_write(" state=");  serial_write_dec((uint64_t)t->state);
                 serial_write(" on_cpu="); serial_write_dec((uint64_t)t->on_cpu);
                 serial_write(" locks=");  serial_write_dec((uint64_t)t->locks_held);

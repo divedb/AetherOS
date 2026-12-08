@@ -24,17 +24,24 @@
 
 #define THREAD_KSTACK_SIZE 65536ULL
 
-static uint32_t next_tid;
-static struct kmem_cache *thread_cache; ///< \brief first created by BSP sched_init
+/// \brief Kernel tasks get pids from a separate high-based counter so they
+/// can never collide with a process-table pid (task/pid.c's
+/// alloc_pid_locked, which stays below this base) — a shared space would
+/// let kill(2) hit a user task that happened to reuse a kernel task's
+/// number.
+#define KTHREAD_PID_BASE 0x40000000u
 
-static struct thread *alloc_thread(void)
+static uint32_t next_kthread_pid = KTHREAD_PID_BASE;
+static struct kmem_cache *task_cache; ///< \brief first created by BSP sched_init
+
+static struct task_struct *alloc_task(void)
 {
 	/// \brief Returns NULL rather than panicking: a user process can drive this from a
 	/// spawn loop, and halting the machine on a failed allocation turned an
 	/// unprivileged out-of-memory condition into a denial of service.  Every
 	/// caller propagates the NULL up to the syscall, which fails with -ENOMEM.
-	if (!thread_cache) thread_cache = kmem_cache_create("thread", sizeof(struct thread));
-	struct thread *t = kmem_cache_alloc(thread_cache);
+	if (!task_cache) task_cache = kmem_cache_create("task", sizeof(struct task_struct));
+	struct task_struct *t = kmem_cache_alloc(task_cache);
 	if (t == NULL) {
 		return NULL;
 	}
@@ -43,28 +50,38 @@ static struct thread *alloc_thread(void)
 	t->kstack_size = 0;
 	t->kstack_top  = 0;
 	t->state      = THREAD_READY;
-	t->tid        = next_tid++;
-	t->is_idle    = false;
-	t->is_user    = false;
+	t->pid        = next_kthread_pid++;
+	t->ppid       = 0;
+	t->flags      = TASK_F_KTHREAD;
 	t->cr3        = 0;
 	t->mm         = NULL;
 	t->run_next   = NULL;
 	t->wait_next  = NULL;
 	t->mutex_next = NULL;
-	t->on_waitq   = false;
 	t->locks_held = 0;
-	t->kill_pending = false;
 	t->on_cpu     = false;
-	/// \brief kmalloc does not zero, so these must be set explicitly.  `process` in
-	/// particular is read by sched_current_process() on every kernel thread;
-	/// left uninitialized it is a heap-garbage pointer that callers treat as a
-	/// live process (permission checks and vfs_resolve both dereference it).
-	t->process        = NULL;
 	t->sleep_next     = NULL;
 	t->sleep_deadline = 0;
 
+	/// \brief Process-side fields: kmalloc does not zero, so these must be set
+	/// explicitly even on kernel tasks — a garbage pointer in any of them
+	/// (cred, cwd, the wait queue) is a live-looking object to a path that
+	/// only checks the pointer, not the KTHREAD flag.
+	t->resident_pages   = 0;
+	t->exited           = false;
+	t->exit_status      = 0;
+	t->refs             = 0;
+	t->reaped           = false;
+	t->wait_queue       = NULL;
+	t->in_waitpid       = false;
+	t->in_console_read  = false;
+	t->cwd[0]           = '\0';
+	t->name[0]          = '\0';
+	fd_table_init(&t->fds);
+	cred_init(&t->cred, 0, 0);
+
 	/// \brief Point fpu at the first 16-byte-aligned byte of the slack buffer; see the
-	/// note in struct thread about independent member alignment.
+	/// note in struct task_struct about independent member alignment.
 	t->fpu = (uint8_t *)(((uintptr_t)t->fpu_area + 15U) & ~(uintptr_t)15U);
 
 	/// \brief A valid "freshly initialised FPU" FXSAVE image: all zero except the x87
@@ -80,9 +97,9 @@ static struct thread *alloc_thread(void)
 /// \brief Allocate the vmalloc'd kernel stack for a task, recording
 /// kstack/kstack_size/kstack_top.
 ///
-/// \param t Freshly allocated thread to grow a stack on.
+/// \param t Freshly allocated task to grow a stack on.
 /// \return true on success.
-static bool thread_alloc_kstack(struct thread *t)
+static bool task_alloc_kstack(struct task_struct *t)
 {
 	t->kstack_size = THREAD_KSTACK_SIZE;
 	t->kstack      = vmalloc_guarded(THREAD_KSTACK_SIZE);
@@ -93,13 +110,13 @@ static bool thread_alloc_kstack(struct thread *t)
 	return true;
 }
 
-struct thread *thread_create(thread_fn_t fn, void *arg)
+struct task_struct *thread_create(thread_fn_t fn, void *arg)
 {
-	struct thread *t = alloc_thread();
+	struct task_struct *t = alloc_task();
 	if (t == NULL) {
 		return NULL;
 	}
-	if (!thread_alloc_kstack(t)) {
+	if (!task_alloc_kstack(t)) {
 		kfree(t);
 		return NULL;
 	}
@@ -112,40 +129,40 @@ struct thread *thread_create(thread_fn_t fn, void *arg)
 	return t;
 }
 
-struct thread *thread_create_current(void)
+struct task_struct *thread_create_current(void)
 {
-	/// \brief Boot-time only (registering the running CPU as a thread), and there is no
+	/// \brief Boot-time only (registering the running CPU as a task), and there is no
 	/// way to continue without it.
-	struct thread *t = alloc_thread();
+	struct task_struct *t = alloc_task();
 	if (t == NULL) {
-		panic("thread: current-thread kmalloc failed");
+		panic("task: current-task kmalloc failed");
 	}
 	t->state = THREAD_RUNNING;
 	/// \brief rsp will be filled in by the first sched_tick invocation.
 	return t;
 }
 
-struct thread *thread_create_idle(void)
+struct task_struct *thread_create_idle(void)
 {
-	/// \brief Boot-time only, and the scheduler cannot run without an idle thread, so
+	/// \brief Boot-time only, and the scheduler cannot run without an idle task, so
 	/// failing here really is unrecoverable — unlike the user-driven paths.
-	struct thread *t = alloc_thread();
+	struct task_struct *t = alloc_task();
 	if (t == NULL) {
-		panic("thread: idle thread kmalloc failed");
+		panic("task: idle task kmalloc failed");
 	}
-	if (!thread_alloc_kstack(t)) {
-		panic("thread: idle stack kmalloc failed");
+	if (!task_alloc_kstack(t)) {
+		panic("task: idle stack kmalloc failed");
 	}
-	t->is_idle = true;
-	t->state   = THREAD_RUNNING;
+	t->flags |= TASK_F_IDLE;
+	t->state  = THREAD_RUNNING;
 
-	/// \brief Give the idle thread a real initial frame instead of leaving rsp at 0 to
-	/// be "set on first preemption".  That held only while an idle thread could
+	/// \brief Give the idle task a real initial frame instead of leaving rsp at 0 to
+	/// be "set on first preemption".  That held only while an idle task could
 	/// never be *dispatched* before it had first been switched away from: the
-	/// run queue always contained the current thread, so rq_take never came back
-	/// empty.  It does now -- every queued thread can be momentarily unavailable
+	/// run queue always contained the current task, so rq_take never came back
+	/// empty.  It does now -- every queued task can be momentarily unavailable
 	/// while it finishes switching off another CPU -- and dispatching an idle
-	/// thread with rsp == 0 makes the scheduler stub load RSP=0 and double-fault.
+	/// task with rsp == 0 makes the scheduler stub load RSP=0 and double-fault.
 	/// Entering here simply runs the idle loop, which is what the CPU would be
 	/// doing anyway.
 	t->rsp = arch_init_kernel_frame((void *)(uintptr_t)t->kstack_top,
@@ -153,32 +170,32 @@ struct thread *thread_create_idle(void)
 	return t;
 }
 
-struct thread *thread_create_user_ctx(struct mm *mm, const struct user_ctx *ctx)
+struct task_struct *thread_create_user_ctx(struct mm *mm, const struct user_ctx *ctx)
 {
-	struct thread *t = alloc_thread();
+	struct task_struct *t = alloc_task();
 	if (t == NULL) {
 		return NULL;
 	}
-	if (!thread_alloc_kstack(t)) {
+	if (!task_alloc_kstack(t)) {
 		kfree(t);
 		return NULL;
 	}
-	t->is_user    = true;
+	t->flags     &= ~TASK_F_KTHREAD;
 	t->mm         = mm;
 	t->cr3        = mm->pgd;
 
-	/// \brief Same 20-qword iretq frame as kernel threads, but with user
+	/// \brief Same 20-qword iretq frame as kernel tasks, but with user
 	/// selectors and every GP register the resumed context carries.
 	t->rsp = arch_init_user_frame((void *)(uintptr_t)t->kstack_top, ctx);
 
-	/// \brief NOT added to the run queue here.  The owning process must finish
-	/// initializing credentials/fds before making the thread runnable via
+	/// \brief NOT added to the run queue here.  The caller must finish
+	/// initializing credentials/fds before making the task runnable via
 	/// process_start(); otherwise the child can be scheduled on another CPU
 	/// and run with stale (root) credentials and no inherited fds.
 	return t;
 }
 
-struct thread *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
+struct task_struct *thread_create_user(uint64_t entry_rip, uint64_t user_rsp,
 	struct mm *mm)
 {
 	struct user_ctx ctx = { 0 };
@@ -194,36 +211,29 @@ void thread_yield(void)
 }
 
 /// \brief Make a fully-initialized process runnable.  Called only after credentials,
-/// fds, and name are set, so the thread never runs with stale state.
+/// fds, and name are set, so the task never runs with stale state.
 ///
 /// \param proc Process to operate on.
 /// \return No value.
-void process_start(struct process *proc)
+void process_start(struct task_struct *proc)
 {
-    if (proc && proc->thread) sched_add(proc->thread);
+    if (proc) sched_add(proc);
 }
 
-struct process *process_create_from_result(const elf_load_result_t *r)
+struct task_struct *process_create_from_result(const elf_load_result_t *r)
 {
-    struct process *proc = (struct process *)kmalloc(sizeof(struct process));
+    struct task_struct *proc = thread_create_user(r->entry, r->user_sp, r->mm);
     if (proc == NULL) {
-        serial_write("process: kmalloc failed\n");
+        serial_write("process: no memory for a task\n");
         mm_put(r->mm);
         return NULL;
     }
 
-    proc->cr3         = r->cr3;
-    proc->mm          = r->mm;   ///< \brief borrowed: the thread below owns the reference
+    /// \brief The task owns the mm reference (the reaper drops it after CR3
+    /// has switched away); everything else below is process state on the
+    /// same object.
     proc->resident_pages = r->pages;
-    proc->exited      = false;
-    proc->refs        = 0;
-    proc->reaped      = false;
-    proc->exit_status = 0;
-    proc->wait_queue  = NULL;
-    proc->in_waitpid      = false;
-    proc->in_console_read = false;
-    proc->name[0]     = '\0';
-    struct process *parent = sched_current_process();
+    struct task_struct *parent = task_current_process();
     proc->ppid        = parent ? parent->pid : 0;   ///< \brief 0 = spawned by the kernel
     if (parent && parent->cwd[0]) {
         strncpy(proc->cwd, parent->cwd, sizeof(proc->cwd) - 1);
@@ -231,7 +241,6 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     } else {
         proc->cwd[0] = '/'; proc->cwd[1] = '\0';
     }
-    fd_table_init(&proc->fds);
     /// \brief stdio: every process starts on the shared console.  A spawning parent
     /// replaces fd 0/1 with pipe ends after this (fd_install_at).  The console
     /// description is immortal, so installing and closing it is free.
@@ -239,14 +248,6 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     fd_install_at(&proc->fds, 1, console_file());
     fd_install_at(&proc->fds, 2, console_file());
     cred_init(&proc->cred, 0, 0);
-    proc->thread = thread_create_user(r->entry, r->user_sp, r->mm);
-    if (proc->thread == NULL) {
-        serial_write("process: no memory for a thread\n");
-        mm_put(r->mm);
-        kfree(proc);
-        return NULL;
-    }
-    proc->thread->process = proc;
 
     /// \brief Assign the pid and publish into the table atomically.  Publishing must
     /// succeed: a process that was started without a table slot was invisible to
@@ -254,13 +255,12 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     /// it at all rather than leaving a running orphan behind.
     if (!process_publish(proc)) {
         serial_write("process: table full\n");
-        /// \brief The thread was never made runnable, so nothing else can reach it.
-        /// The thread owns the address-space reference, so dropping it here
+        /// \brief The task was never made runnable, so nothing else can reach it.
+        /// The task owns the address-space reference, so dropping it here
         /// releases the space and every VMA, page table and mapped page.
-        mm_put(proc->thread->mm);
-        proc->thread->mm = NULL;
-        vfree_unpublished(proc->thread->kstack);
-        kfree(proc->thread);
+        mm_put(proc->mm);
+        proc->mm = NULL;
+        vfree_unpublished(proc->kstack);
         kfree(proc);
         return NULL;
     }
@@ -274,26 +274,17 @@ struct process *process_create_from_result(const elf_load_result_t *r)
     return proc;
 }
 
-struct process *process_create_fork(struct process *parent,
+struct task_struct *process_create_fork(struct task_struct *parent,
 	struct mm *child_mm, const struct user_ctx *ctx)
 {
-    struct process *proc = (struct process *)kmalloc(sizeof(struct process));
+    struct task_struct *proc = thread_create_user_ctx(child_mm, ctx);
     if (proc == NULL) {
-        serial_write("process: fork kmalloc failed\n");
+        serial_write("process: fork: no memory for a task\n");
         mm_put(child_mm);
         return NULL;
     }
 
-    proc->cr3         = child_mm->pgd;
-    proc->mm          = child_mm;   ///< \brief borrowed: the thread owns the reference
     proc->resident_pages = child_mm->resident;
-    proc->exited      = false;
-    proc->refs        = 0;
-    proc->reaped      = false;
-    proc->exit_status = 0;
-    proc->wait_queue  = NULL;
-    proc->in_waitpid      = false;
-    proc->in_console_read = false;
     proc->ppid        = parent->pid;
     proc->cred        = parent->cred;
     strncpy(proc->cwd, parent->cwd, sizeof(proc->cwd) - 1);
@@ -301,21 +292,11 @@ struct process *process_create_fork(struct process *parent,
     strncpy(proc->name, parent->name, sizeof(proc->name) - 1);
     proc->name[sizeof(proc->name) - 1] = '\0';
 
-    fd_table_init(&proc->fds);
     /// \brief Shared descriptions, not just numbers: the child gets a fresh
     /// reference on every open file, so a close in either process leaves the
-    /// other's descriptor — and a shared pipe end — alive.
+    /// other's descriptor — and a shared pipe end — alive.  (fd_table_init
+    /// already ran in alloc_task.)
     fd_table_clone(&proc->fds, &parent->fds);
-
-    proc->thread = thread_create_user_ctx(child_mm, ctx);
-    if (proc->thread == NULL) {
-        serial_write("process: fork: no memory for a thread\n");
-        process_close_all_fds(proc);
-        mm_put(child_mm);
-        kfree(proc);
-        return NULL;
-    }
-    proc->thread->process = proc;
 
     /// \brief Same publication contract as process_create_from_result: a
     /// process without a table slot could never be waited on or reaped, so
@@ -323,10 +304,9 @@ struct process *process_create_fork(struct process *parent,
     if (!process_publish(proc)) {
         serial_write("process: fork: table full\n");
         process_close_all_fds(proc);
-        mm_put(proc->thread->mm);
-        proc->thread->mm = NULL;
-        vfree_unpublished(proc->thread->kstack);
-        kfree(proc->thread);
+        mm_put(proc->mm);
+        proc->mm = NULL;
+        vfree_unpublished(proc->kstack);
         kfree(proc);
         return NULL;
     }
@@ -340,14 +320,14 @@ struct process *process_create_fork(struct process *parent,
     return proc;
 }
 
-struct process *process_create_from_elf(const void *elf_data, uint64_t size)
+struct task_struct *process_create_from_elf(const void *elf_data, uint64_t size)
 {
     elf_load_result_t result;
     if (!elf_load(elf_data, size, &result)) {
         serial_write("process: elf_load failed\n");
         return NULL;
     }
-    struct process *proc = process_create_from_result(&result);
+    struct task_struct *proc = process_create_from_result(&result);
     if (proc) process_start(proc);
     return proc;
 }

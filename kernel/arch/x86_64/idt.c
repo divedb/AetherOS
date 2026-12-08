@@ -111,7 +111,7 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 	 * downward within its cap, and resumes spurious faults.  False means
 	 * policy violation or OOM: fall through to the segfault kill. */
 	if (user_mode && frame->vector == 14U) {
-		struct process *proc = sched_current_process();
+		struct task_struct *proc = task_current_process();
 		if (proc != NULL && proc->mm != NULL &&
 			mm_fault(proc->mm, read_cr2(), frame->error_code,
 				frame->rsp)) {
@@ -152,14 +152,14 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 	serial_write("\n");
 
 	if (user_mode) {
-		struct process *proc = sched_current_process();
+		struct task_struct *proc = task_current_process();
 		if (proc) {
 			serial_write("segfault: killing pid=");
 			serial_write_dec(proc->pid);
 			serial_write("\n");
 			process_kill(proc);
 		}
-		struct thread *t = sched_current();
+		struct task_struct *t = task_current();
 		if (t) {
 			__asm__ volatile("cli" ::: "memory");
 			t->state = THREAD_DEAD;

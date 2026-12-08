@@ -39,12 +39,12 @@ void test_proc_run(void)
     KTEST_ASSERT(loaded);
     if (!loaded) return;
 
-    struct process *p = process_create_from_result(&r);
+    struct task_struct *p = process_create_from_result(&r);
     KTEST_ASSERT(p != NULL);
     if (!p) return;
 
     uint32_t pid = p->pid;
-    struct thread *t = p->thread;
+    struct task_struct *t = p;
 
     KTEST_ASSERT(pid != 0);
     /// \brief Created from a kernel thread, which owns no process, so there is no
@@ -54,13 +54,13 @@ void test_proc_run(void)
     KTEST_ASSERT(p->ppid == 0);
     /// \brief find_ref returns the same struct and takes a reference; drop it straight
     /// away so the reap below is not deferred.
-    struct process *found = process_find_ref(pid);
+    struct task_struct *found = process_find_ref(pid);
     KTEST_ASSERT(found == p);
     process_put(found);
     /// \brief process_start() was not called, so the thread is parked off the runqueue
     /// and the scheduler's deferred reaper will never see it.
     KTEST_ASSERT(t != NULL);
-    KTEST_ASSERT(t->is_user);
+    KTEST_ASSERT(t->mm != NULL);
 
     /// \brief First reap releases the table slot and frees the struct.
     process_reap(p);
@@ -82,12 +82,12 @@ void test_proc_run(void)
     {
         elf_load_result_t r2;
         KTEST_ASSERT(elf_load(hello_elf_start, size, &r2));
-        struct process *p2 = process_create_from_result(&r2);
+        struct task_struct *p2 = process_create_from_result(&r2);
         KTEST_ASSERT(p2 != NULL);
         uint32_t pid2 = p2->pid;
-        struct thread *t2 = p2->thread;
+        struct task_struct *t2 = p2;
 
-        struct process *held = process_find_ref(pid2);
+        struct task_struct *held = process_find_ref(pid2);
         KTEST_ASSERT(held == p2);
 
         /// \brief Reap while the reference is outstanding: the slot goes, the memory
@@ -96,12 +96,17 @@ void test_proc_run(void)
         KTEST_ASSERT(!process_exists(pid2));
         KTEST_ASSERT(held->pid == pid2);   ///< \brief would be freed memory before
 
-        /// \brief Last reference: this is what actually frees it.
+        /// \brief Last reference alone does not free it: this task is parked, so
+        /// the scheduler reaper will never release its stack and the merged
+        /// struct waits for TASK_F_STACK_FREED too.  Drop the ref, then do the
+        /// reaper's half by hand.
         process_put(held);
         KTEST_ASSERT(!process_exists(pid2));
 
-        /// \brief Release what the parked thread owns, since nothing else will.
+        /// \brief Release what the parked task owns, since nothing else will.
         mm_put(t2->mm);
+        vfree_unpublished(t2->kstack);
+        task_release_stack(t2);   ///< \brief frees the struct: reaped && refs==0
     }
 
     /// \brief Release what the parked thread owns, since nothing else will.
@@ -117,7 +122,7 @@ void test_proc_run(void)
     if (vfs_file_size("/hello.txt", NULL) != UINT64_MAX) {
         bool all_opened = true;
         for (int i = 0; i < 64; i++) {
-            struct process holder;
+            struct task_struct holder;
             fd_table_init(&holder.fds);
             vfs_file_t *f = NULL;
             if (vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &f) != 0) {
@@ -139,7 +144,7 @@ void test_proc_run(void)
     /// read() served it keyboard input instead of the network (wget read the
     /// keyboard).  Assert the floor for all three kinds.
     {
-        struct process holder;
+        struct task_struct holder;
         fd_table_init(&holder.fds);
         vfs_file_t *sfd_f = sock_file_create();
         KTEST_ASSERT(sfd_f != NULL);
@@ -167,12 +172,12 @@ void test_proc_run(void)
     /// every slot, then check the next creation is refused outright — and that it
     /// does not leak the address space it was handed.
     {
-        struct process *filler[MAX_PROCS_TEST];
+        struct task_struct *filler[MAX_PROCS_TEST];
         int made = 0;
         for (; made < MAX_PROCS_TEST; ++made) {
             elf_load_result_t fr;
             if (!elf_load(hello_elf_start, size, &fr)) break;
-            struct process *fp = process_create_from_result(&fr);
+            struct task_struct *fp = process_create_from_result(&fr);
             if (fp == NULL) break;
             filler[made] = fp;
         }
@@ -187,7 +192,7 @@ void test_proc_run(void)
         for (int attempt = 0; attempt < 4; ++attempt) {
             elf_load_result_t xr;
             if (!elf_load(hello_elf_start, size, &xr)) break;
-            struct process *extra = process_create_from_result(&xr);
+            struct task_struct *extra = process_create_from_result(&xr);
             KTEST_ASSERT(extra == NULL);
             if (extra != NULL) {
                 /// \brief Would-be regression: clean up so later suites still run.
@@ -202,7 +207,7 @@ void test_proc_run(void)
             }
         }
         for (int i = 0; i < made; ++i) {
-            struct thread *ft = filler[i]->thread;
+            struct task_struct *ft = filler[i];
             mm_put(ft->mm);
             process_mark_exited(filler[i], 0);
             process_reap(filler[i]);

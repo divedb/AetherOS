@@ -9,59 +9,59 @@
 /// \brief The round-robin preemptive scheduler: run queue, sleep list, and
 /// the blocking/waking contract every other subsystem builds on.
 ///
-/// Threads are preempted by the per-CPU APIC timer (~1 kHz) and yield
+/// Tasks are preempted by the per-CPU APIC timer (~1 kHz) and yield
 /// voluntarily through SCHED_YIELD(); both paths enter the same C core
 /// (schedule) from the sched_asm.asm stubs, which save the GP registers
-/// and switch stacks.  A thread that blocks marks itself THREAD_BLOCKED
+/// and switch stacks.  A task that blocks marks itself THREAD_BLOCKED
 /// and parks off the run queue; only an explicit wakeup (sched_wake, a
 /// sleep deadline, or the deferred reaper) makes it runnable again.
 
-struct thread;
-struct process;
+struct task_struct;
 
-/// \brief Initialize the scheduler on the BSP and register it as thread 0.
+/// \brief Initialize the scheduler on the BSP and register it as task 0.
 void sched_init(void);
 
-/// \brief Make a newly created thread runnable.
+/// \brief Make a newly created task runnable.
 ///
-/// Boot-time and thread_create() path only: the thread must be fully
+/// Boot-time and thread_create() path only: the task must be fully
 /// initialized before it can be dispatched on any CPU.
-/// \param t  the thread to enqueue; must not be on any queue.
-void sched_add(struct thread *t);
+/// \param t  the task to enqueue; must not be on any queue.
+void sched_add(struct task_struct *t);
 
-/// \brief The thread currently executing on this CPU.
-/// \return the current thread (the BSP is thread 0); never NULL after
+/// \brief The task currently executing on this CPU.
+/// \return the current task (the BSP is task 0); never NULL after
 ///         sched_init().
-struct thread *sched_current(void);
+struct task_struct *task_current(void);
 
-/// \brief The process owning the current thread.
-/// \return the owning process, or NULL for a kernel thread with no process.
-struct process *sched_current_process(void);
+/// \brief The current task if it is a user process — i.e. it has an
+/// address space — or NULL for kernel tasks.
+/// \return the current user task, or NULL for a kernel task.
+struct task_struct *task_current_process(void);
 
-/// \brief Make a blocked thread runnable again.
+/// \brief Make a blocked task runnable again.
 ///
-/// Only a THREAD_BLOCKED thread is promoted (to READY and the run queue);
-/// a thread in any other state — already runnable, or dead — is left
+/// Only a THREAD_BLOCKED task is promoted (to READY and the run queue);
+/// a task in any other state — already runnable, or dead — is left
 /// alone.  DEAD is terminal precisely so that a late wakeup from a mutex,
 /// a wait queue, or an exit notification cannot resurrect a corpse.
-/// \param t  the thread to wake.
-/// \return true if this call promoted the thread; false if it took no
+/// \param t  the task to wake.
+/// \return true if this call promoted the task; false if it took no
 ///         effect, which a caller that must not lose the wakeup
 ///         (mutex_unlock) uses to try the next waiter.
-bool sched_wake(struct thread *t);
+bool sched_wake(struct task_struct *t);
 
-/// \brief Terminate a thread wherever it is: running, READY, sleeping,
+/// \brief Terminate a task wherever it is: running, READY, sleeping,
 /// or blocked.
 ///
-/// THREAD_DEAD is terminal — the thread never executes again.  A thread
+/// THREAD_DEAD is terminal — the task never executes again.  A task
 /// killed while holding a kernel lock is flagged instead of stopped
 /// (releasing the lock on its behalf would publish half-finished state),
 /// and dies at its next syscall return; the caller must not tear down
-/// anything the thread is still using until then.
+/// anything the task is still using until then.
 /// \param t  the victim.
-/// \return true if the thread is dead on return; false if the kill was
+/// \return true if the task is dead on return; false if the kill was
 ///         deferred because it holds a kernel lock.
-bool sched_kill(struct thread *t);
+bool sched_kill(struct task_struct *t);
 
 /// \brief IDT vector of the voluntary reschedule entry point.
 ///

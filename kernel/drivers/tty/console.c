@@ -50,8 +50,8 @@ static int64_t console_file_read(vfs_file_t *f, void *buf, uint32_t count)
     uint8_t *p = (uint8_t *)buf;
     uint32_t n = 0;
     /// \brief Announce that this process owns the console, so an ancestor polling for
-    /// Ctrl+C does not mistake it for a job to kill (see struct process).
-    struct process *self = sched_current_process();
+    /// Ctrl+C does not mistake it for a job to kill (see struct task_struct).
+    struct task_struct *self = task_current_process();
     if (self) self->in_console_read = true;
     while (n < count) {
         __asm__ volatile("sti" ::: "memory");   ///< \brief allow timer IRQ so int $SCHED_YIELD_VECTOR yields

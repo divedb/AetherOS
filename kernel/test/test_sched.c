@@ -92,7 +92,7 @@ static mutex_t test_mutex = MUTEX_INIT;
 static volatile uint32_t mutex_iters[2];
 static volatile uint32_t mutex_inside;      ///< \brief threads inside the critical section
 static volatile uint32_t mutex_overlap;     ///< \brief times that count exceeded 1
-static struct thread *mutex_thr[2];
+static struct task_struct *mutex_thr[2];
 
 static void mutex_thread(void *arg)
 {
@@ -365,10 +365,10 @@ void test_sched_run(void)
 		serial_write(" inside=");  serial_write_dec(mutex_inside);
 		serial_write("\n");
 		for (int i = 0; i < 2; ++i) {
-			struct thread *t = mutex_thr[i];
+			struct task_struct *t = mutex_thr[i];
 			serial_write("ktest:   thr"); serial_write_dec((uint64_t)i);
 			if (t) {
-				serial_write(" tid=");    serial_write_dec(t->tid);
+				serial_write(" tid=");    serial_write_dec(t->pid);
 				serial_write(" state=");  serial_write_dec((uint64_t)t->state);
 				serial_write(" on_cpu="); serial_write_dec((uint64_t)t->on_cpu);
 				serial_write(" locks=");  serial_write_dec((uint64_t)t->locks_held);
@@ -377,12 +377,12 @@ void test_sched_run(void)
 		}
 		serial_write("ktest:   mutex locked=");
 		serial_write_dec(test_mutex.locked);
-		serial_write(" owner_tid=");
-		serial_write_dec(test_mutex.owner ? (uint64_t)test_mutex.owner->tid : 9999);
+		serial_write(" owner_pid=");
+		serial_write_dec(test_mutex.owner ? (uint64_t)test_mutex.owner->pid : 9999);
 		serial_write(" waiters=");
 		uint32_t nw = 0;
-		for (struct thread *w = test_mutex.waiters; w && nw < 8; w = w->mutex_next, ++nw) {
-			serial_write("tid"); serial_write_dec((uint64_t)w->tid); serial_write(" ");
+		for (struct task_struct *w = test_mutex.waiters; w && nw < 8; w = w->mutex_next, ++nw) {
+			serial_write("tid"); serial_write_dec((uint64_t)w->pid); serial_write(" ");
 		}
 		if (nw == 0) serial_write("(none)");
 		serial_write("\n");
@@ -427,7 +427,7 @@ void test_sched_run(void)
 	sleeper_cycles = 0;
 
 	__asm__ volatile("sti" ::: "memory");
-	struct thread *victim = thread_create(sleeper_victim, NULL);
+	struct task_struct *victim = thread_create(sleeper_victim, NULL);
 	KTEST_ASSERT(victim != NULL);
 	/// \brief One completed park-and-wake cycle proves the victim really sleeps.
 	KTEST_WAIT_MS(sleeper_cycles >= 1U, KTEST_WAIT_WW);
@@ -537,12 +537,12 @@ KTEST_ASSERT(ticks_delta < 500U);
 	defer_ready = defer_release = defer_done = 0;
 
 	__asm__ volatile("sti" ::: "memory");
-	struct thread *holder = thread_create(defer_victim, NULL);
+	struct task_struct *holder = thread_create(defer_victim, NULL);
 	KTEST_ASSERT(holder != NULL);
 	KTEST_WAIT_MS(defer_ready, KTEST_WAIT_WW);
 	/// \brief The victim is holding defer_mutex at this point.
 	KTEST_ASSERT(sched_kill(holder) == false);   ///< \brief deferred
-	KTEST_ASSERT(holder->kill_pending);
+	KTEST_ASSERT((holder->flags & TASK_F_KILL_PENDING));
 	KTEST_ASSERT(holder->state != THREAD_DEAD);  ///< \brief still alive to unlock
 
 	defer_release = 1U;
@@ -564,7 +564,7 @@ KTEST_ASSERT(ticks_delta < 500U);
 		__asm__ volatile("sti" ::: "memory");
 		for (uint32_t i = 0; i < 4U; ++i) {
 			get_page(ref_page);
-			struct thread *worker = thread_create(page_refs_worker, ref_page);
+			struct task_struct *worker = thread_create(page_refs_worker, ref_page);
 			KTEST_ASSERT(worker != NULL);
 			if (worker != NULL) {
 				++launched;

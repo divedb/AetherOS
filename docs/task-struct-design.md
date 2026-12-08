@@ -468,18 +468,21 @@ File moves first (pure renames keep diffs readable), then the struct
 merge, then behavior. Every stage must build under `-Werror` and run
 the same ktests.
 
-**Stage 0 — headers/dirs, no code change.**
+**Stage 0 — headers/dirs, no code change.** *(implemented)*
 Create `kernel/task/` and `kernel/sched/`; `git mv` sched.{c,h}→sched/,
 fd.{c,h}→fs/file.{c,h}; split process.c into task/{fork,exit,pid}.c and
 thread.c into task/fork.c + arch/x86_64/process.c — still operating on
 `struct process`/`struct thread`. Makefile + include updates only.
 *Validate:* full build; `make test` + `make userland-test`.
 
-**Stage 1 — mechanical struct merge.**
+**Stage 1 — mechanical struct merge.** *(implemented)*
 `struct thread` becomes `struct task_struct`; `struct process` fields
 fold in; `t->process`/`proc->thread` deleted; `sched_current_process()`
-→ task accessor; `is_user` → `mm != NULL`; flags bits for
-idle/kthread/waitq/kill_pending; merge `tid`/`pid` into `pid`.
+→ `task_current_process()`; `is_user` → `mm != NULL`; flags bits for
+idle/kthread/waitq/kill_pending/stack_freed; merge `tid`/`pid` into
+`pid` (kernel tasks take ids from a separate high counter, never the
+table).  Struct free requires `reaped && refs==0 && stack_freed` — the
+last of process_reap/process_put/task_release_stack to run frees.
 *No behavior change* — same allocation sites, same lists, same locks.
 *Validate:* build; test_sched, test_proc, test_userspace, test_vfs;
 `make test`, `BOOT_TEST_USB=1 make test`, `make userland-test` — spawn/

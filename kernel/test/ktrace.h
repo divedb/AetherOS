@@ -29,21 +29,21 @@
 /// Every event carries two payload words whose meaning is per event and
 /// noted on each enumerator; `tN` in those notes is a thread id.
 enum ktrace_ev {
-    KTRACE_DISPATCH = 1,   ///< Context switch: a = cur tid, b = next tid.
-    KTRACE_REQUEUE = 2,    ///< Preempted while RUNNING: a = tid, re-enqueued READY.
-    KTRACE_REAPSET = 3,    ///< Dead cur parked for the reaper: a = tid.
-    KTRACE_SLEEPWAKE = 4,  ///< Sleep deadline promoted a sleeper: a = tid.
-    KTRACE_OFFCPU = 5,     ///< sched_finish_switch cleared on_cpu: a = prev tid.
-    KTRACE_WAKE = 6,       ///< sched_wake result: a = tid, b = 1 promoted / 0 not.
-    KTRACE_KILL = 7,       ///< sched_kill began on: a = tid.
-    KTRACE_MENQ = 8,       ///< Linked onto a mutex waiter list: a = tid.
-    KTRACE_MTAKEN = 9,     ///< Acquired a mutex: a = owner tid.
-    KTRACE_MREL = 10,      ///< Released a mutex: a = releasing owner tid.
-    KTRACE_MPOP = 11,      ///< Popped from a mutex waiter list: a = tid.
-    KTRACE_TEXIT = 12,     ///< thread_exit entered: a = tid.
-    KTRACE_SLEEP = 13,     ///< sched_sleep_ms began: a = tid, b = ms.
-    KTRACE_RQTAKE = 14,    ///< Popped from the run queue: a = tid.
-    KTRACE_RQADD = 15,     ///< Pushed to the run queue: a = tid.
+    KTRACE_DISPATCH = 1,   ///< Context switch: a = cur pid, b = next pid.
+    KTRACE_REQUEUE = 2,    ///< Preempted while RUNNING: a = pid, re-enqueued READY.
+    KTRACE_REAPSET = 3,    ///< Dead cur parked for the reaper: a = pid.
+    KTRACE_SLEEPWAKE = 4,  ///< Sleep deadline promoted a sleeper: a = pid.
+    KTRACE_OFFCPU = 5,     ///< sched_finish_switch cleared on_cpu: a = prev pid.
+    KTRACE_WAKE = 6,       ///< sched_wake result: a = pid, b = 1 promoted / 0 not.
+    KTRACE_KILL = 7,       ///< sched_kill began on: a = pid.
+    KTRACE_MENQ = 8,       ///< Linked onto a mutex waiter list: a = pid.
+    KTRACE_MTAKEN = 9,     ///< Acquired a mutex: a = owner pid.
+    KTRACE_MREL = 10,      ///< Released a mutex: a = releasing owner pid.
+    KTRACE_MPOP = 11,      ///< Popped from a mutex waiter list: a = pid.
+    KTRACE_TEXIT = 12,     ///< thread_exit entered: a = pid.
+    KTRACE_SLEEP = 13,     ///< sched_sleep_ms began: a = pid, b = ms.
+    KTRACE_RQTAKE = 14,    ///< Popped from the run queue: a = pid.
+    KTRACE_RQADD = 15,     ///< Pushed to the run queue: a = pid.
 };
 
 /// \brief Record one event.

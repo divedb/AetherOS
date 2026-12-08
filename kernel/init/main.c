@@ -247,7 +247,7 @@ void kernel_main(const struct os_boot_info *boot_info)
 			/// whole-image read (and its 4 MiB cap) is gone.
 			elf_load_result_t r;
 			if (elf_load_node(lfd->node, &r)) {
-				struct process *lp = process_create_from_result(&r);
+				struct task_struct *lp = process_create_from_result(&r);
 				if (lp) {
 					process_start(lp);
 					launched = true;

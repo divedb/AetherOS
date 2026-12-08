@@ -323,7 +323,7 @@ bool vfs_init(void)
 
 const cred_t *vfs_cred_current(void)
 {
-    struct process *p = sched_current_process();
+    struct task_struct *p = task_current_process();
     return p ? &p->cred : NULL;
 }
 
@@ -355,7 +355,7 @@ static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir
         strncpy(tmp, src, sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = '\0';
     } else {
-        struct process *proc = sched_current_process();
+        struct task_struct *proc = task_current_process();
         const char *cwd = proc ? proc->cwd : s_kernel_cwd;
         if (strlen(cwd) + 1 + strlen(src) >= sizeof(tmp)) return -VFS_ENAMETOOLONG;
         strncpy(tmp, cwd, sizeof(tmp) - 1);
@@ -1388,7 +1388,7 @@ int vfs_chdir(const char *path, const cred_t *cred)
     if (r == 0 && strlen(abuf) >= sizeof(s_kernel_cwd)) r = -VFS_ENAMETOOLONG;
     if (r) return r;
 
-    struct process *proc = sched_current_process();
+    struct task_struct *proc = task_current_process();
     char *cwd = proc ? proc->cwd : s_kernel_cwd;
     strncpy(cwd, abuf, sizeof(s_kernel_cwd) - 1);
     cwd[sizeof(s_kernel_cwd) - 1] = '\0';
@@ -1408,7 +1408,7 @@ void vfs_dcache_stats(uint32_t *entries, uint64_t *lookups, uint64_t *hits,
 int vfs_getcwd(char *buf, uint32_t size)
 {
     if (!buf || size == 0) return -VFS_EINVAL;
-    struct process *proc = sched_current_process();
+    struct task_struct *proc = task_current_process();
     const char *cwd = proc ? proc->cwd : s_kernel_cwd;
     strncpy(buf, cwd, size - 1);
     buf[size - 1] = '\0';

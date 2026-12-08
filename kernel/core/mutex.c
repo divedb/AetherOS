@@ -26,7 +26,7 @@ void mutex_lock(mutex_t *m)
 	/// already linked and wakeable there.
 	uint64_t flags = spinlock_acquire_irqsave(&m->lock);
 	while (m->locked) {
-		struct thread *cur = sched_current();
+		struct task_struct *cur = task_current();
 		/// \brief Add to wait list and mark blocked.  mutex_next, not wait_next: the
 		/// latter belongs to the process wait queue, and one shared pointer
 		/// between the two lists truncates whichever was linked first.
@@ -41,7 +41,7 @@ void mutex_lock(mutex_t *m)
 		cur->mutex_next = m->waiters;
 		m->waiters      = cur;
 		cur->state      = THREAD_BLOCKED;
-		ktrace(KTRACE_MENQ, cur->tid, 0);
+		ktrace(KTRACE_MENQ, cur->pid, 0);
 		spinlock_release_irqrestore(&m->lock, flags);
 
 		/// \brief Disable interrupts so the timer cannot preempt between here
@@ -62,9 +62,9 @@ void mutex_lock(mutex_t *m)
 		flags = spinlock_acquire_irqsave(&m->lock);
 	}
 	m->locked = true;
-	m->owner  = sched_current();
+	m->owner  = task_current();
 	if (m->owner) m->owner->locks_held++;
-	ktrace(KTRACE_MTAKEN, m->owner ? m->owner->tid : 0, 0);
+	ktrace(KTRACE_MTAKEN, m->owner ? m->owner->pid : 0, 0);
 	spinlock_release_irqrestore(&m->lock, flags);
 }
 
@@ -76,7 +76,7 @@ void mutex_unlock(mutex_t *m)
 	uint64_t flags = spinlock_acquire_irqsave(&m->lock);
 	m->locked = false;
 	if (m->owner && m->owner->locks_held > 0) m->owner->locks_held--;
-	ktrace(KTRACE_MREL, m->owner ? m->owner->tid : 0, 0);
+	ktrace(KTRACE_MREL, m->owner ? m->owner->pid : 0, 0);
 	m->owner  = NULL;
 	/// \brief Hand the lock on to a waiter that will actually re-test it.
 	/// Popping exactly one waiter and calling sched_wake was not enough:
@@ -88,10 +88,10 @@ void mutex_unlock(mutex_t *m)
 	/// Each woken thread re-tests `while (m->locked)` and re-queues itself if it
 	/// loses the race, so waking more than strictly necessary is safe.
 	while (m->waiters != NULL) {
-		struct thread *woken = m->waiters;
+		struct task_struct *woken = m->waiters;
 		m->waiters        = woken->mutex_next;
 		woken->mutex_next = NULL;
-		ktrace(KTRACE_MPOP, woken->tid, 0);
+		ktrace(KTRACE_MPOP, woken->pid, 0);
 		spinlock_release_irqrestore(&m->lock, flags);
 
 		bool made_runnable = sched_wake(woken);
@@ -113,7 +113,7 @@ bool mutex_try_lock(mutex_t *m)
 		return false;
 	}
 	m->locked = true;
-	m->owner  = sched_current();
+	m->owner  = task_current();
 	if (m->owner) m->owner->locks_held++;
 	spinlock_release_irqrestore(&m->lock, flags);
 	return true;
