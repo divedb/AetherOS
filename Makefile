@@ -1,5 +1,7 @@
 BUILD_DIR := build
 BOOT_BUILD := $(BUILD_DIR)/boot
+BOOT_DIR := boot/x86_64/uefi
+BOOT_LDS := $(BOOT_DIR)/linker.ld
 KERNEL_BUILD := $(BUILD_DIR)/kernel
 ESP_DIR := $(BUILD_DIR)/esp
 
@@ -17,7 +19,7 @@ KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -Ikernel
 BOOT_CFLAGS := $(COMMON_CFLAGS) -fpic -fshort-wchar -maccumulate-outgoing-args
 
 KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
-BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T boot/x86_64/uefi/linker.ld
+BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T $(BOOT_LDS)
 
 KERNEL_C_SRCS := \
 	kernel/init/main.c \
@@ -124,10 +126,10 @@ KERNEL_ASM_SRCS := \
 	user/shell/shell_blob.asm
 
 BOOT_C_SRCS := \
-	boot/x86_64/uefi/main.c \
-	boot/x86_64/uefi/platform.c \
-	boot/x86_64/uefi/elf.c \
-	boot/x86_64/uefi/paging.c
+	$(BOOT_DIR)/main.c \
+	$(BOOT_DIR)/platform.c \
+	$(BOOT_DIR)/elf.c \
+	$(BOOT_DIR)/paging.c
 
 TRAMPOLINE_BIN := $(BUILD_DIR)/smp_trampoline.bin
 HELLO_ELF := $(BUILD_DIR)/hello.elf
@@ -176,7 +178,7 @@ check-deps:
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(@D)
-	$(CC) $(if $(filter boot/%,$<),$(BOOT_CFLAGS),$(KERNEL_CFLAGS)) -MMD -MP -c $< -o $@
+	$(CC) $(if $(filter $(BOOT_DIR)/%,$<),$(BOOT_CFLAGS),$(KERNEL_CFLAGS)) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/%.o: %.asm
 	@mkdir -p $(@D)
@@ -277,7 +279,7 @@ $(KERNEL_BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld
 	@mkdir -p $(@D)
 	$(LD) $(KERNEL_LDFLAGS) -o $@ $(KERNEL_OBJS)
 
-$(BOOT_BUILD)/bootloader.so: $(BOOT_OBJS) boot/x86_64/uefi/linker.ld
+$(BOOT_BUILD)/bootloader.so: $(BOOT_OBJS) $(BOOT_LDS)
 	@mkdir -p $(@D)
 	$(LD) $(BOOT_LDFLAGS) -o $@ $(BOOT_OBJS)
 
