@@ -1,5 +1,5 @@
 #include "mm/vmalloc.h"
-#include "core/sched/sched.h"
+#include "sched/sched.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -7,7 +7,7 @@
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/nmi_probe.h"
 #include "arch/x86_64/smp.h"
-#include "core/process.h"
+#include "task/task.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/tss.h"
@@ -16,7 +16,7 @@
 #include "mm/heap.h"
 #include "mm/mm.h"
 #include "mm/vmm.h"
-#include "core/sched/thread.h"
+#include "task/task.h"
 #include "core/spinlock.h"
 #include "test/ktrace.h"
 

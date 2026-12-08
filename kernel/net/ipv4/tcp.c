@@ -9,7 +9,7 @@
 
 #include "lib/string.h"
 #include "mm/heap.h"
-#include "core/sched/sched.h"
+#include "sched/sched.h"
 #include "core/spinlock.h"
 
 /// \brief TCP header

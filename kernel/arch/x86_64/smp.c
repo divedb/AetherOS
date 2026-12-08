@@ -13,7 +13,7 @@
 #include "drivers/tty/serial.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
-#include "core/sched/sched.h"
+#include "sched/sched.h"
 #include "syscall/syscall.h"
 
 /// \brief Physical address of the AP startup trampoline.

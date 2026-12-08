@@ -6,8 +6,8 @@
 #include "drivers/input/input.h"
 #include "drivers/tty/serial.h"
 #include "fs/vfs.h"
-#include "core/process.h"
-#include "core/sched/sched.h"
+#include "task/task.h"
+#include "sched/sched.h"
 #include "core/spinlock.h"
 
 /// \brief The console as an open file description.  Reading it is the tty input path

@@ -1,5 +1,5 @@
-#ifndef KERNEL_PROC_FD_H
-#define KERNEL_PROC_FD_H
+#ifndef KERNEL_FS_FILE_H
+#define KERNEL_FS_FILE_H
 
 #include <stdbool.h>
 #include <stdint.h>

@@ -12,8 +12,8 @@
 #include "fs/pagecache/pagecache.h"
 #include "lib/string.h"
 #include "mm/heap.h"
-#include "core/process.h"
-#include "core/sched/sched.h"
+#include "task/task.h"
+#include "sched/sched.h"
 #include "core/mutex.h"
 #include "core/spinlock.h"
 

@@ -31,6 +31,7 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/smp.c \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
+	kernel/arch/x86_64/process.c \
 	kernel/block/gpt.c \
 	kernel/drivers/block/ramblk.c \
 	kernel/drivers/tty/console.c \
@@ -76,11 +77,12 @@ KERNEL_C_SRCS := \
 	kernel/net/core/socket.c \
 	kernel/net/ipv4/tcp.c \
 	kernel/net/ipv4/udp.c \
-	kernel/fs/fd.c \
+	kernel/fs/file.c \
 	kernel/fs/pipe.c \
-	kernel/core/process.c \
-	kernel/core/sched/sched.c \
-	kernel/core/sched/thread.c \
+	kernel/task/pid.c \
+	kernel/task/exit.c \
+	kernel/task/fork.c \
+	kernel/sched/core.c \
 	kernel/core/cred.c \
 	kernel/core/mutex.c \
 	kernel/core/spinlock.c \

@@ -8,9 +8,9 @@
 #include "mm/mm.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"
-#include "core/process.h"
-#include "core/sched/sched.h"
-#include "core/sched/thread.h"
+#include "task/task.h"
+#include "sched/sched.h"
+#include "task/task.h"
 
 #define IDT_INTERRUPT_GATE 0x8eU
 #define KERNEL_CODE_SELECTOR 0x08U

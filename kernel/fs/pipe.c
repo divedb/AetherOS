@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 #include "lib/string.h"
-#include "core/sched/sched.h"
+#include "sched/sched.h"
 #include "core/spinlock.h"
 
 #define PIPE_BUF  4096

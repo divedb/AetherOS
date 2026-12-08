@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/sched/sched.h"
+#include "sched/sched.h"
 #include "core/spinlock.h"
 
 static tcp_conn_t *s_socks[MAX_SOCKETS];

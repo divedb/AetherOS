@@ -3,8 +3,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "core/sched/sched.h"
-#include "core/sched/thread.h"
+#include "sched/sched.h"
+#include "task/task.h"
 #include "core/spinlock.h"
 #include "test/ktrace.h"
 

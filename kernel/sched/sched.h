@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/// \file kernel/core/sched/sched.h
+/// \file kernel/sched/sched.h
 ///
 /// \brief The round-robin preemptive scheduler: run queue, sleep list, and
 /// the blocking/waking contract every other subsystem builds on.

@@ -14,11 +14,11 @@
 #include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
-#include "fs/fd.h"
-#include "core/process.h"
-#include "core/sched/thread.h"
+#include "fs/file.h"
+#include "task/task.h"
+#include "task/task.h"
 
-/// \brief Must match MAX_PROCS in core/process.c, which does not export it.
+/// \brief Must match MAX_PROCS in task/pid.c, which does not export it.
 #define MAX_PROCS_TEST 64
 
 extern const uint8_t hello_elf_start[];
