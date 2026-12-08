@@ -5,7 +5,7 @@ section .text
 extern sched_tick
 extern sched_finish_switch
 extern sched_yield_tick
-extern thread_exit
+extern task_exit
 
 ; ---- APIC timer ISR (vector 0x20) ---------------------------------------
 ;
@@ -91,13 +91,14 @@ SCHED_ENTRY sched_yield_isr, sched_yield_tick
 ;
 ; Called as the initial RIP of a newly created thread (via iretq).
 ; On entry: rdi = arg, rsi = fn  (restored from initial stack frame)
-; Calls fn(arg), then thread_exit.
+; Calls fn(arg), then task_exit(0).
 ;
 global thread_run_trampoline
 thread_run_trampoline:
     xor rbp, rbp        ; clear frame pointer for stack walks
     call rsi            ; fn(arg): rdi already holds arg
-    call thread_exit    ; fn returned — exit gracefully
+    xor edi, edi        ; status = 0 for a returned kernel fn
+    call task_exit      ; fn returned — exit gracefully
 .hang:
     hlt
     jmp .hang

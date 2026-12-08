@@ -125,6 +125,20 @@ void process_close_all_fds(struct task_struct *proc)
     files_put(f);
 }
 
+/// \brief Drop the task's filesystem context — do_exit's exit_fs.  Same
+/// atomic-swap rule as process_close_all_fds: a second caller sees NULL.
+/// Runs on the exiting task itself (or on an already-dead victim from
+/// process_kill — the swap means it can never run again).
+///
+/// \param proc Process to operate on.
+/// \return No value.
+static void task_drop_fs(struct task_struct *proc)
+{
+    if (!proc) return;
+    fs_struct_t *fs = __atomic_exchange_n(&proc->fs, NULL, __ATOMIC_SEQ_CST);
+    fs_put(fs);
+}
+
 /// \brief A process whose parent is gone can never be collected by waitpid — sys_waitpid
 /// only accepts the recorded parent — so it is safe to free unilaterally.  Called
 /// from the scheduler's deferred reaper, once the task is off its own stack.
@@ -151,17 +165,7 @@ void process_kill(struct task_struct *proc)
     /// inside it left the filesystem mutex held forever, wedging every other
     /// process on the machine.  Do the teardown while still runnable, then die.
     if (proc == task_current()) {
-        process_close_all_fds(proc);
-        process_orphan_children(proc);
-        process_mark_exited(proc, 130);   ///< \brief 128 + SIGINT
-        process_reap_if_orphaned(proc);
-
-        /// \brief The address space is freed by the scheduler reaper once we are off our
-        /// own CR3; destroying it here would unmap the page tables still in CR3.
-        __asm__ volatile("cli" ::: "memory");
-        proc->state = THREAD_DEAD;
-        SCHED_YIELD();
-        for (;;) __asm__ volatile("hlt");   ///< \brief not reached
+        task_exit(130);   ///< \brief 128 + SIGINT; never returns
     }
 
     /// \brief If the victim is inside the kernel holding a lock, sched_kill only flags it
@@ -172,6 +176,7 @@ void process_kill(struct task_struct *proc)
     if (!sched_kill(proc)) return;
 
     process_close_all_fds(proc);
+    task_drop_fs(proc);
     /// \brief Record exit status and wake any sys_waitpid callers (lock-protected).
     /// A second racing process_kill is a no-op: `exited` is already set.
     process_mark_exited(proc, 130);   ///< \brief 128 + SIGINT
@@ -180,13 +185,39 @@ void process_kill(struct task_struct *proc)
     process_reap_if_orphaned(proc);
 }
 
-void thread_exit(void)
+void task_exit(int32_t status)
 {
+    /// \brief do_exit order: files -> fs -> reparent -> mark -> self-reap.
+    /// All of it runs with interrupts ON — process_close_all_fds takes
+    /// vfs_lock and does block I/O, and cli'd teardown would wait forever
+    /// on disk completions that can no longer arrive.
+    struct task_struct *t = task_current();
+    if (t && t->mm != NULL && !(t->flags & TASK_F_KTHREAD)) {
+        /// \brief Release every fd: pipe peers see EOF, and file/socket slots go
+        /// back to their (small, global) tables instead of leaking.  Then the
+        /// filesystem context — the cwd reference is dead weight past here.
+        process_close_all_fds(t);
+        task_drop_fs(t);
+        /// \brief Collect our zombies and orphan the survivors before we become
+        /// unwaitable ourselves.
+        process_orphan_children(t);
+        /// \brief Record exit status and wake sys_waitpid callers (lock-protected).
+        process_mark_exited(t, status);
+        /// \brief Collect ourselves if no one can ever waitpid us (no parent, or it is
+        /// gone), while `t` is still known to be live.  The reaper used to do
+        /// this via t->mm, which a parent's waitpid could already have freed.
+        process_reap_if_orphaned(t);
+    }
+
+    /// \brief The address space is destroyed by the scheduler reaper once this task
+    /// has been switched off its own CR3; freeing it here would tear down the
+    /// page tables still loaded in CR3 (a use-after-free on SMP).
+
     /// \brief Stabilize the CPU before reading its current-task slot. Migration
     /// between the CPU lookup and slot load can otherwise mark another
     /// task dead and leave this one halted with interrupts disabled.
     __asm__ volatile("cli" ::: "memory");
-    struct task_struct *t = task_current();
+    t = task_current();
     if (t) ktrace(KTRACE_TEXIT, t->pid, 0);
     t->state = THREAD_DEAD;
     SCHED_YIELD();

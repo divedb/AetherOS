@@ -40,7 +40,7 @@ enum ktrace_ev {
     KTRACE_MTAKEN = 9,     ///< Acquired a mutex: a = owner pid.
     KTRACE_MREL = 10,      ///< Released a mutex: a = releasing owner pid.
     KTRACE_MPOP = 11,      ///< Popped from a mutex waiter list: a = pid.
-    KTRACE_TEXIT = 12,     ///< thread_exit entered: a = pid.
+    KTRACE_TEXIT = 12,     ///< task_exit entered: a = pid.
     KTRACE_SLEEP = 13,     ///< sched_sleep_ms began: a = pid, b = ms.
     KTRACE_RQTAKE = 14,    ///< Popped from the run queue: a = pid.
     KTRACE_RQADD = 15,     ///< Pushed to the run queue: a = pid.

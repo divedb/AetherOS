@@ -114,7 +114,8 @@ bool process_publish(struct task_struct *proc)
 {
     bool published = false;
     uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
-    proc->pid = alloc_pid_locked();
+    proc->pid  = alloc_pid_locked();
+    proc->tgid = proc->pid;   ///< \brief singleton group: the task leads it
     for (int i = 0; i < MAX_PROCS; ++i) {
         if (!s_procs[i]) { s_procs[i] = proc; published = true; break; }
     }
@@ -190,9 +191,13 @@ void process_orphan_children(struct task_struct *parent)
         uint64_t f = spinlock_acquire_irqsave(&proc_table_lock);
         for (int i = 0; i < MAX_PROCS; ++i) {
             struct task_struct *c = s_procs[i];
-            if (!c || c->ppid != parent->pid || c == parent) continue;
+            /// \brief Match on the parent pointer, not ppid: a pid can be
+            /// recycled by a later spawn, the struct pointer cannot alias a
+            /// different live task while `parent` itself is still running.
+            if (!c || c->parent != parent || c == parent) continue;
             if (c->exited) { zombie = c; break; }
-            c->ppid = 0;    ///< \brief orphan: reaped by the scheduler when it dies
+            c->ppid   = 0;      ///< \brief orphan: reaped by the scheduler when it dies
+            c->parent = NULL;   ///< \brief stale pointers can't match a later exit
         }
         spinlock_release_irqrestore(&proc_table_lock, f);
         if (!zombie) return;

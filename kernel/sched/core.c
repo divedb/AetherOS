@@ -518,6 +518,12 @@ static uint64_t schedule(uint64_t old_rsp, bool from_timer)
 		}
 	}
 
+	/// \brief active_mm mirrors what is actually loaded on this CPU — for a
+	/// user task it equals mm; for a kernel task it records the lazily
+	/// borrowed cpu_mm (Linux's active_mm semantics: borrowed, not owned —
+	/// the cpu_mm slot holds the reference).
+	next->active_mm = cpu_mm[cpu];
+
 	return next->rsp;
 }
 
@@ -544,6 +550,8 @@ void sched_mm_replaced(struct mm *new_mm)
 		mm_put(old);
 	}
 	cpu_mm[cpu] = new_mm;
+	struct task_struct *cur = task_current();
+	if (cur != NULL) cur->active_mm = new_mm;
 }
 
 uint64_t sched_ticks(void)

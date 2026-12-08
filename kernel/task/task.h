@@ -49,11 +49,21 @@ struct task_struct {
 	/// high-based counter (KTHREAD_PID_BASE in task/fork.c) so the two
 	/// spaces can never collide in traces or lookups.
 	uint32_t       pid;
+	/// \brief Thread-group id — what getpid(2) reports.  Equals pid while
+	/// every process is a singleton group; a future CLONE_THREAD child gets
+	/// the leader's tgid and its own pid, matching Linux's pid/tgid split.
+	uint32_t       tgid;
 	/// \brief pid of the spawning process, or 0 for processes created directly by the
 	/// kernel (e.g. /bin/login).  sys_waitpid only accepts a caller's own
 	/// children, so this is what stops one user waiting on — and, via the
 	/// Ctrl+C path, killing or reaping — an unrelated process.
 	uint32_t       ppid;
+	/// \brief The spawning task, or NULL for kernel-spawned processes and
+	/// tasks whose parent orphaned them.  Set once at clone; used for the
+	/// waitpid/reparent identity checks where a raw pid could alias a
+	/// recycled slot.  Not a counted reference — the pointer is only ever
+	/// compared, never dereferenced, so a freed parent can't trap it.
+	struct task_struct *parent;
 	uint32_t       flags;      ///< \brief TASK_F_* bits
 	volatile bool  on_cpu;     ///< \brief executing on a CPU now; gates cross-CPU wakeups
 	/// \brief Owning reference to the address space (user tasks only; NULL for
@@ -61,6 +71,12 @@ struct task_struct {
 	/// frees the space after CR3 has switched away — nothing else may hold
 	/// the reference past exit.
 	struct mm    *mm;
+	/// \brief The mm actually loaded on whatever CPU last ran this task —
+	/// Linux's active_mm.  For a user task this mirrors mm; for a kernel
+	/// task it records the lazily-borrowed user mm (cpu_mm[] in sched/core.c)
+	/// so the task always describes the address space it is running under.
+	/// Borrowed, not owned: the cpu_mm slot holds the reference.
+	struct mm      *active_mm;
 	uint64_t       cr3;        ///< \brief PML4 phys mirror of mm->pgd (0 = kernel)
 	struct task_struct *run_next;   ///< \brief run queue linkage
 	struct task_struct *wait_next;  ///< \brief wait_queue linkage on the waited-on task
@@ -176,18 +192,43 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r);
 
 /// \brief fork()'s half of the clone: a parked child task sharing `parent`'s
 /// credentials, cwd, name and descriptor table (fresh references on each
-/// open file), resuming in `ctx` — the parent's saved user context with
-/// rax=0.  `child_mm` is the already-duplicated address space; the new
-/// task takes its reference.  Returns the parked child — make it runnable
-/// with process_start().
+/* ---- task_clone flag surface (task/fork.c) ----
+ * Linux's kernel_clone takes a clone_flags word deciding which resource
+ * objects the child shares vs copies.  The consumers for sharing don't
+ * exist yet (single-threaded processes), but the flag-driven shape is the
+ * API both fork and spawn go through today. */
+#define CLONE_VM     0x01u  ///< share parent's mm (thread — Stage 4)
+#define CLONE_FILES  0x02u  ///< share files_struct (else per-slot-ref copy)
+#define CLONE_FS     0x04u  ///< share fs_struct (else cwd copy)
+#define CLONE_CREDS  0x08u  ///< inherit parent creds (else fresh uid/gid 0)
+
+/// \brief The single Linux-style clone path: build a parked child task from
+/// `parent` under `clone_flags`.  `mm` may supply a pre-built address space
+/// (spawn passes the freshly loaded image's); with mm == NULL the child's
+/// space comes from the flags — CLONE_VM shares parent's, otherwise a
+/// CoW mm_fork.  files/fs are shared under CLONE_FILES/CLONE_FS, cloned
+/// otherwise (fresh tables when parent is NULL).  tgid/parent/ppid are
+/// populated here; the caller finishes ABI bits (stdio, name, creds) and
+/// publishes via process_start().
+///
+/// \param parent Task being cloned (NULL = kernel-spawned, no inheritance).
+/// \param clone_flags CLONE_* bitmask.
+/// \param ctx Child's initial user register state (NULL: no user frame).
+/// \param mm Address space to adopt, or NULL to derive from parent/flags.
+/// \return the parked child task, or NULL on failure.
+struct task_struct *task_clone(struct task_struct *parent, uint32_t clone_flags,
+	const struct user_ctx *ctx, struct mm *mm);
+
+/// \brief fork(2): a CoW copy of `parent` resuming in `ctx` — the parent's
+/// saved user context with rax=0.  Equivalent to
+/// task_clone(parent, CLONE_CREDS, ctx, NULL).  Returns the parked child —
+/// make it runnable with process_start().
 ///
 /// \param parent The process being cloned.
-/// \param child_mm Duplicated address space (mm_fork result).
 /// \param ctx Child's initial user register state.
-/// \return the parked child task, or NULL on allocation failure (child_mm
-///         is released on every failure path).
+/// \return the parked child task, or NULL on allocation failure.
 struct task_struct *process_create_fork(struct task_struct *parent,
-	struct mm *child_mm, const struct user_ctx *ctx);
+	const struct user_ctx *ctx);
 
 /// \brief Load an ELF binary and create a user-mode task. Returns NULL on failure.
 ///
@@ -205,7 +246,15 @@ void process_start(struct task_struct *proc);
 
 /* ---- exit and reap (task/exit.c) ---- */
 
-void thread_exit(void);
+/// \brief The Linux do_exit analog — the ONLY way a task dies voluntarily:
+/// drops files, then fs, reparents children, records `status` and wakes
+/// waiters, reaps itself if orphaned, then marks DEAD and reschedules.
+/// User-context teardown runs with interrupts on (it may take vfs_lock and
+/// block I/O); only the final state switch runs cli'd.  Never returns.
+///
+/// \param status Exit status (sys_exit's low byte, 130 for Ctrl+C/SIGINT).
+/// \return No value.
+void task_exit(int32_t status);
 
 /// \brief Block the current task until `target` exits (used by sys_waitpid).
 ///

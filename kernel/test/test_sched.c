@@ -78,7 +78,7 @@ static void counter_thread(void *arg)
 {
 	(void)arg;
 	__sync_add_and_fetch(&completion_count, 1U);
-	thread_exit();
+	task_exit(0);
 }
 
 /// \brief Mutex-protected shared counter test
@@ -111,7 +111,7 @@ static void mutex_thread(void *arg)
 		mutex_unlock(&test_mutex);
 		if (idx < 2U) mutex_iters[idx] = i + 1U;
 	}
-	thread_exit();
+	task_exit(0);
 }
 
 /// \brief Yield test: threads should interleave
@@ -125,7 +125,7 @@ static void yield_thread(void *arg)
 		__sync_add_and_fetch(&yield_counter, 1U);
 		thread_yield();
 	}
-	thread_exit();
+	task_exit(0);
 }
 
 /// \brief Heap concurrency stress (Phase 2 IRQ-safe heap lock)
@@ -160,7 +160,7 @@ static void heap_stress_thread(void *arg)
 		thread_yield();
 	}
 	__sync_add_and_fetch(&heap_stress_done, 1U);
-	thread_exit();
+	task_exit(0);
 }
 
 /// \brief Killing a sleeping thread must be final
@@ -210,7 +210,7 @@ static void defer_victim(void *arg)
 	}
 	mutex_unlock(&defer_mutex);
 	defer_done = 1U;
-	thread_exit();
+	task_exit(0);
 }
 
 /// \brief Test runner

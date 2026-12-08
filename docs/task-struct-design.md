@@ -499,19 +499,23 @@ atomic swap + `files_put`, last put closes. `task_free` in pid.c drops
 fd inheritance across fork/spawn, pipe EOF propagation, `cd` persistence,
 vfs tests, file ktests' refcount accounting.
 
-**Stage 3 — lifecycle semantics.**
-Rename/restructure to Linux shapes: `task_clone` (flag-driven
-copy_mm/files/fs/cred), `task_exit` (`do_exit` order: files → fs →
-orphans → mark → reap-if-orphan → DEAD), two-phase zombie (stack freed
-by reaper, struct freed by reap∧refs==0), `task->tgid`/`parent`/`pid`
-populated, `getpid` returns `tgid`, `active_mm` mirror next to
-`cpu_mm[]`. Careful points already listed in §3.3: the task must
-outlive its kstack; the reaper's `mm_put` stays post-CR3-switch;
-`kill_pending` fires at syscall return; `on_waitq` still blocks the
-sched_kill free. *Validate:* the full proc/sched/userspace suites,
-especially reap-parity, orphan reparenting, waitpid WNOHANG,
-kill-deferral, and the page-parity asserts in test_mm's fork section;
-boot + userland tests.
+**Stage 3 — lifecycle semantics.** *(implemented)*
+`task_clone(parent, flags, ctx, mm)` is the single Linux-shaped clone
+path — CLONE_VM/CLONE_FILES/CLONE_FS select shared vs per-object copies
+of mm/files/fs (sharing has no consumer yet), CLONE_CREDS selects
+inherited vs fresh credentials; fork is `task_clone(parent, CLONE_CREDS,
+ctx, NULL)` and spawn adopts its loaded image's mm with no flags.
+`task_exit(status)` is the do_exit analog — files → fs → reparent →
+mark → self-reap → DEAD, all user teardown with interrupts on; sys_exit
+and process_kill's self path route through it. `tgid`/`parent` are
+populated (tgid==pid singletons, getpid returns tgid); waitpid/orphan
+matching uses the parent pointer, which orphans NULL out. `active_mm`
+mirrors cpu_mm at every switch — borrowed for kernel tasks, equal to mm
+for user tasks. Two-phase zombie unchanged: stack freed by reaper,
+struct freed by reap∧refs==0∧stack_freed. *Validate:* the full
+proc/sched/userspace suites, especially reap-parity, orphan
+reparenting, waitpid WNOHANG, kill-deferral, and the page-parity
+asserts in test_mm's fork section; boot + userland tests.
 
 **Stage 4 (optional, deferred) — thread-group stubs.**
 `tasks`/`children`/`sibling` list heads, `CLONE_*` flag surface on

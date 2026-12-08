@@ -356,42 +356,10 @@ static int64_t sys_close(uint64_t fd)
 
 static int64_t sys_exit(uint64_t status)
 {
-    struct task_struct *t = task_current();
-    struct task_struct *proc = (t && t->mm != NULL) ? t : NULL;
-
-    /// \brief Record exit status and wake any sys_waitpid callers.
-    if (proc) {
-        /// \brief Release every fd: pipe peers see EOF, and file/socket slots go back
-        /// to their (small, global) tables instead of leaking.
-        process_close_all_fds(proc);
-        /// \brief Collect our zombies and orphan the survivors before we become
-        /// unwaitable ourselves.
-        process_orphan_children(proc);
-        /// \brief Record exit status and wake sys_waitpid callers (lock-protected).
-        process_mark_exited(proc, (int32_t)(status & 0xffU));
-        /// \brief Collect ourselves if no one can ever waitpid us (no parent, or it is
-        /// gone), while `proc` is still known to be live.  The thread reaper used
-        /// to do this via t->mm, which a parent's waitpid could already have
-        /// freed.
-        process_reap_if_orphaned(proc);
-    }
-
-    /// \brief The address space is destroyed by the scheduler reaper once this thread
-    /// has been switched off its own CR3; freeing it here would tear down the
-    /// page tables still loaded in CR3 (a use-after-free on SMP).
-
-    /// \brief Disable interrupts, mark dead, and force a reschedule.
-    ///
-    /// \param memory Memory region to operate on.
-    /// \return Result of type __asm__.
-    __asm__ volatile("cli" ::: "memory");
-    t->state = THREAD_DEAD;
-    SCHED_YIELD();
-    /// \brief Never reached.
-    for (;;) {
-        __asm__ volatile("hlt");
-    }
-    return 0;
+    /// \brief The whole teardown — files, fs, reparenting, status publish,
+    /// self-reap, DEAD — is task_exit's do_exit sequence.  Never returns.
+    task_exit((int32_t)(status & 0xffU));
+    return 0;   ///< \brief not reached
 }
 
 static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
@@ -406,7 +374,7 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t status_virt, uint64_t options)
     /// kill it — bypassing the uid check in sys_kill — or race a second waiter
     /// into process_reap and free a struct the other one is still holding.
     struct task_struct *caller = task_current_process();
-    if (!caller || target->ppid != caller->pid) {
+    if (!caller || target->parent != caller) {
         process_put(target);
         return -10; ///< \brief ECHILD
     }
@@ -758,11 +726,6 @@ static int64_t sys_fork(void)
 
     const uint64_t *sf = syscall_frame(t);
 
-    struct mm *cmm = mm_fork(parent->mm);
-    if (cmm == NULL) {
-        return -VFS_ENOMEM;
-    }
-
     /// \brief The child continues exactly where the parent returns: same
     /// post-syscall RIP, same stack, same registers — only rax differs
     /// (0 = "you are the child").  rcx/r11 carry the same values the
@@ -780,9 +743,10 @@ static int64_t sys_fork(void)
     ctx.rflags = sf[SFR_RFLAGS];
     ctx.rsp    = sf[SFR_USP];
 
-    struct task_struct *child = process_create_fork(parent, cmm, &ctx);
+    /// \brief task_clone does the mm_fork internally (CLONE_VM unset = CoW
+    /// copy of the parent's space).
+    struct task_struct *child = process_create_fork(parent, &ctx);
     if (child == NULL) {
-        mm_put(cmm);
         return -VFS_ENOMEM;
     }
     process_start(child);
@@ -1349,7 +1313,7 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     case SYS_BRK:     return sys_brk(a0);
     case SYS_MSYNC:   return sys_msync(a0, a1, a2);
     case SYS_MINCORE: return sys_mincore(a0, a1, a2);
-    case SYS_GETPID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->pid : 0; }
+    case SYS_GETPID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->tgid : 0; }
     case SYS_EXIT:    return sys_exit(a0);
     case SYS_WAITPID: return sys_waitpid(a0, a1, a2);
     case SYS_GETUID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.uid  : 0; }

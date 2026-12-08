@@ -51,10 +51,13 @@ static struct task_struct *alloc_task(void)
 	t->kstack_top  = 0;
 	t->state      = THREAD_READY;
 	t->pid        = next_kthread_pid++;
+	t->tgid       = t->pid;          ///< \brief singleton group: tgid == pid
 	t->ppid       = 0;
+	t->parent     = NULL;
 	t->flags      = TASK_F_KTHREAD;
 	t->cr3        = 0;
 	t->mm         = NULL;
+	t->active_mm  = NULL;            ///< \brief filled by the scheduler's lazy-TLB switch
 	t->run_next   = NULL;
 	t->wait_next  = NULL;
 	t->mutex_next = NULL;
@@ -185,6 +188,7 @@ struct task_struct *thread_create_user_ctx(struct mm *mm, const struct user_ctx 
 	}
 	t->flags     &= ~TASK_F_KTHREAD;
 	t->mm         = mm;
+	t->active_mm  = mm;
 	t->cr3        = mm->pgd;
 
 	/// \brief Same 20-qword iretq frame as kernel tasks, but with user
@@ -223,58 +227,122 @@ void process_start(struct task_struct *proc)
     if (proc) sched_add(proc);
 }
 
-struct task_struct *process_create_from_result(const elf_load_result_t *r)
+/// \brief Unwind a task_clone child that failed partway: put every resource
+/// object that may have been taken, drop the mm reference the parked task
+/// owns, and free the stack + struct.  The child was never published or
+/// scheduled, so nothing else can reach it.
+///
+/// \param proc Partially built child task.
+/// \return No value.
+static void task_clone_fail(struct task_struct *proc)
 {
-    struct task_struct *proc = thread_create_user(r->entry, r->user_sp, r->mm);
+    files_put(proc->files);
+    fs_put(proc->fs);
+    mm_put(proc->mm);
+    proc->mm = NULL;
+    vfree_unpublished(proc->kstack);
+    kfree(proc);
+}
+
+struct task_struct *task_clone(struct task_struct *parent, uint32_t clone_flags,
+	const struct user_ctx *ctx, struct mm *mm)
+{
+    /// \brief Address space: caller-supplied (spawn adopts the loaded image),
+    /// shared under CLONE_VM (threads — no consumer yet), or a CoW mm_fork.
+    struct mm *child_mm = mm;
+    if (child_mm == NULL) {
+        if (clone_flags & CLONE_VM) {
+            mm_get(parent->mm);
+            child_mm = parent->mm;
+        } else {
+            child_mm = mm_fork(parent->mm);
+        }
+        if (child_mm == NULL) {
+            serial_write("process: clone: no memory for mm\n");
+            return NULL;
+        }
+    }
+
+    struct task_struct *proc = thread_create_user_ctx(child_mm, ctx);
     if (proc == NULL) {
-        serial_write("process: no memory for a task\n");
-        mm_put(r->mm);
+        serial_write("process: clone: no memory for a task\n");
+        mm_put(child_mm);
         return NULL;
     }
 
     /// \brief The task owns the mm reference (the reaper drops it after CR3
     /// has switched away); everything else below is process state on the
     /// same object.
-    proc->resident_pages = r->pages;
-    struct task_struct *parent = task_current_process();
+    proc->resident_pages = child_mm->resident;
+    proc->parent      = parent;
     proc->ppid        = parent ? parent->pid : 0;   ///< \brief 0 = spawned by the kernel
-    proc->files       = files_alloc();
-    proc->fs          = parent ? fs_clone(parent->fs) : fs_alloc();
+    if (parent && (clone_flags & CLONE_CREDS)) {
+        proc->cred    = parent->cred;
+        strncpy(proc->name, parent->name, sizeof(proc->name) - 1);
+        proc->name[sizeof(proc->name) - 1] = '\0';
+    } else {
+        cred_init(&proc->cred, 0, 0);
+    }
+
+    /// \brief Resource objects: share under CLONE_FILES/CLONE_FS, per-slot-ref
+    /// clone otherwise.  With no parent the child gets fresh tables — a
+    /// kernel-spawned process inherits nothing (spawn installs stdio itself).
+    if (parent == NULL) {
+        proc->files = files_alloc();
+        proc->fs    = fs_alloc();
+    } else {
+        proc->files = (clone_flags & CLONE_FILES) ? files_get(parent->files)
+                                                : files_clone(parent->files);
+        proc->fs    = (clone_flags & CLONE_FS)    ? fs_get(parent->fs)
+                                                : fs_clone(parent->fs);
+    }
     if (!proc->files || !proc->fs) {
-        serial_write("process: no memory for files/fs\n");
-        files_put(proc->files);
-        fs_put(proc->fs);
-        mm_put(proc->mm);
-        proc->mm = NULL;
-        vfree_unpublished(proc->kstack);
-        kfree(proc);
+        serial_write("process: clone: no memory for files/fs\n");
+        task_clone_fail(proc);
         return NULL;
     }
-    /// \brief stdio: every process starts on the shared console.  A spawning parent
-    /// replaces fd 0/1 with pipe ends after this (fd_install_at).  The console
-    /// description is immortal, so installing and closing it is free.
-    fd_install_at(&proc->files->table, 0, console_file());
-    fd_install_at(&proc->files->table, 1, console_file());
-    fd_install_at(&proc->files->table, 2, console_file());
-    cred_init(&proc->cred, 0, 0);
 
     /// \brief Assign the pid and publish into the table atomically.  Publishing must
     /// succeed: a process that was started without a table slot was invisible to
     /// ps, could never be waited on, and was never reaped — so refuse to create
     /// it at all rather than leaving a running orphan behind.
     if (!process_publish(proc)) {
-        serial_write("process: table full\n");
-        /// \brief The task was never made runnable, so nothing else can reach it.
-        /// The task owns the address-space reference, so dropping it here
-        /// releases the space and every VMA, page table and mapped page.
-        files_put(proc->files);
-        fs_put(proc->fs);
-        mm_put(proc->mm);
-        proc->mm = NULL;
-        vfree_unpublished(proc->kstack);
-        kfree(proc);
+        serial_write("process: clone: table full\n");
+        task_clone_fail(proc);
         return NULL;
     }
+
+    return proc;
+}
+
+struct task_struct *process_create_from_result(const elf_load_result_t *r)
+{
+    /// \brief Spawn adopts the freshly loaded image's mm rather than cloning
+    /// the parent's; files start empty (stdio is installed below) and creds
+    /// are fresh — only the cwd is inherited, through fs_clone.
+    struct user_ctx ctx;
+    ctx.rip    = r->entry;
+    ctx.rsp    = r->user_sp;
+    ctx.rflags = 0x202ULL;   ///< \brief IF=1
+    ctx.rdi = ctx.rsi = ctx.rbp = 0;
+    ctx.rbx = ctx.rdx = ctx.rcx = ctx.rax = 0;
+    ctx.r8 = ctx.r9 = ctx.r10 = ctx.r11 = 0;
+    ctx.r12 = ctx.r13 = ctx.r14 = ctx.r15 = 0;
+
+    struct task_struct *parent = task_current_process();
+    struct task_struct *proc = task_clone(parent, 0, &ctx, r->mm);
+    if (proc == NULL) {
+        serial_write("process: no memory for a task\n");
+        return NULL;
+    }
+    proc->resident_pages = r->pages;
+
+    /// \brief stdio: every process starts on the shared console.  A spawning parent
+    /// replaces fd 0/1 with pipe ends after this (fd_install_at).  The console
+    /// description is immortal, so installing and closing it is free.
+    fd_install_at(&proc->files->table, 0, console_file());
+    fd_install_at(&proc->files->table, 1, console_file());
+    fd_install_at(&proc->files->table, 2, console_file());
 
     serial_write("process: created pid=");
     serial_write_dec(proc->pid);
@@ -286,50 +354,13 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r)
 }
 
 struct task_struct *process_create_fork(struct task_struct *parent,
-	struct mm *child_mm, const struct user_ctx *ctx)
+	const struct user_ctx *ctx)
 {
-    struct task_struct *proc = thread_create_user_ctx(child_mm, ctx);
+    /// \brief fork = task_clone with a CoW mm, per-slot-ref files, cwd copy
+    /// and inherited creds — no sharing flags set.
+    struct task_struct *proc = task_clone(parent, CLONE_CREDS, ctx, NULL);
     if (proc == NULL) {
-        serial_write("process: fork: no memory for a task\n");
-        mm_put(child_mm);
-        return NULL;
-    }
-
-    proc->resident_pages = child_mm->resident;
-    proc->ppid        = parent->pid;
-    proc->cred        = parent->cred;
-    strncpy(proc->name, parent->name, sizeof(proc->name) - 1);
-    proc->name[sizeof(proc->name) - 1] = '\0';
-
-    /// \brief Shared descriptions, not just numbers: the child gets a fresh
-    /// files_struct whose table takes a reference on every open file, so a
-    /// close in either process leaves the other's descriptor — and a shared
-    /// pipe end — alive.  fs_clone copies the cwd so later chdirs stay
-    /// private to each side.
-    proc->files       = files_clone(parent->files);
-    proc->fs          = fs_clone(parent->fs);
-    if (!proc->files || !proc->fs) {
-        serial_write("process: fork: no memory for files/fs\n");
-        files_put(proc->files);
-        fs_put(proc->fs);
-        mm_put(proc->mm);
-        proc->mm = NULL;
-        vfree_unpublished(proc->kstack);
-        kfree(proc);
-        return NULL;
-    }
-
-    /// \brief Same publication contract as process_create_from_result: a
-    /// process without a table slot could never be waited on or reaped, so
-    /// the failure unwinds the whole clone.
-    if (!process_publish(proc)) {
-        serial_write("process: fork: table full\n");
-        files_put(proc->files);
-        fs_put(proc->fs);
-        mm_put(proc->mm);
-        proc->mm = NULL;
-        vfree_unpublished(proc->kstack);
-        kfree(proc);
+        serial_write("process: fork failed\n");
         return NULL;
     }
 
