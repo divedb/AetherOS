@@ -2,7 +2,7 @@
 
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "test/ktest.h"
 
 static void snapshot(struct pmm_zone_stats stats[PMM_ZONE_COUNT]) {

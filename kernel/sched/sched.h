@@ -11,7 +11,7 @@
 ///
 /// Tasks are preempted by the per-CPU APIC timer (~1 kHz) and yield
 /// voluntarily through SCHED_YIELD(); both paths enter the same C core
-/// (schedule) from the sched_asm.asm stubs, which save the GP registers
+/// (schedule) from the entry_64_switch.asm stubs, which save the GP registers
 /// and switch stacks.  A task that blocks marks itself THREAD_BLOCKED
 /// and parks off the run queue; only an explicit wakeup (sched_wake, a
 /// sleep deadline, or the deferred reaper) makes it runnable again.
@@ -103,7 +103,7 @@ uint64_t sched_cpu_quiet_ms(uint32_t cpu);
 /// Failure diagnostics for the class docs/audit-2026-08-14.md describes:
 /// one CPU stopping taking timer interrupts entirely.  Prints each CPU's
 /// quiet time, and for any CPU quiet past 200 ms (or that never ticked)
-/// fires the NMI watchdog probe (kernel/arch/x86_64/nmi_probe.c), whose
+/// fires the NMI watchdog probe (arch/x86/kernel/nmi_probe.c), whose
 /// report names the cause: interrupts disabled, stuck inside a handler,
 /// the timer LVT masked, the timer stopped firing, or no answer at all.
 /// Call it from the healthy CPU in a failing-test path.
@@ -134,7 +134,7 @@ void sched_ap_prepare(uint32_t cpu_id);
 /// by sched_ap_prepare() becomes its current thread.
 void sched_ap_enter(void);
 
-/// \brief Per-CPU idle loop (sched_asm.asm): interrupts on, halt, repeat.
+/// \brief Per-CPU idle loop (entry_64_switch.asm): interrupts on, halt, repeat.
 void sched_idle_loop(void);
 
 struct mm;

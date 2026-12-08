@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/// \file kernel/arch/x86_64/process.h
+/// \file arch/x86/include/asm/process.h
 ///
 /// \brief The architecture half of task creation: the register state a
 /// new task's kernel stack starts with, and the initial-frame builders
@@ -40,7 +40,7 @@ uint64_t arch_init_kernel_frame(void *stack_top, void (*fn)(void *),
 /// \return The rsp the task should be resumed on (frame base).
 uint64_t arch_init_user_frame(void *stack_top, const struct user_ctx *ctx);
 
-/// \brief Assembly trampoline (sched_asm.asm) that calls fn(arg) then
+/// \brief Assembly trampoline (entry_64_switch.asm) that calls fn(arg) then
 /// thread_exit.
 ///
 /// \return No value.

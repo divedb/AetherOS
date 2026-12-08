@@ -6,7 +6,7 @@
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "os/bootinfo.h"
 
 /// \brief The memmap lives in its own kernel-half region (PML4 slot 272, clear of

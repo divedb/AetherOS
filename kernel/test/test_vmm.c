@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 void kernel_main(const void *);  ///< \brief forward decl for address-of
 

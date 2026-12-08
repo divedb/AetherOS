@@ -1,11 +1,11 @@
 #include <stddef.h>
 
-#include "arch/x86_64/cpu.h"
+#include <asm/cpu.h>
 #include "mm/dma.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmalloc.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "test/ktest.h"
 
 /// \brief Probe a guard deliberately; the kernel exception-table fixup proves the

@@ -4,7 +4,7 @@
 
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 void test_pmm_run(void)
 {

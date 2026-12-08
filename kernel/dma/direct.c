@@ -2,7 +2,7 @@
 
 #include "lib/string.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 uint64_t dma_alloc_pages(unsigned order, uint64_t mask) {
   if (mask < UINT32_MAX || order > PMM_MAX_ORDER) return PMM_ALLOC_FAILED;
   unsigned flags = PMM_ATOMIC | (mask == UINT64_MAX ? 0 : PMM_DMA32);

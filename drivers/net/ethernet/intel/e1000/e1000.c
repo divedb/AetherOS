@@ -11,7 +11,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "core/spinlock.h"
 
 /// \brief e1000 register offsets

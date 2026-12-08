@@ -1,4 +1,4 @@
-#include "arch/x86_64/idt.h"
+#include <asm/idt.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -7,7 +7,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "mm/mm.h"
 #include "mm/uaccess.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "task/task.h"
 #include "sched/sched.h"
 #include "task/task.h"

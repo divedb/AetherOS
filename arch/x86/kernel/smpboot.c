@@ -1,18 +1,18 @@
-#include "arch/x86_64/smp.h"
+#include <asm/smp.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "drivers/acpi/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/tss.h"
+#include <asm/apic.h>
+#include <asm/cpu.h>
+#include <asm/gdt.h>
+#include <asm/idt.h>
+#include <asm/tss.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "sched/sched.h"
 #include "syscall/syscall.h"
 

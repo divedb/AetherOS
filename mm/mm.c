@@ -2,8 +2,8 @@
 
 #include <stddef.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/tlb.h"
+#include <asm/apic.h>
+#include <asm/tlbflush.h>
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "drivers/tty/serial/serial.h"
@@ -13,7 +13,7 @@
 #include "mm/heap.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 #define PAGE     OS_PAGE_SIZE
 #define PAGE_MSK (OS_PAGE_SIZE - 1ULL)

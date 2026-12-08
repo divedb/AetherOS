@@ -4,9 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/ioapic.h"
-#include "arch/x86_64/apic.h"
+#include <asm/idt.h>
+#include <asm/io_apic.h>
+#include <asm/apic.h>
 #include "drivers/input/input.h"
 #include "drivers/tty/serial/serial.h"
 #include "sched/sched.h"

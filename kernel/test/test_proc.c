@@ -13,7 +13,7 @@
 #include "mm/heap.h"
 #include "mm/mm.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "fs/file.h"
 #include "task/task.h"
 #include "task/task.h"

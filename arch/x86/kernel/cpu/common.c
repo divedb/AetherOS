@@ -1,4 +1,4 @@
-#include "arch/x86_64/cpu.h"
+#include <asm/cpu.h>
 
 #include <stdint.h>
 

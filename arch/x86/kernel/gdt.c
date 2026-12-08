@@ -1,8 +1,8 @@
-#include "arch/x86_64/gdt.h"
+#include <asm/gdt.h>
 
 #include <stdint.h>
 
-#include "arch/x86_64/cpu.h"
+#include <asm/cpu.h>
 #include "core/panic.h"
 
 struct gdtr {

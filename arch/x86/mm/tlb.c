@@ -1,11 +1,11 @@
-#include "arch/x86_64/tlb.h"
+#include <asm/tlbflush.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
+#include <asm/apic.h>
+#include <asm/idt.h>
 #include "drivers/tty/serial/serial.h"
 #include "core/spinlock.h"
 #include "core/panic.h"

@@ -9,7 +9,7 @@
 #include "lib/string.h"
 #include "mm/mm.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "os/elf64.h"
 #include "util/math_util.h"
 

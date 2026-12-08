@@ -10,7 +10,7 @@
 #include "mm/mm.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 #define P OS_PAGE_SIZE
 

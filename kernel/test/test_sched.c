@@ -3,15 +3,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/io.h"
-#include "arch/x86_64/smp.h"
+#include <asm/apic.h>
+#include <asm/cpu.h>
+#include <asm/io.h>
+#include <asm/smp.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "arch/x86_64/nmi_probe.h"
+#include <asm/nmi_probe.h>
 #include "sched/sched.h"
 #include "task/task.h"
 #include "core/mutex.h"

@@ -4,16 +4,16 @@
 #include <stdint.h>
 
 #include "drivers/acpi/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/ioapic.h"
-#include "arch/x86_64/nmi_probe.h"
-#include "arch/x86_64/smp.h"
-#include "arch/x86_64/tlb.h"
-#include "arch/x86_64/tss.h"
-#include "arch/x86_64/io.h"
+#include <asm/apic.h>
+#include <asm/cpu.h>
+#include <asm/gdt.h>
+#include <asm/idt.h>
+#include <asm/io_apic.h>
+#include <asm/nmi_probe.h>
+#include <asm/smp.h>
+#include <asm/tlbflush.h>
+#include <asm/tss.h>
+#include <asm/io.h>
 #include "drivers/ata/ahci.h"
 #include "drivers/nvme/host/nvme.h"
 #include "drivers/usb/storage/usb_msc.h"
@@ -35,7 +35,7 @@
 #include "mm/mm.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "os/bootinfo.h"
 #include "test/tests.h"
 

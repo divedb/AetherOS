@@ -1,6 +1,6 @@
 #include "drivers/tty/serial/serial.h"
 
-#include "arch/x86_64/io.h"
+#include <asm/io.h>
 #include "core/spinlock.h"
 
 #define COM1 0x3f8U

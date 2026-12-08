@@ -5,7 +5,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 /// \brief Byte view of the image: sector `s` lives at pages[s / PAGE_SECTORS]
 /// + (s % PAGE_SECTORS) * 512 through the direct map.

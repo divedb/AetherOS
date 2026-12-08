@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/io.h"
+#include <asm/io.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 

@@ -1,12 +1,12 @@
 #include "mm/vmalloc.h"
-#include "arch/x86_64/apic.h"
+#include <asm/apic.h>
 
 #include <stdint.h>
 
-#include "arch/x86_64/io.h"
+#include <asm/io.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 /// \brief LAPIC register offsets (byte offsets from LAPIC base)
 #define LAPIC_ID            0x020U

@@ -1,10 +1,10 @@
-#include "arch/x86_64/nmi_probe.h"
+#include <asm/nmi_probe.h>
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
+#include <asm/apic.h>
+#include <asm/idt.h>
 #include "drivers/tty/serial/serial.h"
 
 /// \brief The ISR entry point; see interrupts.asm for the frame layout it passes.

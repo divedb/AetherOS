@@ -4,25 +4,25 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/nmi_probe.h"
-#include "arch/x86_64/smp.h"
+#include <asm/apic.h>
+#include <asm/nmi_probe.h>
+#include <asm/smp.h>
 #include "task/task.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/tss.h"
+#include <asm/cpu.h>
+#include <asm/idt.h>
+#include <asm/tss.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include "mm/mm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "task/task.h"
 #include "core/spinlock.h"
 #include "test/ktrace.h"
 
 #define MAX_CPUS 64
 
-/// \brief Declared in sched_asm.asm.
+/// \brief Declared in entry_64_switch.asm.
 ///
 /// \return No value.
 extern void apic_timer_isr(void);

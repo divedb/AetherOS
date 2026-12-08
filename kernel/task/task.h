@@ -20,7 +20,7 @@
 /// address space (mm != NULL).
 
 struct mm;
-struct user_ctx;   ///< \brief defined in arch/x86_64/process.h
+struct user_ctx;   ///< \brief defined in arch/x86/include/asm/process.h
 
 typedef void (*thread_fn_t)(void *arg);
 

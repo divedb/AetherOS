@@ -11,7 +11,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "test/ktest.h"
 
 /// \brief Phase 0 oracle: an independent ext2 consistency checker

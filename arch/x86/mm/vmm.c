@@ -1,9 +1,9 @@
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/tlb.h"
+#include <asm/tlbflush.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 #include "lib/string.h"

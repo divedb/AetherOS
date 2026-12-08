@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "arch/x86_64/cpu.h"
+#include <asm/cpu.h>
 
 /// \brief SMAP makes any kernel access to a user page fault unless EFLAGS.AC is set.
 /// Bracket every deliberate user access with these; they compile to nothing at

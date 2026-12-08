@@ -7,7 +7,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "test/ktest.h"
 
 /// \brief Phase 0 of the storage roadmap (docs/fs.md §11): device-level tests for

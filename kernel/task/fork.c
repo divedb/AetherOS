@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/process.h"
+#include <asm/process.h>
 #include "drivers/tty/console.h"
 #include "drivers/tty/serial/serial.h"
 #include "fs/exec.h"
@@ -17,7 +17,7 @@
 /// \file kernel/task/fork.c
 ///
 /// \brief Task creation: the slab-cached task struct, kernel and user
-/// stack-frame setup (through the arch/x86_64/process.c builders), the
+/// stack-frame setup (through the arch/x86/kernel/process.c builders), the
 /// kernel-thread, idle and BSP-registration paths, and the process
 /// creation bodies — kernel/fork.c's analog in the
 /// docs/task-struct-design.md layout.

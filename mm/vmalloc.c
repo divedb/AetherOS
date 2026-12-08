@@ -2,12 +2,12 @@
 
 #include <stddef.h>
 
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/smp.h"
+#include <asm/cpu.h>
+#include <asm/smp.h>
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 #define AREA_COUNT 4096U
 #define VM_PAGES (VMALLOC_SIZE / OS_PAGE_SIZE)

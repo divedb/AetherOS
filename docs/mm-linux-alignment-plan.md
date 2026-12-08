@@ -498,7 +498,7 @@ dedup/cache-type PTE bits including the WC path when PAT is enabled.
   correct for LA48 and stays.
 
 Implemented shape (mm/mm.{c,h}, fs/binfmt_elf.c, syscall.c,
-arch/x86_64/idt.c, user/libc/src/stdlib.c):
+arch/x86/kernel/idt.c, user/libc/src/stdlib.c):
 
 - `struct mm` { pgd, sorted doubly-linked VMA list, users refcount,
   resident count, start_brk/brk, IRQ-safe lock }; `struct vma` {start,
@@ -579,7 +579,7 @@ page shared across processes (RSS counts differ from page counts), stack
 growth + guard kill, spawn touches fewer pages than the eager loader did.
 
 Implemented shape (mm/mm.c, fs/binfmt_elf.c, syscall.c,
-arch/x86_64/idt.c):
+arch/x86/kernel/idt.c):
 
 - `mm_map_anon_range` now records policy only — no pages, no PTEs.
   mmap and brk growth are therefore free; the fault path pays.
@@ -726,7 +726,7 @@ tail staying registered for invalidation.
   refcounting) are explicitly deferred; the doc notes what changes when
   they arrive.
 
-Implemented shape (kernel/mm/mm.{c,h}, arch/x86_64/tlb.{c,h},
+Implemented shape (mm/mm.{c,h}, arch/x86/mm/tlb.c, arch/x86/include/asm/tlbflush.h,
 core/sched/{sched,thread}.{c,h}, core/process.{c,h}, fs/fd.{c,h},
 syscall/syscall.c, user/libc):
 

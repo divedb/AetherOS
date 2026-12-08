@@ -1,5 +1,5 @@
 #include "mm/vmalloc.h"
-#include "arch/x86_64/cpu.h"
+#include <asm/cpu.h>
 #include "core/panic.h"
 #include "drivers/video/fbdev/fb.h"
 

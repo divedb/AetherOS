@@ -574,7 +574,7 @@ In recommended order:
 | `fs/procfs.[ch]` | procfs lookup, metadata, listing, snapshots, generators |
 | `kernel/core/process.[ch]` | bounded safe process enumeration/snapshot API |
 | `mm/pmm.[ch]` | coherent locked total/free statistics snapshot |
-| `kernel/arch/x86_64/apic.[ch]` | monotonic time-since-boot helper or boot TSC epoch |
+| `arch/x86/kernel/apic/apic.c`, `arch/x86/include/asm/apic.h` | monotonic time-since-boot helper or boot TSC epoch |
 | `init/main.c` | procfs mount ordering and failure logging |
 | `kernel/syscall/syscall.c` | preserve VFS errno; later remove PS/MEMINFO handlers |
 | `include/os/errno.h` | shared symbolic errno values, if adopted by libc too |

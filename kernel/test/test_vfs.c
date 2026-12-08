@@ -4,12 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
+#include <asm/apic.h>
 #include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
 #include "sched/sched.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "task/task.h"
 #include "test/ktrace.h"
 

@@ -17,6 +17,7 @@
     "C_Cpp.formatting": "clangFormat",
     "C_Cpp.default.compilerPath": "/usr/bin/gcc",
     "C_Cpp.default.includePath": [
+        "${workspaceFolder}/arch/x86/include",
         "${workspaceFolder}",
         "${workspaceFolder}/include",
         "${workspaceFolder}/kernel",

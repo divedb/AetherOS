@@ -121,9 +121,11 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 
 ```
 boot/x86_64/uefi/   UEFI bootloader (arch-scoped: different CPU, different boot)
+arch/x86/           x86-64 architecture code: entry/, include/asm/, kernel/
+                    (head_64, GDT, IDT, APIC, SMP, TSS, vmlinux.lds), lib/
+                    (usercopy_64), mm/ (vmm, tlb), realmode/ (AP trampoline)
 init/               kernel main and the boot sequence
 kernel/
-  arch/x86_64/      GDT, IDT, APIC, SMP, entry (C + NASM)
   core/             credentials, locks, panic
   dma/              DMA allocation (direct.c)
   sched/            preemptive scheduler
@@ -132,8 +134,8 @@ kernel/
   test/             in-kernel test suites
 fs/                 VFS, fd table, fs context, pipes, ELF loading (binfmt_elf.c)
   ext2/             ext2 (read+write)
-mm/                 PMM, buddy (page_alloc.c), page cache (filemap.c), VMM,
-                    heap, vmalloc, user-memory access
+mm/                 PMM, buddy (page_alloc.c), page cache (filemap.c),
+                    heap, vmalloc, per-process VMAs (mm.c)
 block/              block device interface, GPT partition parsing (partitions/efi.c)
 net/                socket layer (socket.c)
   core/             NIC abstraction, net bring-up

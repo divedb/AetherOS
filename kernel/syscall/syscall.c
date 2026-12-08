@@ -15,7 +15,7 @@
 #include "mm/mm.h"
 #include "mm/pmm.h"
 #include "mm/uaccess.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 #include "net/ipv4/dns.h"
 #include "net/core/socket.h"
 #include "fs/file.h"
@@ -23,7 +23,7 @@
 #include "task/task.h"
 #include "sched/sched.h"
 #include "core/spinlock.h"
-#include "arch/x86_64/process.h"
+#include <asm/process.h>
 #include "os/socket.h"
 #include "core/cred.h"
 

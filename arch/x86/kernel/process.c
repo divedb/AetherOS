@@ -1,8 +1,8 @@
-#include "arch/x86_64/process.h"
+#include <asm/process.h>
 
 #include <stdint.h>
 
-/// \file kernel/arch/x86_64/process.c
+/// \file arch/x86/kernel/process.c
 ///
 /// \brief copy_thread's AetherOS analog: the initial stack frame a new
 /// task is dispatched into.  Kernel tasks enter thread_run_trampoline
@@ -11,7 +11,7 @@
 /// rax=0 return or a fresh image's clean slate.
 
 /// \brief Initial kernel stack frame layout (20 qwords, growing downward from
-/// stack_top). Pushed order matches apic_timer_isr in sched_asm.asm:
+/// stack_top). Pushed order matches apic_timer_isr in entry_64_switch.asm:
 /// rax, rbx, rcx, rdx, rbp, rdi, rsi, r8..r15  (15 GP regs)
 /// + hardware iretq frame: RIP, CS, RFLAGS, RSP, SS
 /// After apic_timer_isr pops r15..rax and executes iretq, the CPU restores

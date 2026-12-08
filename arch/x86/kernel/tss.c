@@ -1,12 +1,12 @@
-#include "arch/x86_64/tss.h"
+#include <asm/tss.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/gdt.h"
+#include <asm/apic.h>
+#include <asm/cpu.h>
+#include <asm/gdt.h>
 #include "core/panic.h"
 #include "drivers/tty/serial/serial.h"
 

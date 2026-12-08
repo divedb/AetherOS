@@ -15,25 +15,25 @@ COMMON_CFLAGS := -std=c11 -ffreestanding -fno-builtin -fno-stack-protector \
 	-fno-stack-check -fno-lto -m64 -mno-red-zone -mgeneral-regs-only \
 	$(COMMON_WARN) -Iinclude
 
-KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -I. -Ikernel
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -Iarch/x86/include -I. -Ikernel
 BOOT_CFLAGS := $(COMMON_CFLAGS) -fpic -fshort-wchar -maccumulate-outgoing-args
 
-KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
+KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T arch/x86/kernel/vmlinux.lds
 BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T $(BOOT_LDS)
 
 KERNEL_C_SRCS := \
 	init/main.c \
 	drivers/acpi/acpi.c \
-	kernel/arch/x86_64/apic.c \
-	kernel/arch/x86_64/cpu.c \
-	kernel/arch/x86_64/gdt.c \
-	kernel/arch/x86_64/idt.c \
-	kernel/arch/x86_64/ioapic.c \
-	kernel/arch/x86_64/nmi_probe.c \
-	kernel/arch/x86_64/smp.c \
-	kernel/arch/x86_64/tss.c \
-	kernel/arch/x86_64/tlb.c \
-	kernel/arch/x86_64/process.c \
+	arch/x86/kernel/apic/apic.c \
+	arch/x86/kernel/cpu/common.c \
+	arch/x86/kernel/gdt.c \
+	arch/x86/kernel/idt.c \
+	arch/x86/kernel/apic/io_apic.c \
+	arch/x86/kernel/nmi_probe.c \
+	arch/x86/kernel/smpboot.c \
+	arch/x86/kernel/tss.c \
+	arch/x86/mm/tlb.c \
+	arch/x86/kernel/process.c \
 	block/partitions/efi.c \
 	drivers/block/ramblk.c \
 	drivers/tty/console.c \
@@ -65,8 +65,8 @@ KERNEL_C_SRCS := \
 	mm/page.c \
 	mm/pmm.c \
 	mm/page_alloc.c \
-	mm/uaccess.c \
-	mm/vmm.c \
+	arch/x86/lib/usercopy_64.c \
+	arch/x86/mm/vmm.c \
 	net/ipv4/arp.c \
 	lib/checksum.c \
 	net/ipv4/dhcp.c \
@@ -114,14 +114,14 @@ KERNEL_C_SRCS := \
 	kernel/test/tests.c
 
 KERNEL_ASM_SRCS := \
-	kernel/arch/x86_64/entry.asm \
-	kernel/arch/x86_64/gdt_load.asm \
-	kernel/arch/x86_64/interrupts.asm \
-	kernel/arch/x86_64/sched_asm.asm \
-	kernel/arch/x86_64/syscall_entry.asm \
-	kernel/arch/x86_64/smp_trampoline_blob.asm \
+	arch/x86/kernel/head_64.asm \
+	arch/x86/kernel/gdt_load.asm \
+	arch/x86/entry/entry_64.asm \
+	arch/x86/entry/entry_64_switch.asm \
+	arch/x86/entry/entry_64_syscall.asm \
+	arch/x86/realmode/rmpiggy.asm \
 	drivers/input/keyboard/ps2kbd_isr.asm \
-	kernel/arch/x86_64/tlb_isr.asm \
+	arch/x86/mm/tlb_isr.asm \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm
 
@@ -146,7 +146,7 @@ LIBC_OBJS := $(LIBC_SRCS:$(LIBC_DIR)/src/%.c=$(BUILD_DIR)/libc/%.o)
 LIBC_CRT0 := $(BUILD_DIR)/libc/crt0.o
 LIBC_A    := $(BUILD_DIR)/libc.a
 
-# -mgeneral-regs-only: the context switch (sched_asm.asm SCHED_ENTRY) saves the 15
+# -mgeneral-regs-only: the context switch (entry_64_switch.asm SCHED_ENTRY) saves the 15
 # GP registers and nothing else -- there is no fxsave/fxrstor anywhere in the
 # kernel.  Without this flag GCC emits SSE for struct copies and inlined memcpy,
 # so two user processes sharing a CPU silently corrupt each other's XMM state.
@@ -185,13 +185,13 @@ $(BUILD_DIR)/%.o: %.asm
 	$(NASM) -f elf64 $< -o $@
 
 # Flat-binary AP startup trampoline
-$(TRAMPOLINE_BIN): kernel/arch/x86_64/smp_trampoline.asm
+$(TRAMPOLINE_BIN): arch/x86/realmode/rm/trampoline_64.asm
 	@mkdir -p $(@D)
 	$(NASM) -f bin -o $@ $<
 
 # The blob object depends on the binary being present
-$(BUILD_DIR)/kernel/arch/x86_64/smp_trampoline_blob.o: \
-	kernel/arch/x86_64/smp_trampoline_blob.asm $(TRAMPOLINE_BIN)
+$(BUILD_DIR)/arch/x86/realmode/rmpiggy.o: \
+	arch/x86/realmode/rmpiggy.asm $(TRAMPOLINE_BIN)
 	@mkdir -p $(@D)
 	$(NASM) -f elf64 $< -o $@
 
@@ -275,7 +275,7 @@ $(STDIO_SELFTEST): tools/stdio-selftest.c $(LIBC_DIR)/src/stdio.c $(LIBC_DIR)/sr
 
 stdio-selftest: $(STDIO_SELFTEST)
 
-$(KERNEL_BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld
+$(KERNEL_BUILD)/kernel.elf: $(KERNEL_OBJS) arch/x86/kernel/vmlinux.lds
 	@mkdir -p $(@D)
 	$(LD) $(KERNEL_LDFLAGS) -o $@ $(KERNEL_OBJS)
 
@@ -334,7 +334,7 @@ test: boot-test
 # lines past the 80-column limit.  Assembly files are untouched: the
 # finder is restricted to .c/.h on purpose.
 format:
-	clang-format -i $$(find block boot drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
+	clang-format -i $$(find arch block boot drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
 
 clean:
 	rm -rf $(BUILD_DIR)

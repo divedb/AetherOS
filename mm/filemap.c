@@ -8,7 +8,7 @@
 #include "mm/mm.h"
 #include "mm/page.h"
 #include "mm/pmm.h"
-#include "mm/vmm.h"
+#include <asm/vmm.h>
 
 /// \brief Global LRU of cached pages, most recently used at the head.  All clean
 /// outside an in-progress write (write-through), so eviction from the tail

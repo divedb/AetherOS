@@ -1,7 +1,7 @@
 #include <stddef.h>
 
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
+#include <asm/apic.h>
+#include <asm/cpu.h>
 #include "core/panic.h"
 #include "core/spinlock.h"
 #include "drivers/tty/serial/serial.h"
