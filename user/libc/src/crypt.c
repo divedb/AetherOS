@@ -1,5 +1,5 @@
 /* Password hashing. Self-contained (only sha256.h + stdint.h) so the host tool
-   tools/mkpasswd.c can build the identical KDF and the image build can install a
+   scripts/mkpasswd.c can build the identical KDF and the image build can install a
    hash the target agrees with. */
 
 #include "crypt.h"

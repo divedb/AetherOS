@@ -120,10 +120,10 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 ## Repository layout
 
 ```
-boot/x86_64/uefi/   UEFI bootloader (arch-scoped: different CPU, different boot)
-arch/x86/           x86-64 architecture code: entry/, include/asm/, kernel/
-                    (head_64, GDT, IDT, APIC, SMP, TSS, vmlinux.lds), lib/
-                    (usercopy_64), mm/ (vmm, tlb), realmode/ (AP trampoline)
+arch/x86/           x86-64 architecture code: boot/ (UEFI loader efi/, mkiso.sh),
+                    entry/, include/asm/, kernel/ (head_64, GDT, IDT, APIC, SMP,
+                    TSS, vmlinux.lds), lib/ (usercopy_64), mm/ (vmm, tlb),
+                    realmode/ (AP trampoline)
 init/               kernel main and the boot sequence
 kernel/
   core/             credentials, locks, panic
@@ -156,10 +156,11 @@ user/
                     uname), power (poweroff, reboot, kill, sleep, pwd)
   shell/            interactive shell (C, tinylibc)
   hello/            minimal hello-world program (C, tinylibc)
+usr/                kernel objects embedding user ELFs (hello_blob, shell_blob)
 include/os/         headers shared by bootloader, kernel and libc (bootinfo,
                     ELF64, socket)
-scripts/            build helpers (QEMU, ISO, disk image, dep check)
-tools/              host-side build tools (password hashing, libc self-test)
+scripts/            build helpers (QEMU, disk/USB images, dep check, mkpasswd)
+tools/              host-side self-tests (testing/selftests/libc/stdio-selftest.c)
 ```
 
 ## Architecture notes

@@ -2,7 +2,7 @@
  *
  * Deliberately self-contained — only <stdint.h> — because this file is built
  * twice: once for AetherOS userland against tinylibc, and once for the host
- * with the system compiler (tools/mkpasswd.c) so the image build can generate a
+ * with the system compiler (scripts/mkpasswd.c) so the image build can generate a
  * password hash the target will agree with. Pulling in either libc's string.h
  * would break one of those two builds. */
 

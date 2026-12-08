@@ -1,7 +1,7 @@
 BUILD_DIR := build
 BOOT_BUILD := $(BUILD_DIR)/boot
-BOOT_DIR := boot/x86_64/uefi
-BOOT_LDS := $(BOOT_DIR)/linker.ld
+BOOT_DIR := arch/x86/boot/efi
+BOOT_LDS := $(BOOT_DIR)/loader.lds
 KERNEL_BUILD := $(BUILD_DIR)/kernel
 ESP_DIR := $(BUILD_DIR)/esp
 
@@ -122,8 +122,8 @@ KERNEL_ASM_SRCS := \
 	arch/x86/realmode/rmpiggy.asm \
 	drivers/input/keyboard/ps2kbd_isr.asm \
 	arch/x86/mm/tlb_isr.asm \
-	user/hello/hello_blob.asm \
-	user/shell/shell_blob.asm
+	usr/hello_blob.asm \
+	usr/shell_blob.asm
 
 BOOT_C_SRCS := \
 	$(BOOT_DIR)/main.c \
@@ -205,8 +205,8 @@ $(HELLO_ELF): $(BUILD_DIR)/hello.o $(LIBC_A) $(LIBC_CRT0)
 	    $(LIBC_CRT0) $(BUILD_DIR)/hello.o $(LIBC_A) -o $@
 
 # The blob object depends on the ELF binary
-$(BUILD_DIR)/user/hello/hello_blob.o: \
-	user/hello/hello_blob.asm $(HELLO_ELF)
+$(BUILD_DIR)/usr/hello_blob.o: \
+	usr/hello_blob.asm $(HELLO_ELF)
 	@mkdir -p $(@D)
 	$(NASM) -f elf64 $< -o $@
 
@@ -219,8 +219,8 @@ $(SHELL_ELF): $(BUILD_DIR)/shell.o $(LIBC_A) $(LIBC_CRT0)
 	$(LD) -m elf_x86_64 -Ttext=0x400000 -e _start --build-id=none \
 	    $(LIBC_CRT0) $(BUILD_DIR)/shell.o $(LIBC_A) -o $@
 
-$(BUILD_DIR)/user/shell/shell_blob.o: \
-	user/shell/shell_blob.asm $(SHELL_ELF)
+$(BUILD_DIR)/usr/shell_blob.o: \
+	usr/shell_blob.asm $(SHELL_ELF)
 	@mkdir -p $(@D)
 	$(NASM) -f elf64 $< -o $@
 
@@ -249,7 +249,7 @@ $(BUILD_DIR)/bin/%.elf: $(BUILD_DIR)/bin/%.o $(LIBC_A) $(LIBC_CRT0)
 # against the FIPS vectors and the KDF against its own round trip; run it as a
 # build step so a broken hash implementation fails the build rather than locking
 # root out of the image.
-$(MKPASSWD): tools/mkpasswd.c $(LIBC_DIR)/src/crypt.c $(LIBC_DIR)/src/sha256.c
+$(MKPASSWD): scripts/mkpasswd.c $(LIBC_DIR)/src/crypt.c $(LIBC_DIR)/src/sha256.c
 	@mkdir -p $(@D)
 	@# -iquote, not -I: the quoted includes ("crypt.h") must come from tinylibc
 	@# while the angled ones (<stdio.h>) must come from the HOST libc.  With -I
@@ -264,7 +264,7 @@ mkpasswd: $(MKPASSWD)
 # silently disarmed every overflow guard in pwdb.c (see docs/audit-2026-08-12.md,
 # N1).  Checked against the real stdio.c at build time, like mkpasswd above, so a
 # regression fails the build rather than quietly truncating /etc/shadow.
-$(STDIO_SELFTEST): tools/stdio-selftest.c $(LIBC_DIR)/src/stdio.c $(LIBC_DIR)/src/string.c
+$(STDIO_SELFTEST): tools/testing/selftests/libc/stdio-selftest.c $(LIBC_DIR)/src/stdio.c $(LIBC_DIR)/src/string.c
 	@mkdir -p $(@D)
 	@# -I (not -iquote): stdio.c includes <unistd.h>, so tinylibc must be on the
 	@# angled path too, and we *want* its stdio.h to shadow the host's.
@@ -316,7 +316,7 @@ run-qemu: esp disk
 	./scripts/run-qemu.sh
 
 iso: esp
-	./scripts/mkiso.sh
+	./arch/x86/boot/mkiso.sh
 
 boot-test: iso disk
 	./scripts/test-boot-qemu.sh
@@ -334,7 +334,7 @@ test: boot-test
 # lines past the 80-column limit.  Assembly files are untouched: the
 # finder is restricted to .c/.h on purpose.
 format:
-	clang-format -i $$(find arch block boot drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
+	clang-format -i $$(find arch block drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
 
 clean:
 	rm -rf $(BUILD_DIR)
