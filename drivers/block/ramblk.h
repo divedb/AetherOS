@@ -6,7 +6,7 @@
 
 #include "block/blkdev.h"
 
-/// \file kernel/drivers/block/ramblk.h
+/// \file drivers/block/ramblk.h
 ///
 /// \brief Memory-backed block device for hermetic filesystem tests.
 ///

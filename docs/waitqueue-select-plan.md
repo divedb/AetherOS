@@ -10,10 +10,10 @@ Every blocking operation in the kernel today is a polling loop:
 
 | Site | Current behavior |
 |---|---|
-| `pipe_file_read` (`kernel/fs/pipe.c`) | `SCHED_YIELD()` spin while the pipe is empty |
+| `pipe_file_read` (`fs/pipe.c`) | `SCHED_YIELD()` spin while the pipe is empty |
 | `pipe_file_write` | yield loop while the buffer is full |
-| `sock_file_read` (`kernel/net/core/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
-| `console_file_read` (`kernel/drivers/tty/console.c`) | yield loop until a key arrives |
+| `sock_file_read` (`net/core/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
+| `console_file_read` (`drivers/tty/console.c`) | yield loop until a key arrives |
 | `sys_waitpid` Ctrl+C watch | wakes every 50 ms to peek the console |
 
 None of these can be fixed locally, because the kernel has no way for a
@@ -121,7 +121,7 @@ software ports cleanly) and `struct timeval { long tv_sec; tv_usec; }`.
 table, so nothing larger can name a descriptor.
 
 Kernel flow (`sys_select` in syscall.c, helper `do_select` in a new
-`kernel/fs/select.c`):
+`fs/select.c`):
 
 1. Copy the three sets in (`copy_from_user`, NULL sets skipped). Allocate
    `waitq_entry_t ent[MAX_FDS]` and a per-fd `vfs_file_t *files[MAX_FDS]` on

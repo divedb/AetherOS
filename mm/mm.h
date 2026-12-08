@@ -8,7 +8,7 @@
 
 struct vfs_node;
 
-/// \file kernel/mm/mm.h
+/// \file mm/mm.h
 ///
 /// \brief The per-process address-space policy layer: `struct mm` plus its
 /// VMA list, and the range operations mmap/munmap/mprotect/brk are built on.

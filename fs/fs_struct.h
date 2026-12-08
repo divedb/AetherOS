@@ -5,7 +5,7 @@
 
 #include "core/spinlock.h"
 
-/// \file kernel/fs/fs_struct.h
+/// \file fs/fs_struct.h
 ///
 /// \brief The refcounted filesystem-context object a task points at
 /// (Linux fs_struct): today just the working directory.  AetherOS does

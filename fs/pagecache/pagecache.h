@@ -6,7 +6,7 @@
 
 #include "fs/vfs.h"
 
-/// \file kernel/fs/pagecache/pagecache.h
+/// \file fs/pagecache/pagecache.h
 ///
 /// \brief The page cache: 4 KiB pages cached per inode, filled through
 /// address-space operations.

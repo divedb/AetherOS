@@ -6,7 +6,7 @@
 /* Shared by the bootloader and the kernel (both compile with -Iinclude).
  * Header-only: every helper is a one-line expression, so there is nothing
  * a .c file could hold, and no build-system entry to keep in step.  The
- * kernel's equivalents for memory fill/copy live in kernel/lib/string.c;
+ * kernel's equivalents for memory fill/copy live in lib/string.c;
  * see util/mem_util.h for that split. */
 
 /// \brief Round `value` down to a multiple of `alignment`.

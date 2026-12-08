@@ -5,7 +5,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 
-/// \file kernel/fs/fs_struct.c
+/// \file fs/fs_struct.c
 ///
 /// \brief fs_struct allocation, clone, and refcounting — see the header.
 

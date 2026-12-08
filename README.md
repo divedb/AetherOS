@@ -121,39 +121,41 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 
 ```
 boot/x86_64/uefi/   UEFI bootloader (arch-scoped: different CPU, different boot)
+init/               kernel main and the boot sequence
 kernel/
-  init/          kernel main and the boot sequence
-  core/          scheduler, processes, credentials, locks, panic
-  fs/            VFS, fd table, pipes, ELF loading
-    pagecache/   the per-inode page cache
-    ext2/        ext2 (read+write)
-  mm/            PMM, VMM, heap, user-memory access
-  block/         block device interface, GPT partition parsing
-  net/
-    core/        NIC abstraction, Ethernet, sockets
-    ipv4/        ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
-  drivers/       by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
-                 nvme/ block/ (ramblk) usb/ (xHCI, mass storage, HID)
-                 input/ (PS/2 keyboard, key queue) tty/ (serial, console)
-                 video/ (framebuffer) net/ (e1000)
-  gui/           framebuffer drawing, font, windows, desktop
-  syscall/       syscall dispatch
-  arch/x86_64/   GDT, IDT, APIC, SMP, entry (C + NASM)
-  lib/           string, checksum
-  test/          in-kernel test suites (16 suites)
+  arch/x86_64/      GDT, IDT, APIC, SMP, entry (C + NASM)
+  core/             credentials, locks, panic
+  sched/            preemptive scheduler
+  task/             task lifecycle (fork, exit, pid)
+  syscall/          syscall dispatch
+  test/             in-kernel test suites
+fs/                 VFS, fd table, fs context, pipes, ELF loading
+  pagecache/        the per-inode page cache
+  ext2/             ext2 (read+write)
+mm/                 PMM, buddy, VMM, heap, vmalloc, DMA, user-memory access
+block/              block device interface, GPT partition parsing
+net/
+  core/             NIC abstraction, Ethernet, sockets
+  ipv4/             ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
+drivers/            by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
+                    nvme/ block/ (ramblk) usb/ (xHCI, mass storage, HID)
+                    input/ (PS/2 keyboard, key queue) tty/ (serial, console)
+                    video/ (framebuffer) net/ (e1000)
+gui/                framebuffer drawing, font, windows, desktop
+lib/                string, checksum
 user/
-  libc/          tinylibc (crt0, printf, free-list malloc, syscall wrappers)
-  bin/           34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,
-                 mkdir, touch, wc, head, tail, sort, grep, find, stat,
-                 chmod, chown), users (login, sudo, passwd, useradd,
-                 userdel, whoami, id), net (wget), sysinfo (ps, df, free,
-                 uname), power (poweroff, reboot, kill, sleep, pwd)
-  shell/         interactive shell (C, tinylibc)
-  hello/         minimal hello-world program (C, tinylibc)
-include/os/      headers shared by bootloader, kernel and libc (bootinfo,
-                 ELF64, socket)
-scripts/         build helpers (QEMU, ISO, disk image, dep check)
-tools/           host-side build tools (password hashing, libc self-test)
+  libc/             tinylibc (crt0, printf, free-list malloc, syscall wrappers)
+  bin/              34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,
+                    mkdir, touch, wc, head, tail, sort, grep, find, stat,
+                    chmod, chown), users (login, sudo, passwd, useradd,
+                    userdel, whoami, id), net (wget), sysinfo (ps, df, free,
+                    uname), power (poweroff, reboot, kill, sleep, pwd)
+  shell/            interactive shell (C, tinylibc)
+  hello/            minimal hello-world program (C, tinylibc)
+include/os/         headers shared by bootloader, kernel and libc (bootinfo,
+                    ELF64, socket)
+scripts/            build helpers (QEMU, ISO, disk image, dep check)
+tools/              host-side build tools (password hashing, libc self-test)
 ```
 
 ## Architecture notes

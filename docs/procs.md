@@ -99,7 +99,7 @@ Relevant format and security conclusions are:
 
 ### 2.2 Current AetherOS constraints
 
-The present `kernel/fs/vfs.c` is an ext2-specific policy layer, not a
+The present `fs/vfs.c` is an ext2-specific policy layer, not a
 multi-filesystem VFS:
 
 - `s_root_fs` is the sole filesystem instance and public VFS functions call
@@ -173,8 +173,8 @@ Useful existing foundations are:
 
 ### 4.1 VFS objects
 
-Move generic metadata to `kernel/fs/vfs.h` (or a new
-`kernel/fs/vfs_types.h`) and stop exposing `ext2_stat_t` above the ext2 adapter:
+Move generic metadata to `fs/vfs.h` (or a new
+`fs/vfs_types.h`) and stop exposing `ext2_stat_t` above the ext2 adapter:
 
 ```c
 typedef struct {
@@ -514,7 +514,7 @@ operations.
 
 ### Phase 3: implement procfs global nodes
 
-1. Add `kernel/fs/procfs.c` and `kernel/fs/procfs.h`.
+1. Add `fs/procfs.c` and `fs/procfs.h`.
 2. Implement fixed-node lookup, metadata, directory listing, snapshot open/read,
    and release.
 3. Implement `meminfo`, `mounts`, and TSC-based `uptime` generators.
@@ -569,13 +569,13 @@ In recommended order:
 
 | Area | Expected work |
 |---|---|
-| `kernel/fs/vfs.[ch]` | generic types, ops dispatch, mount routing, generic permission policy, open-private release |
-| `kernel/fs/ext2/ext2.[ch]` or `ext2_vfs.c` | adapter and any missing inode-based metadata operations |
-| `kernel/fs/procfs.[ch]` | procfs lookup, metadata, listing, snapshots, generators |
+| `fs/vfs.[ch]` | generic types, ops dispatch, mount routing, generic permission policy, open-private release |
+| `fs/ext2/ext2.[ch]` or `ext2_vfs.c` | adapter and any missing inode-based metadata operations |
+| `fs/procfs.[ch]` | procfs lookup, metadata, listing, snapshots, generators |
 | `kernel/core/process.[ch]` | bounded safe process enumeration/snapshot API |
-| `kernel/mm/pmm.[ch]` | coherent locked total/free statistics snapshot |
+| `mm/pmm.[ch]` | coherent locked total/free statistics snapshot |
 | `kernel/arch/x86_64/apic.[ch]` | monotonic time-since-boot helper or boot TSC epoch |
-| `kernel/init/main.c` | procfs mount ordering and failure logging |
+| `init/main.c` | procfs mount ordering and failure logging |
 | `kernel/syscall/syscall.c` | preserve VFS errno; later remove PS/MEMINFO handlers |
 | `include/os/errno.h` | shared symbolic errno values, if adopted by libc too |
 | `user/bin/ps.c`, `free.c` | procfs consumers tolerant of races/unknown fields |

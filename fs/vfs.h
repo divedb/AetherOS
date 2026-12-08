@@ -7,7 +7,7 @@
 #include "block/blkdev.h"
 #include "core/cred.h"
 
-/// \file kernel/fs/vfs.h
+/// \file fs/vfs.h
 ///
 /// \brief Virtual filesystem core: refcounted inodes, open file descriptions,
 /// and single-pass credential-checked path resolution over a name cache.

@@ -97,7 +97,7 @@ assignments, and trailing comments).  It encodes the existing style, so
 formatting a conformant file is a no-op:
 
 ```sh
-clang-format -i kernel/fs/vfs.c     # one file, in place
+clang-format -i fs/vfs.c            # one file, in place
 make format                         # every C source and header
 ```
 

@@ -8,7 +8,7 @@
  * file could hold.
  *
  * The split with the kernel's own primitives is deliberate: the kernel's
- * memset/memcpy/memmove/memcmp (kernel/lib/string.c) are word-wide,
+ * memset/memcpy/memmove/memcmp (lib/string.c) are word-wide,
  * optimized, and named after the C standard because the compiler emits
  * calls to memcpy for large struct copies even under -fno-builtin -- they
  * must stay.  These mem_set/mem_copy are the freestanding fill/copy pair

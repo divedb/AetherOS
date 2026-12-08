@@ -83,7 +83,7 @@ the one-call `mount(dev, lba)` because there are no mount options, no
 remount, and no namespace yet. `vfs_init` walks partitions × registered
 types; the "is this our root" content probe (`/bin/login`, `/etc/passwd`)
 moves from calling `ext2_lookup` to walking `sb->root` with the generic
-node ops — after this milestone `kernel/fs/vfs.c` stops including ext2.h,
+node ops — after this milestone `fs/vfs.c` stops including ext2.h,
 closing the last layering leak. Rejected trial mounts go through
 `kill_sb` instead of a direct `ext2_unmount`.
 

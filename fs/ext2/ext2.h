@@ -7,7 +7,7 @@
 #include "block/blkdev.h"
 #include "fs/vfs.h"
 
-/// \file kernel/fs/ext2/ext2.h
+/// \file fs/ext2/ext2.h
 ///
 /// \brief The ext2 driver's registration hook.
 ///

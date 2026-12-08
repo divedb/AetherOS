@@ -1,7 +1,7 @@
 # API documentation comment style
 
 How public interfaces in this repository are documented. The reference
-implementation is `kernel/fs/vfs.h` — match it when adding or changing a
+implementation is `fs/vfs.h` — match it when adding or changing a
 public declaration.
 
 ## The format

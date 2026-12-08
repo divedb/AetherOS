@@ -15,15 +15,15 @@ COMMON_CFLAGS := -std=c11 -ffreestanding -fno-builtin -fno-stack-protector \
 	-fno-stack-check -fno-lto -m64 -mno-red-zone -mgeneral-regs-only \
 	$(COMMON_WARN) -Iinclude
 
-KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -Ikernel
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -I. -Ikernel
 BOOT_CFLAGS := $(COMMON_CFLAGS) -fpic -fshort-wchar -maccumulate-outgoing-args
 
 KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
 BOOT_LDFLAGS := -nostdlib -shared -Bsymbolic -T $(BOOT_LDS)
 
 KERNEL_C_SRCS := \
-	kernel/init/main.c \
-	kernel/drivers/acpi/acpi.c \
+	init/main.c \
+	drivers/acpi/acpi.c \
 	kernel/arch/x86_64/apic.c \
 	kernel/arch/x86_64/cpu.c \
 	kernel/arch/x86_64/gdt.c \
@@ -34,54 +34,54 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
 	kernel/arch/x86_64/process.c \
-	kernel/block/gpt.c \
-	kernel/drivers/block/ramblk.c \
-	kernel/drivers/tty/console.c \
-	kernel/drivers/video/fb.c \
+	block/gpt.c \
+	drivers/block/ramblk.c \
+	drivers/tty/console.c \
+	drivers/video/fb.c \
 	kernel/core/panic.c \
-	kernel/drivers/tty/serial.c \
-	kernel/drivers/input/input.c \
-	kernel/drivers/ata/ahci.c \
-	kernel/drivers/nvme/nvme.c \
-	kernel/drivers/usb/xhci.c \
-	kernel/drivers/usb/storage/usb_msc.c \
-	kernel/drivers/usb/hid/usb_hid.c \
-	kernel/drivers/net/e1000.c \
-	kernel/drivers/pci/pci.c \
-	kernel/drivers/input/ps2kbd.c \
-	kernel/fs/exec.c \
-	kernel/fs/ext2/ext2.c \
-	kernel/fs/pagecache/pagecache.c \
-	kernel/fs/vfs.c \
-	kernel/gui/desktop.c \
-	kernel/gui/fb_draw.c \
-	kernel/gui/font8x16.c \
-	kernel/gui/window.c \
-	kernel/lib/string.c \
-	kernel/mm/heap.c \
-	kernel/mm/mm.c \
-	kernel/mm/vmalloc.c \
-	kernel/mm/dma.c \
-	kernel/mm/page.c \
-	kernel/mm/pmm.c \
-	kernel/mm/buddy.c \
-	kernel/mm/uaccess.c \
-	kernel/mm/vmm.c \
-	kernel/net/ipv4/arp.c \
-	kernel/lib/checksum.c \
-	kernel/net/ipv4/dhcp.c \
-	kernel/net/ipv4/dns.c \
-	kernel/net/core/eth.c \
-	kernel/net/ipv4/icmp.c \
-	kernel/net/ipv4/ipv4.c \
-	kernel/net/core/net.c \
-	kernel/net/core/nic.c \
-	kernel/net/core/socket.c \
-	kernel/net/ipv4/tcp.c \
-	kernel/net/ipv4/udp.c \
-	kernel/fs/file.c \
-	kernel/fs/fs_struct.c \
-	kernel/fs/pipe.c \
+	drivers/tty/serial.c \
+	drivers/input/input.c \
+	drivers/ata/ahci.c \
+	drivers/nvme/nvme.c \
+	drivers/usb/xhci.c \
+	drivers/usb/storage/usb_msc.c \
+	drivers/usb/hid/usb_hid.c \
+	drivers/net/e1000.c \
+	drivers/pci/pci.c \
+	drivers/input/ps2kbd.c \
+	fs/exec.c \
+	fs/ext2/ext2.c \
+	fs/pagecache/pagecache.c \
+	fs/vfs.c \
+	gui/desktop.c \
+	gui/fb_draw.c \
+	gui/font8x16.c \
+	gui/window.c \
+	lib/string.c \
+	mm/heap.c \
+	mm/mm.c \
+	mm/vmalloc.c \
+	mm/dma.c \
+	mm/page.c \
+	mm/pmm.c \
+	mm/buddy.c \
+	mm/uaccess.c \
+	mm/vmm.c \
+	net/ipv4/arp.c \
+	lib/checksum.c \
+	net/ipv4/dhcp.c \
+	net/ipv4/dns.c \
+	net/core/eth.c \
+	net/ipv4/icmp.c \
+	net/ipv4/ipv4.c \
+	net/core/net.c \
+	net/core/nic.c \
+	net/core/socket.c \
+	net/ipv4/tcp.c \
+	net/ipv4/udp.c \
+	fs/file.c \
+	fs/fs_struct.c \
+	fs/pipe.c \
 	kernel/task/pid.c \
 	kernel/task/exit.c \
 	kernel/task/fork.c \
@@ -120,7 +120,7 @@ KERNEL_ASM_SRCS := \
 	kernel/arch/x86_64/sched_asm.asm \
 	kernel/arch/x86_64/syscall_entry.asm \
 	kernel/arch/x86_64/smp_trampoline_blob.asm \
-	kernel/drivers/input/ps2kbd_isr.asm \
+	drivers/input/ps2kbd_isr.asm \
 	kernel/arch/x86_64/tlb_isr.asm \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm
@@ -334,7 +334,7 @@ test: boot-test
 # lines past the 80-column limit.  Assembly files are untouched: the
 # finder is restricted to .c/.h on purpose.
 format:
-	clang-format -i $$(find boot kernel user -name '*.c' -o -name '*.h')
+	clang-format -i $$(find block boot drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
 
 clean:
 	rm -rf $(BUILD_DIR)
