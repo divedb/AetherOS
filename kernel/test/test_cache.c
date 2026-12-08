@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"

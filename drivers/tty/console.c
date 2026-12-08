@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #include "drivers/input/input.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
 #include "task/task.h"
 #include "sched/sched.h"

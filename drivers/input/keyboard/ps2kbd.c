@@ -1,4 +1,4 @@
-#include "drivers/input/ps2kbd.h"
+#include "drivers/input/keyboard/ps2kbd.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,7 +8,7 @@
 #include "arch/x86_64/ioapic.h"
 #include "arch/x86_64/apic.h"
 #include "drivers/input/input.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "sched/sched.h"
 #include "task/task.h"
 

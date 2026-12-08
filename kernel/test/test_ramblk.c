@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #include "drivers/block/ramblk.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"

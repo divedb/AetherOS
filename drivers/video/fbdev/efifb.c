@@ -1,7 +1,7 @@
 #include "mm/vmalloc.h"
 #include "arch/x86_64/cpu.h"
 #include "core/panic.h"
-#include "drivers/video/fb.h"
+#include "drivers/video/fbdev/fb.h"
 
 #include <stdint.h>
 

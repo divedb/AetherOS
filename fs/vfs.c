@@ -5,9 +5,9 @@
 
 #include "block/blkdev.h"
 #include "block/gpt.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "drivers/ata/ahci.h"
-#include "drivers/nvme/nvme.h"
+#include "drivers/nvme/host/nvme.h"
 #include "drivers/usb/storage/usb_msc.h"
 #include "fs/pagecache/pagecache.h"
 #include "lib/string.h"

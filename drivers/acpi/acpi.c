@@ -5,7 +5,7 @@
 
 #include "arch/x86_64/io.h"
 #include "core/panic.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 
 /// \brief ACPI table structures
 

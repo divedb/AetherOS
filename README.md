@@ -138,9 +138,9 @@ net/
   core/             NIC abstraction, Ethernet, sockets
   ipv4/             ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
 drivers/            by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
-                    nvme/ block/ (ramblk) usb/ (xHCI, mass storage, HID)
-                    input/ (PS/2 keyboard, key queue) tty/ (serial, console)
-                    video/ (framebuffer) net/ (e1000)
+                    nvme/host/ block/ (ramblk) usb/{host,storage}/ hid/usbhid/
+                    input/{,keyboard}/ tty/{,serial}/ video/fbdev/ (efifb)
+                    net/ethernet/intel/e1000/
 gui/                framebuffer drawing, font, windows, desktop
 lib/                string, checksum
 user/

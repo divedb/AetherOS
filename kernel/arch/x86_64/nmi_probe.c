@@ -5,7 +5,7 @@
 
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/idt.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 
 /// \brief The ISR entry point; see interrupts.asm for the frame layout it passes.
 ///

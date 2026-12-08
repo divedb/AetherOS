@@ -1,11 +1,11 @@
 #include "drivers/usb/storage/usb_msc.h"
-#include "drivers/usb/xhci.h"
+#include "drivers/usb/host/xhci.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"

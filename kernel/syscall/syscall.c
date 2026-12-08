@@ -6,7 +6,7 @@
 #include "drivers/acpi/acpi.h"
 #include "drivers/tty/console.h"
 #include "drivers/input/input.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/exec.h"
 #include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"

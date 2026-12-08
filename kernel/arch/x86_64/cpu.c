@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include "core/panic.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 
 #define IA32_KERNEL_GS_BASE 0xc0000102U
 #define IA32_EFER           0xc0000080U

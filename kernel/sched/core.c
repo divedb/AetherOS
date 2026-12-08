@@ -12,7 +12,7 @@
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/tss.h"
 #include "core/panic.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include "mm/mm.h"
 #include "mm/vmm.h"

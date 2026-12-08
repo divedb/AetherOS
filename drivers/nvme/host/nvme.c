@@ -1,13 +1,13 @@
 #include "mm/vmalloc.h"
 #include "mm/dma.h"
-#include "drivers/nvme/nvme.h"
+#include "drivers/nvme/host/nvme.h"
 #include "drivers/pci/pci.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"

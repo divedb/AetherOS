@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #include "core/panic.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "mm/mm.h"
 #include "mm/uaccess.h"
 #include "mm/vmm.h"

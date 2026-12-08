@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "arch/x86_64/apic.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
 #include "sched/sched.h"
 #include "mm/pmm.h"

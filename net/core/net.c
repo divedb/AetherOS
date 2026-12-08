@@ -7,8 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial.h"
-#include "drivers/net/e1000.h"
+#include "drivers/tty/serial/serial.h"
+#include "drivers/net/ethernet/intel/e1000/e1000.h"
 #include "sched/sched.h"
 #include "task/task.h"
 

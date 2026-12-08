@@ -1,4 +1,4 @@
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 
 #include "arch/x86_64/io.h"
 #include "core/spinlock.h"

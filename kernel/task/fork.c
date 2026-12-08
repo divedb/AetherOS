@@ -5,7 +5,7 @@
 
 #include "arch/x86_64/process.h"
 #include "drivers/tty/console.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/exec.h"
 #include "lib/string.h"
 #include "mm/heap.h"

@@ -6,7 +6,7 @@
 #include "arch/x86_64/tlb.h"
 #include "core/panic.h"
 #include "core/spinlock.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "fs/pagecache/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"

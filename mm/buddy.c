@@ -4,7 +4,7 @@
 #include "arch/x86_64/cpu.h"
 #include "core/panic.h"
 #include "core/spinlock.h"
-#include "drivers/tty/serial.h"
+#include "drivers/tty/serial/serial.h"
 #include "mm/page.h"
 #include "mm/pmm_internal.h"
 

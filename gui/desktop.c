@@ -5,8 +5,8 @@
 
 #include <stdint.h>
 
-#include "drivers/tty/serial.h"
-#include "drivers/input/ps2kbd.h"
+#include "drivers/tty/serial/serial.h"
+#include "drivers/input/keyboard/ps2kbd.h"
 #include "lib/string.h"
 #include "net/ipv4/ipv4.h"
 

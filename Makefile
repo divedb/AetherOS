@@ -37,18 +37,18 @@ KERNEL_C_SRCS := \
 	block/gpt.c \
 	drivers/block/ramblk.c \
 	drivers/tty/console.c \
-	drivers/video/fb.c \
+	drivers/video/fbdev/efifb.c \
 	kernel/core/panic.c \
-	drivers/tty/serial.c \
+	drivers/tty/serial/serial.c \
 	drivers/input/input.c \
 	drivers/ata/ahci.c \
-	drivers/nvme/nvme.c \
-	drivers/usb/xhci.c \
+	drivers/nvme/host/nvme.c \
+	drivers/usb/host/xhci.c \
 	drivers/usb/storage/usb_msc.c \
-	drivers/usb/hid/usb_hid.c \
-	drivers/net/e1000.c \
+	drivers/hid/usbhid/usb_hid.c \
+	drivers/net/ethernet/intel/e1000/e1000.c \
 	drivers/pci/pci.c \
-	drivers/input/ps2kbd.c \
+	drivers/input/keyboard/ps2kbd.c \
 	fs/exec.c \
 	fs/ext2/ext2.c \
 	fs/pagecache/pagecache.c \
@@ -120,7 +120,7 @@ KERNEL_ASM_SRCS := \
 	kernel/arch/x86_64/sched_asm.asm \
 	kernel/arch/x86_64/syscall_entry.asm \
 	kernel/arch/x86_64/smp_trampoline_blob.asm \
-	drivers/input/ps2kbd_isr.asm \
+	drivers/input/keyboard/ps2kbd_isr.asm \
 	kernel/arch/x86_64/tlb_isr.asm \
 	user/hello/hello_blob.asm \
 	user/shell/shell_blob.asm
