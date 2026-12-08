@@ -1,10 +1,10 @@
-#include "mm/vmalloc.h"
+#include <aether/vmalloc.h>
 #include <asm/io_apic.h>
 
 #include <stdint.h>
 
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 #include <asm/vmm.h>
 
 /// \brief IOAPIC MMIO layout

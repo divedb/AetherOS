@@ -1,15 +1,15 @@
-#include "net/ipv4/dhcp.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
-#include "net/ipv4/udp.h"
-#include "net/core/nic.h"
+#include <aether/net/dhcp.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
+#include "udp.h"
+#include <aether/netdevice.h>
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 /// \brief DHCP message types

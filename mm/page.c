@@ -1,13 +1,13 @@
-#include "mm/page.h"
+#include <aether/page.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
-#include "os/bootinfo.h"
+#include <asm/bootinfo.h>
 
 /// \brief The memmap lives in its own kernel-half region (PML4 slot 272, clear of
 /// the direct map at 256, the heap at 288, and xHCI's MMIO at 320), mapped

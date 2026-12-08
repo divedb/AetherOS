@@ -1,5 +1,5 @@
-#ifndef KERNEL_GUI_WINDOW_H
-#define KERNEL_GUI_WINDOW_H
+#ifndef GUI_WINDOW_H
+#define GUI_WINDOW_H
 
 #include <stdbool.h>
 #include <stdint.h>

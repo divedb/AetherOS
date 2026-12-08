@@ -1,5 +1,5 @@
-#ifndef KERNEL_NET_ICMP_H
-#define KERNEL_NET_ICMP_H
+#ifndef NET_IPV4_ICMP_H
+#define NET_IPV4_ICMP_H
 
 #include <stdint.h>
 

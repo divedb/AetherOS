@@ -1,16 +1,16 @@
-#include "mm/vmalloc.h"
-#include "mm/dma.h"
-#include "drivers/net/ethernet/intel/e1000/e1000.h"
-#include "drivers/pci/pci.h"
-#include "net/core/nic.h"
+#include <aether/vmalloc.h>
+#include <aether/dma-mapping.h>
+#include <aether/e1000.h>
+#include <aether/pci.h>
+#include <aether/netdevice.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/spinlock.h>
 

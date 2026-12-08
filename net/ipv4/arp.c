@@ -1,11 +1,11 @@
-#include "net/ipv4/arp.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
+#include <aether/net/arp.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
 
 #include <stdint.h>
 
-#include "lib/string.h"
-#include "net/core/nic.h"
+#include <aether/string.h>
+#include <aether/netdevice.h>
 
 #define ARP_TABLE_SIZE 32
 

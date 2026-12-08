@@ -1,5 +1,5 @@
-#ifndef KERNEL_TEST_KTRACE_H
-#define KERNEL_TEST_KTRACE_H
+#ifndef _AETHER_KTRACE_H
+#define _AETHER_KTRACE_H
 
 #include <stdint.h>
 

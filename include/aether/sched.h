@@ -1,5 +1,5 @@
-#ifndef KERNEL_SCHED_SCHED_H
-#define KERNEL_SCHED_SCHED_H
+#ifndef _AETHER_SCHED_H
+#define _AETHER_SCHED_H
 
 #include <stdbool.h>
 #include <stdint.h>

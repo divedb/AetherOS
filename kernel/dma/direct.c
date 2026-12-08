@@ -1,7 +1,7 @@
-#include "mm/dma.h"
+#include <aether/dma-mapping.h>
 
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 uint64_t dma_alloc_pages(unsigned order, uint64_t mask) {
   if (mask < UINT32_MAX || order > PMM_MAX_ORDER) return PMM_ALLOC_FAILED;

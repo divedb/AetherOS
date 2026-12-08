@@ -1,5 +1,5 @@
-#ifndef KERNEL_SYNC_MUTEX_H
-#define KERNEL_SYNC_MUTEX_H
+#ifndef _AETHER_MUTEX_H
+#define _AETHER_MUTEX_H
 
 #include <stdbool.h>
 

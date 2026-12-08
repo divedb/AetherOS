@@ -1,5 +1,5 @@
-#ifndef KERNEL_TEST_KTEST_H
-#define KERNEL_TEST_KTEST_H
+#ifndef _AETHER_KTEST_KTEST_H
+#define _AETHER_KTEST_KTEST_H
 
 #include <stdint.h>
 

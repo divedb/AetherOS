@@ -4,8 +4,8 @@
 #include <stddef.h>
 
 #include "efi.h"
-#include "os/bootinfo.h"
-#include "os/elf64.h"
+#include <asm/bootinfo.h>
+#include <aether/elf.h>
 
 #define PAGE_PRESENT 0x001ULL
 #define PAGE_WRITABLE 0x002ULL

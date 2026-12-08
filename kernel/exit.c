@@ -6,7 +6,7 @@
 
 #include <aether/sched.h>
 #include <aether/spinlock.h>
-#include "fs/file.h"
+#include <aether/fdtable.h>
 #include <aether/ktrace.h>
 
 /// \file kernel/exit.c

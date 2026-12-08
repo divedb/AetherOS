@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 #define IA32_KERNEL_GS_BASE 0xc0000102U
 #define IA32_EFER           0xc0000080U

@@ -1,11 +1,11 @@
-#include "net/core/eth.h"
-#include "net/core/nic.h"
-#include "net/ipv4/arp.h"
-#include "net/ipv4/ipv4.h"
+#include <aether/net/eth.h>
+#include <aether/netdevice.h>
+#include <aether/net/arp.h>
+#include <aether/net/ip.h>
 
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 static uint8_t s_frame[ETH_MAX_FRAME + ETH_HLEN];
 

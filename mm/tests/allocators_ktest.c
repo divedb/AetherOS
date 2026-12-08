@@ -1,10 +1,10 @@
 #include <stddef.h>
 
 #include <asm/cpu.h>
-#include "mm/dma.h"
-#include "mm/heap.h"
-#include "mm/pmm.h"
-#include "mm/vmalloc.h"
+#include <aether/dma-mapping.h>
+#include <aether/slab.h>
+#include <aether/pmm.h>
+#include <aether/vmalloc.h>
 #include <asm/vmm.h>
 #include <aether/ktest/ktest.h>
 

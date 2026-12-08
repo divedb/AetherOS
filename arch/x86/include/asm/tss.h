@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_TSS_H
-#define KERNEL_ARCH_X86_64_TSS_H
+#ifndef _ASM_X86_TSS_H
+#define _ASM_X86_TSS_H
 
 #include <stdint.h>
 

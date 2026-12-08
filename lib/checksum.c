@@ -1,4 +1,4 @@
-#include "lib/checksum.h"
+#include <aether/net/checksum.h>
 #include <stdint.h>
 
 uint16_t ip_checksum(const void *data, uint32_t len)

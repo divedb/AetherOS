@@ -1,9 +1,9 @@
-#include "fs/fs_struct.h"
+#include <aether/fs_struct.h>
 
 #include <stdbool.h>
 
-#include "lib/string.h"
-#include "mm/heap.h"
+#include <aether/string.h>
+#include <aether/slab.h>
 
 /// \file fs/fs_struct.c
 ///

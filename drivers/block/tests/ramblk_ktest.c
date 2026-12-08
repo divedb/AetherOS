@@ -3,10 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/block/ramblk.h"
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/ramblk.h>
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/ktest/ktest.h>
 

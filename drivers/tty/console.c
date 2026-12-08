@@ -1,11 +1,11 @@
-#include "drivers/tty/console.h"
+#include <aether/console.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/input/input.h"
-#include "drivers/tty/serial/serial.h"
-#include "fs/vfs.h"
+#include <aether/input.h>
+#include <aether/serial.h>
+#include <aether/fs.h>
 #include <aether/sched/task.h>
 #include <aether/sched.h>
 #include <aether/spinlock.h>

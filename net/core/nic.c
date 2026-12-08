@@ -1,4 +1,4 @@
-#include "net/core/nic.h"
+#include <aether/netdevice.h>
 #include <stddef.h>
 
 static nic_t *s_nic;

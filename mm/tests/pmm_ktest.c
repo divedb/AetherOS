@@ -2,8 +2,8 @@
 
 #include <stdint.h>
 
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 void test_pmm_run(void)

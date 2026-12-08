@@ -4,12 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mm/pagecache.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
-#include "mm/mm.h"
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/pagemap.h>
+#include <aether/fs.h>
+#include <aether/string.h>
+#include <aether/mm.h>
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 #define P OS_PAGE_SIZE

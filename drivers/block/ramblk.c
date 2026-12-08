@@ -1,10 +1,10 @@
-#include "drivers/block/ramblk.h"
+#include <aether/ramblk.h>
 
 #include <stddef.h>
 
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/pmm.h"
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 /// \brief Byte view of the image: sector `s` lives at pages[s / PAGE_SECTORS]

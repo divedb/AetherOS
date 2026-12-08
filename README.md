@@ -158,10 +158,9 @@ user/
   hello/            minimal hello-world program (C, tinylibc)
 usr/                kernel objects embedding user ELFs (hello_blob, shell_blob)
 include/
-  aether/           shared kernel headers (cred, locks, panic, sched, task,
-                    ktrace, ktest)
-  os/               headers shared by bootloader, kernel and libc (bootinfo,
-                    ELF64, socket)
+  aether/           shared kernel headers (arch-independent internal APIs,
+                    plus gui/, ktest/, net/, sched/, usb/)
+  uapi/aether/      kernel–user-space ABI headers (socket)
 scripts/            build helpers (QEMU, disk/USB images, dep check, mkpasswd)
 tools/              host-side self-tests (testing/selftests/libc/stdio-selftest.c)
 ```

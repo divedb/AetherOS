@@ -1,10 +1,10 @@
-#include "block/gpt.h"
+#include <aether/gpt.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 /// \brief GPT header magic: "EFI PART"

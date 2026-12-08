@@ -1,14 +1,14 @@
-#include "drivers/hid/usbhid/usb_hid.h"
-#include "drivers/usb/host/xhci.h"
+#include <aether/usb/hid.h>
+#include <aether/usb/xhci.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/input/input.h"
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/input.h>
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/sched/task.h>
 

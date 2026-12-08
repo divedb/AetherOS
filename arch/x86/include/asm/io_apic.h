@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_IOAPIC_H
-#define KERNEL_ARCH_X86_64_IOAPIC_H
+#ifndef _ASM_X86_IO_APIC_H
+#define _ASM_X86_IO_APIC_H
 
 #include <stdbool.h>
 #include <stdint.h>

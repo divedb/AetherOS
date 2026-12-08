@@ -1,7 +1,7 @@
-#include "fs/file.h"
+#include <aether/fdtable.h>
 
-#include "lib/string.h"
-#include "mm/heap.h"
+#include <aether/string.h>
+#include <aether/slab.h>
 
 void fd_table_init(fd_table_t *t)
 {

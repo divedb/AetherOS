@@ -1,4 +1,4 @@
-#include "drivers/input/keyboard/ps2kbd.h"
+#include <aether/ps2kbd.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -7,8 +7,8 @@
 #include <asm/idt.h>
 #include <asm/io_apic.h>
 #include <asm/apic.h>
-#include "drivers/input/input.h"
-#include "drivers/tty/serial/serial.h"
+#include <aether/input.h>
+#include <aether/serial.h>
 #include <aether/sched.h>
 #include <aether/sched/task.h>
 

@@ -1,5 +1,5 @@
-#include "net/core/socket.h"
-#include "net/ipv4/tcp.h"
+#include <aether/net/sock.h>
+#include <aether/net/tcp.h>
 
 #include <stddef.h>
 #include <stdint.h>

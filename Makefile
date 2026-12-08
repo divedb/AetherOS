@@ -13,9 +13,10 @@ OBJCOPY ?= objcopy
 COMMON_WARN := -Wall -Wextra -Werror -Wno-unused-parameter
 COMMON_CFLAGS := -std=c11 -ffreestanding -fno-builtin -fno-stack-protector \
 	-fno-stack-check -fno-lto -m64 -mno-red-zone -mgeneral-regs-only \
-	$(COMMON_WARN) -Iinclude
+	$(COMMON_WARN) -Iarch/x86/include -Iinclude \
+	-Iarch/x86/include/uapi -Iinclude/uapi
 
-KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel -Iarch/x86/include -I. -Ikernel
+KERNEL_CFLAGS := $(COMMON_CFLAGS) -O2 -fno-pic -fno-pie -mcmodel=kernel
 BOOT_CFLAGS := $(COMMON_CFLAGS) -fpic -fshort-wchar -maccumulate-outgoing-args
 
 KERNEL_LDFLAGS := -nostdlib -z max-page-size=0x1000 -T arch/x86/kernel/vmlinux.lds

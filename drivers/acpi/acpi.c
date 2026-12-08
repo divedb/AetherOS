@@ -1,11 +1,11 @@
-#include "drivers/acpi/acpi.h"
+#include <aether/acpi.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include <asm/io.h>
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 /// \brief ACPI table structures
 

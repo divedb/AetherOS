@@ -1,4 +1,4 @@
-#include "mm/heap.h"
+#include <aether/slab.h>
 
 #include <stddef.h>
 
@@ -6,8 +6,8 @@
 #include <asm/cpu.h>
 #include <aether/panic.h>
 #include <aether/spinlock.h>
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 #define CACHE_LIMIT 32U

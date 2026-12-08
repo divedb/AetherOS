@@ -1,14 +1,14 @@
-#include "net/ipv4/tcp.h"
-#include "lib/checksum.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
-#include "net/core/nic.h"
+#include <aether/net/tcp.h>
+#include <aether/net/checksum.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
+#include <aether/netdevice.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
-#include "mm/heap.h"
+#include <aether/string.h>
+#include <aether/slab.h>
 #include <aether/sched.h>
 #include <aether/spinlock.h>
 

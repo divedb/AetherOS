@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mm/heap.h"
+#include <aether/slab.h>
 #include <aether/spinlock.h>
 
 /// \brief Final free of a user task's struct: drops any resource objects

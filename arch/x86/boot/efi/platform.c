@@ -1,8 +1,8 @@
 #include <stdbool.h>
 
 #include "loader.h"
-#include "util/math_util.h"
-#include "util/mem_util.h"
+#include <aether/align.h>
+#include "string.h"
 
 static const struct efi_guid loaded_image_protocol_guid = {
     0x5b1b31a1,

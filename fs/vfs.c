@@ -1,17 +1,17 @@
-#include "fs/vfs.h"
+#include <aether/fs.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "block/blkdev.h"
-#include "block/gpt.h"
-#include "drivers/tty/serial/serial.h"
-#include "drivers/ata/ahci.h"
-#include "drivers/nvme/host/nvme.h"
-#include "drivers/usb/storage/usb_msc.h"
-#include "mm/pagecache.h"
-#include "lib/string.h"
-#include "mm/heap.h"
+#include <aether/blkdev.h>
+#include <aether/gpt.h>
+#include <aether/serial.h>
+#include <aether/ahci.h>
+#include <aether/nvme.h>
+#include <aether/usb/storage.h>
+#include <aether/pagemap.h>
+#include <aether/string.h>
+#include <aether/slab.h>
 #include <aether/sched/task.h>
 #include <aether/sched.h>
 #include <aether/mutex.h>

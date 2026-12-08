@@ -3,7 +3,7 @@
 #include <stddef.h>
 
 #include <asm/apic.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 #define KTRACE_SLOTS 32768u
 

@@ -4,9 +4,9 @@
 #include <stdint.h>
 
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/mm.h"
-#include "mm/uaccess.h"
+#include <aether/serial.h>
+#include <aether/mm.h>
+#include <aether/uaccess.h>
 #include <asm/vmm.h>
 #include <aether/sched/task.h>
 #include <aether/sched.h>

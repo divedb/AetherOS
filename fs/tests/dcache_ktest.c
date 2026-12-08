@@ -4,9 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
+#include <aether/serial.h>
+#include <aether/fs.h>
+#include <aether/string.h>
 #include <aether/cred.h>
 #include <aether/ktest/ktest.h>
 

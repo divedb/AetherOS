@@ -6,7 +6,7 @@
 
 #include <asm/apic.h>
 #include <asm/idt.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 #include <aether/spinlock.h>
 #include <aether/panic.h>
 

@@ -4,8 +4,8 @@
 #include <asm/cpu.h>
 #include <aether/panic.h>
 #include <aether/spinlock.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/page.h"
+#include <aether/serial.h>
+#include <aether/page.h>
 #include "internal.h"
 
 struct free_area {

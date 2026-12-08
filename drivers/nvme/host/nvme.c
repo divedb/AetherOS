@@ -1,15 +1,15 @@
-#include "mm/vmalloc.h"
-#include "mm/dma.h"
-#include "drivers/nvme/host/nvme.h"
-#include "drivers/pci/pci.h"
+#include <aether/vmalloc.h>
+#include <aether/dma-mapping.h>
+#include <aether/nvme.h>
+#include <aether/pci.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 /// \brief Fixed virtual address for NVMe MMIO — sits just above the IOAPIC mapping.

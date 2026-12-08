@@ -5,10 +5,10 @@
 #include <stdint.h>
 
 #include <asm/apic.h>
-#include "drivers/tty/serial/serial.h"
-#include "fs/vfs.h"
+#include <aether/serial.h>
+#include <aether/fs.h>
 #include <aether/sched.h>
-#include "mm/pmm.h"
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/sched/task.h>
 #include <aether/ktrace.h>

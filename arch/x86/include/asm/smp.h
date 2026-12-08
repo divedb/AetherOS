@@ -1,7 +1,7 @@
-#ifndef KERNEL_ARCH_X86_64_SMP_H
-#define KERNEL_ARCH_X86_64_SMP_H
+#ifndef _ASM_X86_SMP_H
+#define _ASM_X86_SMP_H
 
-#include "drivers/acpi/acpi.h"
+#include <aether/acpi.h>
 
 /// \brief Start all APs found in the MADT. Returns the number of APs started.
 ///

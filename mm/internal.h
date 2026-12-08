@@ -1,7 +1,7 @@
-#ifndef KERNEL_MM_PMM_INTERNAL_H
-#define KERNEL_MM_PMM_INTERNAL_H
+#ifndef MM_INTERNAL_H
+#define MM_INTERNAL_H
 
-#include "mm/pmm.h"
+#include <aether/pmm.h>
 
 /// \brief Bootstrap bitmap and runtime buddy meet only at this private boundary.
 ///

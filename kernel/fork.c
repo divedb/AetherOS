@@ -4,13 +4,13 @@
 #include <stdint.h>
 
 #include <asm/process.h>
-#include "drivers/tty/console.h"
-#include "drivers/tty/serial/serial.h"
-#include "fs/exec.h"
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
-#include "mm/vmalloc.h"
+#include <aether/console.h>
+#include <aether/serial.h>
+#include <aether/binfmts.h>
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
+#include <aether/vmalloc.h>
 #include <aether/panic.h>
 #include <aether/sched.h>
 

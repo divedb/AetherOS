@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_IDT_H
-#define KERNEL_ARCH_X86_64_IDT_H
+#ifndef _ASM_X86_IDT_H
+#define _ASM_X86_IDT_H
 
 #include <stdint.h>
 

@@ -1,5 +1,5 @@
-#ifndef KERNEL_NET_UDP_H
-#define KERNEL_NET_UDP_H
+#ifndef NET_IPV4_UDP_H
+#define NET_IPV4_UDP_H
 
 #include <stdbool.h>
 #include <stdint.h>

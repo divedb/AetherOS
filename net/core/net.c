@@ -1,14 +1,14 @@
-#include "net/core/net.h"
-#include "net/ipv4/dhcp.h"
-#include "net/core/eth.h"
-#include "net/core/nic.h"
+#include <aether/net.h>
+#include <aether/net/dhcp.h>
+#include <aether/net/eth.h>
+#include <aether/netdevice.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "drivers/net/ethernet/intel/e1000/e1000.h"
+#include <aether/serial.h>
+#include <aether/e1000.h>
 #include <aether/sched.h>
 #include <aether/sched/task.h>
 

@@ -1,13 +1,13 @@
-#include "mm/pagecache.h"
+#include <aether/pagemap.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 /// \brief Global LRU of cached pages, most recently used at the head.  All clean

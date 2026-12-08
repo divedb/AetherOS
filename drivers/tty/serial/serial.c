@@ -1,4 +1,4 @@
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 #include <asm/io.h>
 #include <aether/spinlock.h>

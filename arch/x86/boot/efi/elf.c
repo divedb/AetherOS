@@ -1,6 +1,6 @@
 #include "loader.h"
-#include "util/math_util.h"
-#include "util/mem_util.h"
+#include <aether/align.h>
+#include "string.h"
 
 void validate_kernel_elf(struct efi_system_table* st,
                          const struct elf64_ehdr* ehdr, uint64_t file_size) {

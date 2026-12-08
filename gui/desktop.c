@@ -1,14 +1,14 @@
-#include "gui/desktop.h"
-#include "gui/fb_draw.h"
-#include "gui/window.h"
-#include "gui/font8x16.h"
+#include <aether/gui/desktop.h>
+#include <aether/gui/fb_draw.h>
+#include "window.h"
+#include <aether/font.h>
 
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "drivers/input/keyboard/ps2kbd.h"
-#include "lib/string.h"
-#include "net/ipv4/ipv4.h"
+#include <aether/serial.h>
+#include <aether/ps2kbd.h>
+#include <aether/string.h>
+#include <aether/net/ip.h>
 
 /// \brief Color palette
 #define COL_DESKTOP_BG  0xFF1A1B2EU  ///< \brief dark purple-navy

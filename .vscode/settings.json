@@ -18,9 +18,9 @@
     "C_Cpp.default.compilerPath": "/usr/bin/gcc",
     "C_Cpp.default.includePath": [
         "${workspaceFolder}/arch/x86/include",
-        "${workspaceFolder}",
         "${workspaceFolder}/include",
-        "${workspaceFolder}/kernel",
+        "${workspaceFolder}/arch/x86/include/uapi",
+        "${workspaceFolder}/include/uapi",
         "${workspaceFolder}/user/libc/include"
     ],
     "C_Cpp.default.cStandard": "c11"

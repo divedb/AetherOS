@@ -1,8 +1,8 @@
-#include "fs/pipe.h"
+#include <aether/pipe_fs_i.h>
 
 #include <stddef.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 #include <aether/sched.h>
 #include <aether/spinlock.h>
 

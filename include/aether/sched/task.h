@@ -1,12 +1,12 @@
-#ifndef KERNEL_TASK_TASK_H
-#define KERNEL_TASK_TASK_H
+#ifndef _AETHER_SCHED_TASK_H
+#define _AETHER_SCHED_TASK_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "fs/exec.h"
-#include "fs/file.h"
-#include "fs/fs_struct.h"
+#include <aether/binfmts.h>
+#include <aether/fdtable.h>
+#include <aether/fs_struct.h>
 #include <aether/cred.h>
 
 /// \file include/aether/sched/task.h

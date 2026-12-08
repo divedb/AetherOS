@@ -1,7 +1,7 @@
 #include <aether/panic.h>
 
 #include <asm/io.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 void panic(const char *message)
 {

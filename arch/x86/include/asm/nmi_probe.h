@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_NMI_PROBE_H
-#define KERNEL_ARCH_X86_64_NMI_PROBE_H
+#ifndef _ASM_X86_NMI_PROBE_H
+#define _ASM_X86_NMI_PROBE_H
 
 #include <stdbool.h>
 #include <stdint.h>

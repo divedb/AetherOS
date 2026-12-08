@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_TLB_H
-#define KERNEL_ARCH_X86_64_TLB_H
+#ifndef _ASM_X86_TLBFLUSH_H
+#define _ASM_X86_TLBFLUSH_H
 
 #include <stdint.h>
 

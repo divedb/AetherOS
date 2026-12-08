@@ -1,17 +1,17 @@
-#include "fs/exec.h"
+#include <aether/binfmts.h>
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "mm/pagecache.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
-#include "mm/mm.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/pagemap.h>
+#include <aether/fs.h>
+#include <aether/string.h>
+#include <aether/mm.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
-#include "os/elf64.h"
-#include "util/math_util.h"
+#include <aether/elf.h>
+#include <aether/align.h>
 
 #define PAGE_SIZE 4096ULL
 #define USER_STACK_PAGES 4ULL

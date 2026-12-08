@@ -1,15 +1,15 @@
-#include "mm/vmalloc.h"
-#include "mm/dma.h"
-#include "xhci.h"
-#include "drivers/pci/pci.h"
+#include <aether/vmalloc.h>
+#include <aether/dma-mapping.h>
+#include <aether/usb/xhci.h>
+#include <aether/pci.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/spinlock.h>
 

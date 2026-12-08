@@ -1,5 +1,5 @@
-#ifndef KERNEL_TEST_TESTS_H
-#define KERNEL_TEST_TESTS_H
+#ifndef _AETHER_KTEST_SUITES_H
+#define _AETHER_KTEST_SUITES_H
 
 /// \file include/aether/ktest/suites.h
 ///

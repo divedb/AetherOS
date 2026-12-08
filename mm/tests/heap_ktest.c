@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mm/heap.h"
+#include <aether/slab.h>
 
 void test_heap_run(void)
 {

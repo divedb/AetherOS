@@ -7,10 +7,10 @@
 #include <asm/cpu.h>
 #include <asm/io.h>
 #include <asm/smp.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/heap.h"
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/slab.h>
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/nmi_probe.h>
 #include <aether/sched.h>
 #include <aether/sched/task.h>

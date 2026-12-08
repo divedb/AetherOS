@@ -1,11 +1,11 @@
-#include "gui/window.h"
-#include "gui/fb_draw.h"
-#include "gui/font8x16.h"
+#include "window.h"
+#include <aether/gui/fb_draw.h>
+#include <aether/font.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 /// \brief Color palette
 #define COL_TITLE_ACTIVE   0xFF3366CCU

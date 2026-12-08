@@ -1,5 +1,5 @@
-#ifndef KERNEL_SECURITY_CRED_H
-#define KERNEL_SECURITY_CRED_H
+#ifndef _AETHER_CRED_H
+#define _AETHER_CRED_H
 
 #include <stdbool.h>
 #include <stdint.h>

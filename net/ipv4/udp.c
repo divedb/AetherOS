@@ -1,12 +1,12 @@
-#include "net/ipv4/udp.h"
-#include "lib/checksum.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
+#include "udp.h"
+#include <aether/net/checksum.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 #define MAX_BINDS 16
 

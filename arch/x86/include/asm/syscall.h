@@ -1,5 +1,5 @@
-#ifndef KERNEL_SYSCALL_SYSCALL_H
-#define KERNEL_SYSCALL_SYSCALL_H
+#ifndef _ASM_X86_SYSCALL_H
+#define _ASM_X86_SYSCALL_H
 
 #include <stdint.h>
 

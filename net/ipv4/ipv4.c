@@ -1,14 +1,14 @@
-#include "net/ipv4/ipv4.h"
-#include "net/ipv4/arp.h"
-#include "lib/checksum.h"
-#include "net/core/eth.h"
-#include "net/ipv4/icmp.h"
-#include "net/ipv4/udp.h"
-#include "net/ipv4/tcp.h"
+#include <aether/net/ip.h>
+#include <aether/net/arp.h>
+#include <aether/net/checksum.h>
+#include <aether/net/eth.h>
+#include "icmp.h"
+#include "udp.h"
+#include <aether/net/tcp.h>
 
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 static uint32_t s_ip;
 static uint32_t s_netmask;

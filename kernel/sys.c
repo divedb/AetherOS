@@ -3,28 +3,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/acpi/acpi.h"
-#include "drivers/tty/console.h"
-#include "drivers/input/input.h"
-#include "drivers/tty/serial/serial.h"
-#include "fs/exec.h"
-#include "mm/pagecache.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
-#include "mm/pmm.h"
-#include "mm/uaccess.h"
+#include <aether/acpi.h>
+#include <aether/console.h>
+#include <aether/input.h>
+#include <aether/serial.h>
+#include <aether/binfmts.h>
+#include <aether/pagemap.h>
+#include <aether/fs.h>
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
+#include <aether/pmm.h>
+#include <aether/uaccess.h>
 #include <asm/vmm.h>
-#include "net/ipv4/dns.h"
-#include "net/core/socket.h"
-#include "fs/file.h"
-#include "fs/pipe.h"
+#include <aether/net/dns.h>
+#include <aether/net/sock.h>
+#include <aether/fdtable.h>
+#include <aether/pipe_fs_i.h>
 #include <aether/sched/task.h>
 #include <aether/sched.h>
 #include <aether/spinlock.h>
 #include <asm/process.h>
-#include "os/socket.h"
+#include <uapi/aether/socket.h>
 #include <aether/cred.h>
 
 #define IA32_EFER  0xc0000080U

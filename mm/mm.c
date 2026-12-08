@@ -1,4 +1,4 @@
-#include "mm/mm.h"
+#include <aether/mm.h>
 
 #include <stddef.h>
 
@@ -6,13 +6,13 @@
 #include <asm/tlbflush.h>
 #include <aether/panic.h>
 #include <aether/spinlock.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/pagecache.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/pagemap.h>
+#include <aether/fs.h>
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 #define PAGE     OS_PAGE_SIZE

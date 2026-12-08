@@ -1,4 +1,4 @@
-#include "mm/vmalloc.h"
+#include <aether/vmalloc.h>
 #include <aether/sched.h>
 
 #include <stddef.h>
@@ -12,9 +12,9 @@
 #include <asm/idt.h>
 #include <asm/tss.h>
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
+#include <aether/serial.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
 #include <asm/vmm.h>
 #include <aether/sched/task.h>
 #include <aether/spinlock.h>

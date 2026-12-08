@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 void test_string_run(void)
 {

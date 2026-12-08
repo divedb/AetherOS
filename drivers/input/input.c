@@ -1,4 +1,4 @@
-#include "drivers/input/input.h"
+#include <aether/input.h>
 
 #include <stdint.h>
 

@@ -1,11 +1,11 @@
-#include "net/ipv4/icmp.h"
-#include "lib/checksum.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
+#include "icmp.h"
+#include <aether/net/checksum.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
 
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 #define ICMP_ECHO_REQUEST 8U
 #define ICMP_ECHO_REPLY   0U

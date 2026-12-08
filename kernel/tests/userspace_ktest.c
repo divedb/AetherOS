@@ -4,14 +4,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "fs/exec.h"
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
-#include "mm/pmm.h"
-#include "mm/uaccess.h"
+#include <aether/binfmts.h>
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
+#include <aether/pmm.h>
+#include <aether/uaccess.h>
 #include <asm/vmm.h>
-#include "os/elf64.h"
+#include <aether/elf.h>
 
 extern const uint8_t hello_elf_start[];
 extern const uint8_t hello_elf_end[];

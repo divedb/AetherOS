@@ -1,6 +1,6 @@
 #include <aether/ktest/ktest.h>
 
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 
 static const char *current_suite = "";
 static uint64_t passes;

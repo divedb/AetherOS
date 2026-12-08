@@ -1,13 +1,13 @@
-#include "drivers/usb/storage/usb_msc.h"
-#include "drivers/usb/host/xhci.h"
+#include <aether/usb/storage.h>
+#include <aether/usb/xhci.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/spinlock.h>
 

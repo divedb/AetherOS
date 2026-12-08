@@ -1,5 +1,5 @@
-#ifndef KERNEL_SYNC_SPINLOCK_H
-#define KERNEL_SYNC_SPINLOCK_H
+#ifndef _AETHER_SPINLOCK_H
+#define _AETHER_SPINLOCK_H
 
 #include <stdbool.h>
 #include <stdint.h>

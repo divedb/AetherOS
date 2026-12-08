@@ -1,13 +1,13 @@
-#include "net/ipv4/dns.h"
-#include "net/core/eth.h"
-#include "net/ipv4/ipv4.h"
-#include "net/core/nic.h"
-#include "net/ipv4/udp.h"
+#include <aether/net/dns.h>
+#include <aether/net/eth.h>
+#include <aether/net/ip.h>
+#include <aether/netdevice.h>
+#include "udp.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "lib/string.h"
+#include <aether/string.h>
 
 #define DNS_PORT 53U
 

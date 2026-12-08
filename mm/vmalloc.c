@@ -1,4 +1,4 @@
-#include "mm/vmalloc.h"
+#include <aether/vmalloc.h>
 
 #include <stddef.h>
 
@@ -6,7 +6,7 @@
 #include <asm/smp.h>
 #include <aether/panic.h>
 #include <aether/spinlock.h>
-#include "mm/pmm.h"
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 
 #define AREA_COUNT 4096U

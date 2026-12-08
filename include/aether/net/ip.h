@@ -1,0 +1,49 @@
+#ifndef _AETHER_NET_IP_H
+#define _AETHER_NET_IP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define IP_PROTO_ICMP  1U
+#define IP_PROTO_TCP   6U
+#define IP_PROTO_UDP   17U
+
+typedef struct {
+    uint8_t  ver_ihl;
+    uint8_t  dscp_ecn;
+    uint16_t total_length;
+    uint16_t id;
+    uint16_t flags_frag;
+    uint8_t  ttl;
+    uint8_t  protocol;
+    uint16_t checksum;
+    uint32_t src;
+    uint32_t dst;
+} __attribute__((packed)) ip_hdr_t;
+
+/// \brief Called from eth.c when an IPv4 frame arrives. src_mac is the sender MAC.
+///
+/// \param src_mac Src mac.
+/// \param pkt Pkt.
+/// \param len Length in bytes.
+/// \return No value.
+void ipv4_recv(const uint8_t src_mac[6], const void *pkt, uint16_t len);
+
+/// \brief Send an IPv4 packet.  dst_ip is in network byte order.
+///
+/// \param dst_ip Destination IPv4 address.
+/// \param proto IP protocol number.
+/// \param payload Payload.
+/// \param len Length in bytes.
+/// \return Result of type bool.
+bool ipv4_send(uint32_t dst_ip, uint8_t proto, const void *payload, uint16_t len);
+
+/// \brief Get/set our IP (network byte order).
+///
+/// \return Result of type uint32_t.
+uint32_t ipv4_our_ip(void);
+void     ipv4_set_config(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns);
+uint32_t ipv4_gateway(void);
+uint32_t ipv4_dns(void);
+
+#endif

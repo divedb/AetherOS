@@ -3,14 +3,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drivers/block/ramblk.h"
-#include "drivers/tty/serial/serial.h"
-#include "fs/ext2/ext2.h"
-#include "mm/pagecache.h"
-#include "fs/vfs.h"
-#include "lib/string.h"
-#include "mm/heap.h"
-#include "mm/pmm.h"
+#include <aether/ramblk.h>
+#include <aether/serial.h>
+#include <aether/ext2_fs.h>
+#include <aether/pagemap.h>
+#include <aether/fs.h>
+#include <aether/string.h>
+#include <aether/slab.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/ktest/ktest.h>
 

@@ -1,10 +1,10 @@
-#ifndef KERNEL_MEM_VMM_H
-#define KERNEL_MEM_VMM_H
+#ifndef _ASM_X86_VMM_H
+#define _ASM_X86_VMM_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "os/bootinfo.h"
+#include <asm/bootinfo.h>
 
 /// \brief Flags for vmm_map / vmm_protect (raw PTE bits, PAGE_PRESENT always set).
 #define VMM_WRITABLE 0x002ULL

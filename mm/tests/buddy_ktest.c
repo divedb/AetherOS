@@ -1,7 +1,7 @@
 #include <stddef.h>
 
-#include "mm/page.h"
-#include "mm/pmm.h"
+#include <aether/page.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
 #include <aether/ktest/ktest.h>
 

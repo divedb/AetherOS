@@ -1,5 +1,5 @@
-#ifndef KERNEL_ARCH_X86_64_PROCESS_H
-#define KERNEL_ARCH_X86_64_PROCESS_H
+#ifndef _ASM_X86_PROCESS_H
+#define _ASM_X86_PROCESS_H
 
 #include <stdint.h>
 

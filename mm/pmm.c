@@ -1,12 +1,12 @@
-#include "mm/pmm.h"
+#include <aether/pmm.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
+#include <aether/serial.h>
 #include <aether/spinlock.h>
-#include "mm/page.h"
+#include <aether/page.h>
 #include "internal.h"
 
 /// \brief IRQ-safe: reached from the heap's expand() which can run in the timer ISR.

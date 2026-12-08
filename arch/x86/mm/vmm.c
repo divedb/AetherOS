@@ -5,9 +5,9 @@
 
 #include <asm/tlbflush.h>
 #include <aether/panic.h>
-#include "drivers/tty/serial/serial.h"
-#include "lib/string.h"
-#include "mm/pmm.h"
+#include <aether/serial.h>
+#include <aether/string.h>
+#include <aether/pmm.h>
 #include <aether/spinlock.h>
 
 /// \brief Serializes every mutation of a page table, in any address space.

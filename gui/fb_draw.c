@@ -1,6 +1,6 @@
-#include "gui/fb_draw.h"
-#include "gui/font8x16.h"
-#include "os/bootinfo.h"
+#include <aether/gui/fb_draw.h>
+#include <aether/font.h>
+#include <asm/bootinfo.h>
 
 #include <stdint.h>
 

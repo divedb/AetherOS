@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "fs/vfs.h"
-#include "fs/pipe.h"
+#include <aether/fs.h>
+#include <aether/pipe_fs_i.h>
 
 /// \brief Guards the reference counting that makes shell pipelines work.  The shell
 /// creates a pipe, hands an end to each stage, then closes its own copies while

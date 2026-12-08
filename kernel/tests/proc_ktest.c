@@ -1,4 +1,4 @@
-#include "mm/vmalloc.h"
+#include <aether/vmalloc.h>
 #include <aether/ktest/ktest.h>
 #include <aether/ktest/suites.h>
 
@@ -6,15 +6,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "fs/exec.h"
-#include "fs/vfs.h"
-#include "net/core/socket.h"
-#include "fs/pipe.h"
-#include "mm/heap.h"
-#include "mm/mm.h"
-#include "mm/pmm.h"
+#include <aether/binfmts.h>
+#include <aether/fs.h>
+#include <aether/net/sock.h>
+#include <aether/pipe_fs_i.h>
+#include <aether/slab.h>
+#include <aether/mm.h>
+#include <aether/pmm.h>
 #include <asm/vmm.h>
-#include "fs/file.h"
+#include <aether/fdtable.h>
 #include <aether/sched/task.h>
 #include <aether/sched/task.h>
 

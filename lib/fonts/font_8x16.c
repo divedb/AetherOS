@@ -1,4 +1,4 @@
-#include "gui/font8x16.h"
+#include <aether/font.h>
 
 /// \brief Public domain 8x16 VGA font, ASCII 32-127 (96 glyphs).
 const uint8_t font8x16[96][16] = {
