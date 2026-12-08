@@ -580,7 +580,7 @@ In recommended order:
 | `include/os/errno.h` | shared symbolic errno values, if adopted by libc too |
 | `user/bin/ps.c`, `free.c` | procfs consumers tolerant of races/unknown fields |
 | image scripts | create the `/proc` mountpoint |
-| `kernel/test/test_procfs.c` | focused VFS/procfs/lifetime/concurrency tests |
+| `fs/tests/procfs_ktest.c` | focused VFS/procfs/lifetime/concurrency tests |
 | `scripts/test-userland-qemu.sh` | end-to-end procfs and migrated-tool assertions |
 | `Makefile`, test registries | compile and run new sources/tests |
 

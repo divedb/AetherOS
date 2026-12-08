@@ -3,7 +3,7 @@
 #include "mm/page.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 static void snapshot(struct pmm_zone_stats stats[PMM_ZONE_COUNT]) {
   pmm_drain_pcp();

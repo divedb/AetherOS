@@ -1,6 +1,6 @@
 #include "mm/vmalloc.h"
-#include "test/ktest.h"
-#include "test/tests.h"
+#include <aether/ktest/ktest.h>
+#include <aether/ktest/suites.h>
 
 #include <stdbool.h>
 #include <stddef.h>

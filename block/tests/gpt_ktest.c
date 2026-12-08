@@ -1,4 +1,4 @@
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -9,7 +9,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 /// \brief Phase 1 of the storage roadmap (docs/fs.md §11): the GPT parser verifies
 /// both checksums before it believes a header or an entry.  The fixture is a

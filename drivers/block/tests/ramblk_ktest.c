@@ -1,4 +1,4 @@
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -8,7 +8,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 /// \brief Phase 0 of the storage roadmap (docs/fs.md §11): device-level tests for
 /// the memory-backed block device.  Everything here is hermetic — no real

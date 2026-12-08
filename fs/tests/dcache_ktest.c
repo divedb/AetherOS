@@ -1,4 +1,4 @@
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,7 +8,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include <aether/cred.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 /// \brief Guards the name cache (docs/fs.md, storage phase 2) and the resolution it
 /// hangs off.  A resolved path is remembered as (directory, name) -> node, or

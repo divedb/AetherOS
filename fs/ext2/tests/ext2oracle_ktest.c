@@ -1,4 +1,4 @@
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -12,7 +12,7 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 /// \brief Phase 0 oracle: an independent ext2 consistency checker
 /// docs/fs.md §8.3.2 / §11 phase 0: exercise the ext2 driver hermetically on a

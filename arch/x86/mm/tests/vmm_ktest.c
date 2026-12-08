@@ -1,4 +1,4 @@
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 #include <stdint.h>
 

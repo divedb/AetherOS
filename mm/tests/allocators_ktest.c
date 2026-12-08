@@ -6,7 +6,7 @@
 #include "mm/pmm.h"
 #include "mm/vmalloc.h"
 #include <asm/vmm.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 /// \brief Probe a guard deliberately; the kernel exception-table fixup proves the
 /// hardware fault, without pretending arbitrary kernel overflow is recoverable.

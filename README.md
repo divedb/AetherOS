@@ -128,9 +128,9 @@ init/               kernel main and the boot sequence
 kernel/             core kernel: fork.c, exit.c, pid.c, cred.c, panic.c, sys.c
   dma/              DMA allocation (direct.c)
   locking/          spinlock.c, mutex.c
-  sched/            preemptive scheduler (core.c)
+  sched/            preemptive scheduler (core.c, tests/)
   trace/            ktrace event ring (ktrace.c)
-  test/             in-kernel test suites
+  tests/            core kernel ktest suites (cred, proc, userspace)
 fs/                 VFS, fd table, fs context, pipes, ELF loading (binfmt_elf.c)
   ext2/             ext2 (read+write)
 mm/                 PMM, buddy (page_alloc.c), page cache (filemap.c),
@@ -145,7 +145,8 @@ drivers/            by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
                     input/{,keyboard}/ tty/{,serial}/ video/fbdev/ (efifb)
                     net/ethernet/intel/e1000/
 gui/                framebuffer drawing, windows, desktop
-lib/                string, checksum, fonts/ (font_8x16.c)
+lib/                string, checksum, fonts/ (font_8x16.c), ktest/ (framework
+                    and executor; suites live under <subsys>/tests/*_ktest.c)
 user/
   libc/             tinylibc (crt0, printf, free-list malloc, syscall wrappers)
   bin/              34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,
@@ -157,7 +158,8 @@ user/
   hello/            minimal hello-world program (C, tinylibc)
 usr/                kernel objects embedding user ELFs (hello_blob, shell_blob)
 include/
-  aether/           shared kernel headers (cred, locks, panic, sched, task, ktrace)
+  aether/           shared kernel headers (cred, locks, panic, sched, task,
+                    ktrace, ktest)
   os/               headers shared by bootloader, kernel and libc (bootinfo,
                     ELF64, socket)
 scripts/            build helpers (QEMU, disk/USB images, dep check, mkpasswd)

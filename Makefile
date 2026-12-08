@@ -90,28 +90,28 @@ KERNEL_C_SRCS := \
 	kernel/locking/mutex.c \
 	kernel/locking/spinlock.c \
 	kernel/sys.c \
-	kernel/test/ktest.c \
+	lib/ktest/ktest.c \
 	kernel/trace/ktrace.c \
-	kernel/test/test_pmm.c \
-	kernel/test/test_buddy.c \
-	kernel/test/test_vmm.c \
-	kernel/test/test_mm.c \
-	kernel/test/test_string.c \
-	kernel/test/test_heap.c \
-	kernel/test/test_allocators.c \
-	kernel/test/test_sched.c \
-	kernel/test/test_userspace.c \
-	kernel/test/test_proc.c \
-	kernel/test/test_cache.c \
-	kernel/test/test_dcache.c \
-	kernel/test/test_vfs.c \
-	kernel/test/test_vfsperm.c \
-	kernel/test/test_pipe.c \
-	kernel/test/test_ramblk.c \
-	kernel/test/test_gpt.c \
-	kernel/test/test_ext2oracle.c \
-	kernel/test/test_cred.c \
-	kernel/test/tests.c
+	mm/tests/pmm_ktest.c \
+	mm/tests/buddy_ktest.c \
+	arch/x86/mm/tests/vmm_ktest.c \
+	mm/tests/mm_ktest.c \
+	lib/tests/string_ktest.c \
+	mm/tests/heap_ktest.c \
+	mm/tests/allocators_ktest.c \
+	kernel/sched/tests/sched_ktest.c \
+	kernel/tests/userspace_ktest.c \
+	kernel/tests/proc_ktest.c \
+	fs/tests/cache_ktest.c \
+	fs/tests/dcache_ktest.c \
+	fs/tests/vfs_ktest.c \
+	fs/tests/vfsperm_ktest.c \
+	fs/tests/pipe_ktest.c \
+	drivers/block/tests/ramblk_ktest.c \
+	block/tests/gpt_ktest.c \
+	fs/ext2/tests/ext2oracle_ktest.c \
+	kernel/tests/cred_ktest.c \
+	lib/ktest/executor.c
 
 KERNEL_ASM_SRCS := \
 	arch/x86/kernel/head_64.asm \

@@ -1,7 +1,7 @@
 #ifndef KERNEL_TEST_TESTS_H
 #define KERNEL_TEST_TESTS_H
 
-/// \file kernel/test/tests.h
+/// \file include/aether/ktest/suites.h
 ///
 /// \brief The boot-time kernel self-test suites, in ktest_run_all() order.
 ///

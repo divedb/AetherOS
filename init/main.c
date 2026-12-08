@@ -37,7 +37,7 @@
 #include "mm/pmm.h"
 #include <asm/vmm.h>
 #include "os/bootinfo.h"
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 extern char __kernel_virt_start[];
 extern char __kernel_virt_end[];

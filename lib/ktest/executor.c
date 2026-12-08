@@ -1,7 +1,7 @@
-#include "test/tests.h"
+#include <aether/ktest/suites.h>
 
 #include <aether/panic.h>
-#include "test/ktest.h"
+#include <aether/ktest/ktest.h>
 
 void ktest_run_all(void)
 {
