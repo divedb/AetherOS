@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "fs/vfs.h"
+#include "core/spinlock.h"
 
 #define MAX_FDS 32
 
@@ -61,5 +62,38 @@ int fd_close(fd_table_t *t, int fd);
 /// \param src Source table.
 /// \return No value.
 void fd_table_clone(fd_table_t *dst, const fd_table_t *src);
+
+/// \brief The refcounted descriptor-table object a task points at
+/// (Linux files_struct).  Today every task owns exactly one (refs == 1):
+/// fork clones the table rather than sharing it, because AetherOS does not
+/// yet have CLONE_FILES-style sharing — when it does, this refcount is what
+/// makes two tasks share one descriptor array safely.
+typedef struct files_struct {
+    uint32_t   refs;
+    spinlock_t refs_lock;
+    fd_table_t table;
+} files_struct_t;
+
+/// \brief Allocate an empty descriptor table (refs = 1).  NULL on OOM.
+files_struct_t *files_alloc(void);
+
+/// \brief fork()'s descriptor inheritance: a fresh files_struct (refs = 1)
+/// whose table shares every open description of `src` — same vfs_file
+/// references (offset/pipe end), not just the numbers.
+///
+/// \param src Source table.
+/// \return NULL on allocation failure.
+files_struct_t *files_clone(const files_struct_t *src);
+
+/// \brief Take a reference.
+files_struct_t *files_get(files_struct_t *f);
+
+/// \brief Drop a reference; at zero, closes every descriptor and frees the
+/// struct — so the last put is where pipe EOF and socket/inode release
+/// actually propagate.  NULL-safe.
+///
+/// \param f F.
+/// \return No value.
+void files_put(files_struct_t *f);
 
 #endif

@@ -6,6 +6,17 @@
 #include "mm/heap.h"
 #include "core/spinlock.h"
 
+/// \brief Final free of a user task's struct: drops any resource objects
+/// that were still referenced (a task that exited normally already NULL'd
+/// files via process_close_all_fds; fs lives until here since a dead
+/// task's cwd has no observers) and releases the memory.
+static void task_free(struct task_struct *t)
+{
+    files_put(t->files);
+    fs_put(t->fs);
+    kfree(t);
+}
+
 /// \file kernel/task/pid.c
 ///
 /// \brief The pid space and process table: allocation, lookup-by-pid,
@@ -65,7 +76,7 @@ void process_put(struct task_struct *proc)
     /// stack already released, and this was the last reference.
     if (task_freeable_locked(proc)) freeit = true;
     spinlock_release_irqrestore(&proc_table_lock, f);
-    if (freeit) kfree(proc);
+    if (freeit) task_free(proc);
 }
 
 bool process_exists(uint32_t pid)
@@ -143,7 +154,7 @@ void process_reap(struct task_struct *proc)
     /// struct to free its stack; those finishers do it instead.
     if (claimed && task_freeable_locked(proc)) freeit = true;
     spinlock_release_irqrestore(&proc_table_lock, f);
-    if (freeit) kfree(proc);
+    if (freeit) task_free(proc);
 }
 
 /// \brief Scheduler reaper half of the lifetime rule: called once the dead
@@ -160,7 +171,7 @@ void task_release_stack(struct task_struct *t)
     t->flags |= TASK_F_STACK_FREED;
     if (task_freeable_locked(t)) freeit = true;
     spinlock_release_irqrestore(&proc_table_lock, f);
-    if (freeit) kfree(t);
+    if (freeit) task_free(t);
 }
 
 /// \brief Called when `parent` exits.  Any child of its that is already a zombie will

@@ -75,9 +75,12 @@ static struct task_struct *alloc_task(void)
 	t->wait_queue       = NULL;
 	t->in_waitpid       = false;
 	t->in_console_read  = false;
-	t->cwd[0]           = '\0';
 	t->name[0]          = '\0';
-	fd_table_init(&t->fds);
+	/// \brief files/fs stay NULL for kernel tasks; the user create paths
+	/// allocate them below (a kernel task must never reach a VFS path that
+	/// dereferences them — task_current_process() filters on mm != NULL).
+	t->files            = NULL;
+	t->fs               = NULL;
 	cred_init(&t->cred, 0, 0);
 
 	/// \brief Point fpu at the first 16-byte-aligned byte of the slack buffer; see the
@@ -235,18 +238,24 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r)
     proc->resident_pages = r->pages;
     struct task_struct *parent = task_current_process();
     proc->ppid        = parent ? parent->pid : 0;   ///< \brief 0 = spawned by the kernel
-    if (parent && parent->cwd[0]) {
-        strncpy(proc->cwd, parent->cwd, sizeof(proc->cwd) - 1);
-        proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-    } else {
-        proc->cwd[0] = '/'; proc->cwd[1] = '\0';
+    proc->files       = files_alloc();
+    proc->fs          = parent ? fs_clone(parent->fs) : fs_alloc();
+    if (!proc->files || !proc->fs) {
+        serial_write("process: no memory for files/fs\n");
+        files_put(proc->files);
+        fs_put(proc->fs);
+        mm_put(proc->mm);
+        proc->mm = NULL;
+        vfree_unpublished(proc->kstack);
+        kfree(proc);
+        return NULL;
     }
     /// \brief stdio: every process starts on the shared console.  A spawning parent
     /// replaces fd 0/1 with pipe ends after this (fd_install_at).  The console
     /// description is immortal, so installing and closing it is free.
-    fd_install_at(&proc->fds, 0, console_file());
-    fd_install_at(&proc->fds, 1, console_file());
-    fd_install_at(&proc->fds, 2, console_file());
+    fd_install_at(&proc->files->table, 0, console_file());
+    fd_install_at(&proc->files->table, 1, console_file());
+    fd_install_at(&proc->files->table, 2, console_file());
     cred_init(&proc->cred, 0, 0);
 
     /// \brief Assign the pid and publish into the table atomically.  Publishing must
@@ -258,6 +267,8 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r)
         /// \brief The task was never made runnable, so nothing else can reach it.
         /// The task owns the address-space reference, so dropping it here
         /// releases the space and every VMA, page table and mapped page.
+        files_put(proc->files);
+        fs_put(proc->fs);
         mm_put(proc->mm);
         proc->mm = NULL;
         vfree_unpublished(proc->kstack);
@@ -287,23 +298,34 @@ struct task_struct *process_create_fork(struct task_struct *parent,
     proc->resident_pages = child_mm->resident;
     proc->ppid        = parent->pid;
     proc->cred        = parent->cred;
-    strncpy(proc->cwd, parent->cwd, sizeof(proc->cwd) - 1);
-    proc->cwd[sizeof(proc->cwd) - 1] = '\0';
     strncpy(proc->name, parent->name, sizeof(proc->name) - 1);
     proc->name[sizeof(proc->name) - 1] = '\0';
 
     /// \brief Shared descriptions, not just numbers: the child gets a fresh
-    /// reference on every open file, so a close in either process leaves the
-    /// other's descriptor — and a shared pipe end — alive.  (fd_table_init
-    /// already ran in alloc_task.)
-    fd_table_clone(&proc->fds, &parent->fds);
+    /// files_struct whose table takes a reference on every open file, so a
+    /// close in either process leaves the other's descriptor — and a shared
+    /// pipe end — alive.  fs_clone copies the cwd so later chdirs stay
+    /// private to each side.
+    proc->files       = files_clone(parent->files);
+    proc->fs          = fs_clone(parent->fs);
+    if (!proc->files || !proc->fs) {
+        serial_write("process: fork: no memory for files/fs\n");
+        files_put(proc->files);
+        fs_put(proc->fs);
+        mm_put(proc->mm);
+        proc->mm = NULL;
+        vfree_unpublished(proc->kstack);
+        kfree(proc);
+        return NULL;
+    }
 
     /// \brief Same publication contract as process_create_from_result: a
     /// process without a table slot could never be waited on or reaped, so
     /// the failure unwinds the whole clone.
     if (!process_publish(proc)) {
         serial_write("process: fork: table full\n");
-        process_close_all_fds(proc);
+        files_put(proc->files);
+        fs_put(proc->fs);
         mm_put(proc->mm);
         proc->mm = NULL;
         vfree_unpublished(proc->kstack);

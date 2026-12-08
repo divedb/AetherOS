@@ -78,6 +78,7 @@ KERNEL_C_SRCS := \
 	kernel/net/ipv4/tcp.c \
 	kernel/net/ipv4/udp.c \
 	kernel/fs/file.c \
+	kernel/fs/fs_struct.c \
 	kernel/fs/pipe.c \
 	kernel/task/pid.c \
 	kernel/task/exit.c \

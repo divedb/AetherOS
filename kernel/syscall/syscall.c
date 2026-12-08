@@ -139,7 +139,7 @@ static fd_table_t *current_fds(void)
     struct task_struct *t = task_current();
     if (!t || !t->mm) return NULL;
     struct task_struct *p = t;
-    return &p->fds;
+    return p->files ? &p->files->table : NULL;
 }
 
 /// \brief A descriptor arrives as a 64-bit register and every fd helper takes an int, so
@@ -715,14 +715,14 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
         if (stdin_fd_parent >= 0) {
             vfs_file_t *pf = fd_get(parent_fds, (int)stdin_fd_parent);
             if (pf) {
-                if (pipe_file_is_read_end(pf)) fd_install_at(&proc->fds, 0, pf);
+                if (pipe_file_is_read_end(pf)) fd_install_at(&proc->files->table, 0, pf);
                 else vfs_file_put(pf);
             }
         }
         if (stdout_fd_parent >= 0) {
             vfs_file_t *pf = fd_get(parent_fds, (int)stdout_fd_parent);
             if (pf) {
-                if (pipe_file_is_write_end(pf)) fd_install_at(&proc->fds, 1, pf);
+                if (pipe_file_is_write_end(pf)) fd_install_at(&proc->files->table, 1, pf);
                 else vfs_file_put(pf);
             }
         }
@@ -1200,7 +1200,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
         if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0)
             return -VFS_EINVAL;
         if (fd > 1024U) return -VFS_EBADF;
-        vfs_file_t *f = fd_get(&p->fds, (int)fd);
+        vfs_file_t *f = fd_get(&p->files->table, (int)fd);
         if (f == NULL || f->node == NULL) {
             if (f) vfs_file_put(f);
             return -VFS_EBADF;

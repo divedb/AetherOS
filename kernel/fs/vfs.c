@@ -328,8 +328,8 @@ const cred_t *vfs_cred_current(void)
 }
 
 /// \brief path normalization
-/// The kernel's own cwd, used when no process context is available.
-static char s_kernel_cwd[256] = "/";
+/// The kernel's own fs context, used when no process context is available.
+#define KFS_CWD fs_kernel()->cwd
 
 /// \brief Turn a possibly-relative path into a normalized absolute one in `out`:
 /// relative paths are taken against the current process cwd (or the kernel
@@ -356,7 +356,7 @@ static int vfs_resolve(const char *path, char *out, uint32_t outsz, bool *as_dir
         tmp[sizeof(tmp) - 1] = '\0';
     } else {
         struct task_struct *proc = task_current_process();
-        const char *cwd = proc ? proc->cwd : s_kernel_cwd;
+        const char *cwd = proc ? proc->fs->cwd : KFS_CWD;
         if (strlen(cwd) + 1 + strlen(src) >= sizeof(tmp)) return -VFS_ENAMETOOLONG;
         strncpy(tmp, cwd, sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = '\0';
@@ -1385,13 +1385,13 @@ int vfs_chdir(const char *path, const cred_t *cred)
 
     /// \brief The cwd is kept as a path, so the resolved one has to fit it.
     r = vfs_resolve(path, abuf, sizeof(abuf), &as_dir);
-    if (r == 0 && strlen(abuf) >= sizeof(s_kernel_cwd)) r = -VFS_ENAMETOOLONG;
+    if (r == 0 && strlen(abuf) >= FS_CWD_MAX) r = -VFS_ENAMETOOLONG;
     if (r) return r;
 
     struct task_struct *proc = task_current_process();
-    char *cwd = proc ? proc->cwd : s_kernel_cwd;
-    strncpy(cwd, abuf, sizeof(s_kernel_cwd) - 1);
-    cwd[sizeof(s_kernel_cwd) - 1] = '\0';
+    char *cwd = proc ? proc->fs->cwd : KFS_CWD;
+    strncpy(cwd, abuf, FS_CWD_MAX - 1);
+    cwd[FS_CWD_MAX - 1] = '\0';
     return 0;
 }
 
@@ -1409,7 +1409,7 @@ int vfs_getcwd(char *buf, uint32_t size)
 {
     if (!buf || size == 0) return -VFS_EINVAL;
     struct task_struct *proc = task_current_process();
-    const char *cwd = proc ? proc->cwd : s_kernel_cwd;
+    const char *cwd = proc ? proc->fs->cwd : KFS_CWD;
     strncpy(buf, cwd, size - 1);
     buf[size - 1] = '\0';
     return 0;

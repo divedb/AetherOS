@@ -488,14 +488,16 @@ last of process_reap/process_put/task_release_stack to run frees.
 `make test`, `BOOT_TEST_USB=1 make test`, `make userland-test` — spawn/
 fork/exec/exit/waitpid/kill/Ctrl+C flows must be byte-identical.
 
-**Stage 2 — resource objects.**
-`struct files_struct` (refcount + fd_table_t; `task->files`,
-`get_files_struct`/`put_files_struct`, `dup_fd`-style clone) and
-`struct fs_struct` (refcount + cwd; kernel `fs_struct` replaces
-`s_kernel_cwd`). `vfs_cred_current`/`vfs_resolve`/`vfs_chdir` read
-through `task->files`/`task->fs`. *Validate:* fd inheritance across
-fork/spawn, pipe EOF propagation, `cd` persistence, vfs tests, file
-ktests' refcount accounting.
+**Stage 2 — resource objects.** *(implemented)*
+`files_struct_t` (spinlock-guarded refcount + `fd_table_t`; `task->files`,
+`files_alloc`/`files_get`/`files_put`/`files_clone`) in fs/file.{c,h} and
+`fs_struct_t` (refcount + `cwd`; `fs_alloc`/`fs_clone`/`fs_get`/`fs_put`;
+immortal `fs_kernel()` singleton replaces `s_kernel_cwd`) in
+fs/fs_struct.{c,h}. `process_close_all_fds` is the exit_files analog —
+atomic swap + `files_put`, last put closes. `task_free` in pid.c drops
+`files`/`fs` as a backstop; vfs cwd paths read `task->fs->cwd`. *Validate:*
+fd inheritance across fork/spawn, pipe EOF propagation, `cd` persistence,
+vfs tests, file ktests' refcount accounting.
 
 **Stage 3 — lifecycle semantics.**
 Rename/restructure to Linux shapes: `task_clone` (flag-driven

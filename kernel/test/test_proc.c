@@ -109,10 +109,12 @@ void test_proc_run(void)
         task_release_stack(t2);   ///< \brief frees the struct: reaped && refs==0
     }
 
-    /// \brief Release what the parked thread owns, since nothing else will.
+    /// \brief Release what the parked task owns, since nothing else will.
+    /// task_release_stack performs the reaper's half: STACK_FREED makes the
+    /// struct freeable, and task_free drops files/fs before the kfree.
     mm_put(t->mm);
     vfree_unpublished(t->kstack);
-    kfree(t);
+    task_release_stack(t);
 
     /// \brief Exiting must release descriptors, not leak them.  Descriptions are
     /// heap-allocated and refcounted now, so a teardown that skipped the close
@@ -122,14 +124,15 @@ void test_proc_run(void)
     if (vfs_file_size("/hello.txt", NULL) != UINT64_MAX) {
         bool all_opened = true;
         for (int i = 0; i < 64; i++) {
-            struct task_struct holder;
-            fd_table_init(&holder.fds);
+            struct task_struct holder = { 0 };
+            holder.files = files_alloc();
+            KTEST_ASSERT(holder.files != NULL);
             vfs_file_t *f = NULL;
             if (vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &f) != 0) {
                 all_opened = false;
                 break;
             }
-            if (fd_install(&holder.fds, f) < 0) {
+            if (fd_install(&holder.files->table, f) < 0) {
                 vfs_file_put(f);
                 all_opened = false;
                 break;
@@ -144,26 +147,28 @@ void test_proc_run(void)
     /// read() served it keyboard input instead of the network (wget read the
     /// keyboard).  Assert the floor for all three kinds.
     {
-        struct task_struct holder;
-        fd_table_init(&holder.fds);
+        struct task_struct holder = { 0 };
+        holder.files = files_alloc();
+        KTEST_ASSERT(holder.files != NULL);
         vfs_file_t *sfd_f = sock_file_create();
         KTEST_ASSERT(sfd_f != NULL);
-        int sfd = fd_install(&holder.fds, sfd_f);
+        int sfd = fd_install(&holder.files->table, sfd_f);
         vfs_file_t *ffd_f = NULL;
         KTEST_ASSERT(vfs_open_file("/hello.txt", VFS_O_RDONLY, NULL, &ffd_f) == 0);
-        int ffd = fd_install(&holder.fds, ffd_f);
+        int ffd = fd_install(&holder.files->table, ffd_f);
         vfs_file_t *pfd_r = NULL, *pfd_w = NULL;
         KTEST_ASSERT(vfs_pipe_pair(&pfd_r, &pfd_w) == 0);
-        int pfd = fd_install(&holder.fds, pfd_r);
+        int pfd = fd_install(&holder.files->table, pfd_r);
         KTEST_ASSERT(sfd >= 3 && ffd >= 3 && pfd >= 3);
         /// \brief Distinct slots, and stdio still untouched in this bare table.
         KTEST_ASSERT(sfd != ffd && ffd != pfd && sfd != pfd);
-        KTEST_ASSERT(fd_get(&holder.fds, 0) == NULL);
-        KTEST_ASSERT(fd_get(&holder.fds, 1) == NULL);
-        KTEST_ASSERT(fd_get(&holder.fds, 2) == NULL);
-        KTEST_ASSERT(sock_file_is(fd_get(&holder.fds, sfd)));
-        vfs_file_put(fd_get(&holder.fds, sfd));
+        KTEST_ASSERT(fd_get(&holder.files->table, 0) == NULL);
+        KTEST_ASSERT(fd_get(&holder.files->table, 1) == NULL);
+        KTEST_ASSERT(fd_get(&holder.files->table, 2) == NULL);
+        KTEST_ASSERT(sock_file_is(fd_get(&holder.files->table, sfd)));
+        vfs_file_put(fd_get(&holder.files->table, sfd));
         process_close_all_fds(&holder);   ///< \brief drops the rest, incl. pipe write end
+        KTEST_ASSERT(holder.files == NULL);
     }
 
     /// \brief A process must never exist unpublished.  With the table full,
@@ -212,7 +217,7 @@ void test_proc_run(void)
             process_mark_exited(filler[i], 0);
             process_reap(filler[i]);
             vfree_unpublished(ft->kstack);
-            kfree(ft);
+            task_release_stack(ft);
         }
     }
 }

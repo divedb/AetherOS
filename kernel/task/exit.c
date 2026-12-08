@@ -108,20 +108,21 @@ void process_mark_exited(struct task_struct *proc, int32_t status)
     }
 }
 
-/// \brief Release every descriptor the task holds.  Pipe ends propagate EOF to the
-/// other side; sockets and inode references are returned through their close
-/// ops.  Refcounted descriptions mean shared pipe ends survive a close while
-/// any other holder (a spawned child) still uses them.
+/// \brief Release the task's descriptor table — exit_files' analog.  The
+/// atomic swap means a racing second call sees NULL, not the same
+/// files_struct twice; files_put then closes every descriptor (pipe ends
+/// propagate EOF, sockets and inode references go back through their close
+/// ops) when the refcount drops.  Refcounted descriptions mean shared pipe
+/// ends survive a close while any other holder (a spawned child) still
+/// uses them.
 ///
 /// \param proc Process to operate on.
 /// \return No value.
 void process_close_all_fds(struct task_struct *proc)
 {
     if (!proc) return;
-    for (int i = 0; i < MAX_FDS; i++) {
-        if (!proc->fds.fds[i]) continue;
-        fd_close(&proc->fds, i);
-    }
+    files_struct_t *f = __atomic_exchange_n(&proc->files, NULL, __ATOMIC_SEQ_CST);
+    files_put(f);
 }
 
 /// \brief A process whose parent is gone can never be collected by waitpid — sys_waitpid

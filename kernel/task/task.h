@@ -6,6 +6,7 @@
 
 #include "fs/exec.h"
 #include "fs/file.h"
+#include "fs/fs_struct.h"
 #include "core/cred.h"
 
 /// \file kernel/task/task.h
@@ -94,7 +95,12 @@ struct task_struct {
 	/// audit P6's "no page budget" -- the enforced cap comes with the VMA
 	/// layer, which can refuse a mapping; this is the count it will police.
 	uint64_t      resident_pages;
-	fd_table_t    fds;
+	/// \brief The task's descriptor table and filesystem context, as
+	/// refcounted objects (Linux files_struct/fs_struct).  User tasks own
+	/// one reference each — fork clones rather than shares — so exit's
+	/// files_put is where descriptors close.  NULL on kernel tasks.
+	files_struct_t *files;
+	fs_struct_t    *fs;
 	cred_t        cred;
 	volatile bool    exited;
 	volatile int32_t exit_status;
@@ -116,7 +122,6 @@ struct task_struct {
 	/// target is the foreground job rather than an intermediate shell.
 	volatile bool    in_waitpid;
 	volatile bool    in_console_read;
-	char             cwd[256];
 	char             name[32];    ///< \brief basename of spawned ELF path
 };
 

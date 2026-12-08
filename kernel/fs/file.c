@@ -1,6 +1,7 @@
 #include "fs/file.h"
 
 #include "lib/string.h"
+#include "mm/heap.h"
 
 void fd_table_init(fd_table_t *t)
 {
@@ -59,4 +60,46 @@ void fd_table_clone(fd_table_t *dst, const fd_table_t *src)
         vfs_file_t *f = src->fds[i];
         dst->fds[i] = f ? vfs_file_get(f) : NULL;
     }
+}
+
+files_struct_t *files_alloc(void)
+{
+    files_struct_t *f = (files_struct_t *)kmalloc(sizeof(*f));
+    if (!f) return NULL;
+    f->refs = 1;
+    f->refs_lock = (spinlock_t)SPINLOCK_INIT;
+    fd_table_init(&f->table);
+    return f;
+}
+
+files_struct_t *files_clone(const files_struct_t *src)
+{
+    files_struct_t *f = files_alloc();
+    if (!f) return NULL;
+    if (src) fd_table_clone(&f->table, &src->table);
+    return f;
+}
+
+files_struct_t *files_get(files_struct_t *f)
+{
+    if (!f) return NULL;
+    uint64_t fl = spinlock_acquire_irqsave(&f->refs_lock);
+    f->refs++;
+    spinlock_release_irqrestore(&f->refs_lock, fl);
+    return f;
+}
+
+void files_put(files_struct_t *f)
+{
+    if (!f) return;
+    uint64_t fl = spinlock_acquire_irqsave(&f->refs_lock);
+    uint32_t refs = --f->refs;
+    spinlock_release_irqrestore(&f->refs_lock, fl);
+    if (refs != 0) return;
+    /// \brief Last reference: close every descriptor — this is the point where
+    /// EOF propagates to pipe peers and inode/socket references go back.
+    for (int i = 0; i < MAX_FDS; ++i) {
+        if (f->table.fds[i]) fd_close(&f->table, i);
+    }
+    kfree(f);
 }
