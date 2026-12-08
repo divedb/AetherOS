@@ -977,6 +977,7 @@ static int dir_add_entry(vfs_node_t *dir_node,
     dir_inode.i_blocks = count_inode_blocks(fs, &dir_inode) *
                          (fs->block_size / 512);
     if (!write_inode(fs, dir_node->ino, &dir_inode)) return -VFS_EIO;
+    dir_node->size = inode_size_get(&dir_inode);
     /// \brief A block the directory did not have before: no cached page should
     /// describe it, but drop them rather than rely on that.
     vfs_mapping_invalidate(dir_node);

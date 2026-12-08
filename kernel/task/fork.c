@@ -287,12 +287,20 @@ struct task_struct *task_clone(struct task_struct *parent, uint32_t clone_flags,
     /// \brief Resource objects: share under CLONE_FILES/CLONE_FS, per-slot-ref
     /// clone otherwise.  With no parent the child gets fresh tables — a
     /// kernel-spawned process inherits nothing (spawn installs stdio itself).
+    /// An adopted image (`mm` supplied: spawn) also starts with an empty
+    /// file table and inherits only the cwd; copying the parent's
+    /// descriptors would leak its pipe ends into the child and keep a
+    /// pipeline's reader from ever seeing EOF.
     if (parent == NULL) {
         proc->files = files_alloc();
         proc->fs    = fs_alloc();
     } else {
-        proc->files = (clone_flags & CLONE_FILES) ? files_get(parent->files)
-                                                : files_clone(parent->files);
+        if (mm != NULL) {
+            proc->files = files_alloc();
+        } else {
+            proc->files = (clone_flags & CLONE_FILES)
+                ? files_get(parent->files) : files_clone(parent->files);
+        }
         proc->fs    = (clone_flags & CLONE_FS)    ? fs_get(parent->fs)
                                                 : fs_clone(parent->fs);
     }

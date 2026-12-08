@@ -207,7 +207,8 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r);
 /// (spawn passes the freshly loaded image's); with mm == NULL the child's
 /// space comes from the flags — CLONE_VM shares parent's, otherwise a
 /// CoW mm_fork.  files/fs are shared under CLONE_FILES/CLONE_FS, cloned
-/// otherwise (fresh tables when parent is NULL).  tgid/parent/ppid are
+/// otherwise (fresh tables when parent is NULL; an empty file table when
+/// `mm` is supplied, so spawn inherits only the cwd).  tgid/parent/ppid are
 /// populated here; the caller finishes ABI bits (stdio, name, creds) and
 /// publishes via process_start().
 ///

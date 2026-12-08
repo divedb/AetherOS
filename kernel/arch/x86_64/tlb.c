@@ -157,6 +157,11 @@ void tlb_shootdown_mask(uint64_t start, uint64_t end, uint64_t mask)
 		return;
 	}
 
+	uint32_t targets = 0U;
+	for (uint64_t m = mask; m != 0U; m &= m - 1U) {
+		targets++;
+	}
+
 	spinlock_acquire(&shoot_lock);
 	/// \brief Publish the span and arm the ack counter before the first IPI
 	/// leaves: a target could acknowledge a shot it was never sent.
@@ -164,8 +169,7 @@ void tlb_shootdown_mask(uint64_t start, uint64_t end, uint64_t mask)
 	__asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
 	s_shoot_addr = start;
 	s_shoot_end  = end;
-	__atomic_store_n(&s_shoot_pending,
-		(uint32_t)__builtin_popcountll(mask), __ATOMIC_SEQ_CST);
+	__atomic_store_n(&s_shoot_pending, targets, __ATOMIC_SEQ_CST);
 	for (uint64_t m = mask; m != 0U; m &= m - 1U) {
 		uint32_t cpu = (uint32_t)__builtin_ctzll(m);
 		/// \brief Fixed delivery, level-assert — the ICR_LO encoding

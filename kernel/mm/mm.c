@@ -451,7 +451,7 @@ void mm_unmap_range(struct mm *mm, uint64_t start, uint64_t end)
 	 * drop last — a remote CPU keeps a stale entry at worst until the flush
 	 * it just acknowledged, so reuse can never reach it. */
 	uint64_t cursor = start;
-	for (;;) {
+	while (cursor < end) {
 		uint64_t phys[UNMAP_BATCH];
 		unsigned cnt = 0;
 

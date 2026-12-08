@@ -315,10 +315,44 @@ bool elf_load_node(vfs_node_t *node, elf_load_result_t *out)
             goto fail;
         }
 
-        if (!mm_map_file_range(mm, vbase, vend - vbase, vflags, node,
-                fbase >> 12)) {
-            serial_write("elf: segment vma failed\n");
+        /// \brief Only p_filesz comes from the file.  The rest of the last
+        /// file page and every page after it are bss and must read as zero,
+        /// as in Linux's load_elf_binary (padzero + an anonymous mapping).
+        if (ph->p_filesz > ph->p_memsz) {
+            serial_write("elf: segment filesz exceeds memsz\n");
             goto fail;
+        }
+        uint64_t fend = ph->p_vaddr + ph->p_filesz;
+        uint64_t anon_start = vbase;
+        if (ph->p_filesz != 0) {
+            if (!mm_map_file_range(mm, vbase, fend - vbase, vflags, node,
+                    fbase >> 12)) {
+                serial_write("elf: segment vma failed\n");
+                goto fail;
+            }
+            anon_start = align_up(fend, PAGE_SIZE);
+        }
+        uint64_t anon_end = align_up(vend, PAGE_SIZE);
+        if (anon_end > anon_start &&
+            !mm_map_anon_range(mm, anon_start, anon_end - anon_start,
+                vflags)) {
+            serial_write("elf: bss vma failed\n");
+            goto fail;
+        }
+        uint64_t tail = fend & (PAGE_SIZE - 1);
+        if (ph->p_filesz != 0 && ph->p_memsz > ph->p_filesz && tail != 0) {
+            /// \brief The page holding the end of the file bytes is shared
+            /// with bss: take a private copy now and clear its tail.
+            uint64_t pte = 0;
+            if ((vflags & VM_WRITE) == 0 || !mm_fault(mm, fend, 2, 0) ||
+                !vmm_space_pte_peek(mm->pgd, fend, &pte) ||
+                (pte & 0x1ULL) == 0) {
+                serial_write("elf: bss tail page failed\n");
+                goto fail;
+            }
+            uint8_t *page = (uint8_t *)(uintptr_t)(vmm_direct_map_base() +
+                (pte & 0x000ffffffffff000ULL));
+            memset(page + tail, 0, PAGE_SIZE - tail);
         }
         if (vend > image_top) {
             image_top = vend;

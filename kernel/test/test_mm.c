@@ -89,7 +89,10 @@ void test_mm_run(void)
 	 * the PMM while their cache lives, and an empty PCP refills a whole
 	 * batch on the next allocation -- both would corrupt a bare delta.
 	 * Four non-adjacent VMAs warm enough objects that the suite's own
-	 * allocations (mm + VMAs + splits) never grow the cache again. */
+	 * allocations (mm + VMAs + splits) never grow the cache again.
+	 * Invalidate kmallocs a snapshot sized by the inode's file-VMA
+	 * count, so it is run with six VMAs and then one to warm both of
+	 * the size classes the file section reaches. */
 	{
 		struct mm *warm = mm_alloc();
 		KTEST_ASSERT(warm != NULL);
@@ -98,6 +101,20 @@ void test_mm_run(void)
 				KTEST_ASSERT(mm_add_vma(warm,
 					0x1000 + (2U * i) * P, P, VM_READ));
 			}
+			fnode_reset();
+			uint64_t fw = 0x40000;
+			for (unsigned i = 0; i < 6U; ++i) {
+				KTEST_ASSERT(mm_map_file_range(warm,
+					fw + (2U * i) * P, P, VM_READ,
+					&s_fnode, 0));
+			}
+			vfs_fs_lock();
+			vfs_mapping_invalidate(&s_fnode);
+			vfs_fs_unlock();
+			mm_unmap_range(warm, fw + 2U * P, fw + 12U * P);
+			vfs_fs_lock();
+			vfs_mapping_invalidate(&s_fnode);
+			vfs_fs_unlock();
 			mm_put(warm);
 		}
 		pmm_drain_pcp();

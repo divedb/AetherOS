@@ -99,6 +99,21 @@ void x86_64_exception_dispatch(struct x86_64_interrupt_frame *frame)
 	/// #PF (14, unmapped page) and #GP (13, non-canonical user pointer).
 	if (!user_mode && (frame->vector == 14U || frame->vector == 13U)) {
 		uint64_t fixup = extable_lookup(frame->rip);
+		/// \brief A user page that is simply not faulted in yet (demand
+		/// paging) is resolved first, as Linux's do_user_addr_fault does;
+		/// only an access the VMAs refuse takes the fixup.  The user RSP
+		/// for stack growth is the last qword of the syscall frame.
+		if (fixup != 0 && frame->vector == 14U) {
+			struct task_struct *t = task_current();
+			struct task_struct *proc = task_current_process();
+			uint64_t addr = read_cr2();
+			if (t != NULL && proc != NULL && proc->mm != NULL &&
+				addr < MM_USER_TOP &&
+				mm_fault(proc->mm, addr, frame->error_code,
+					((const uint64_t *)t->kstack_top)[-1])) {
+				return;
+			}
+		}
 		if (fixup != 0) {
 			frame->rip = fixup;
 			return;
