@@ -71,12 +71,12 @@ KERNEL_C_SRCS := \
 	lib/checksum.c \
 	net/ipv4/dhcp.c \
 	net/ipv4/dns.c \
-	net/core/eth.c \
+	net/ethernet/eth.c \
 	net/ipv4/icmp.c \
 	net/ipv4/ipv4.c \
 	net/core/net.c \
 	net/core/nic.c \
-	net/core/socket.c \
+	net/socket.c \
 	net/ipv4/tcp.c \
 	net/ipv4/udp.c \
 	fs/file.c \

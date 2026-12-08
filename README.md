@@ -135,8 +135,9 @@ fs/                 VFS, fd table, fs context, pipes, ELF loading (binfmt_elf.c)
 mm/                 PMM, buddy (page_alloc.c), page cache (filemap.c), VMM,
                     heap, vmalloc, user-memory access
 block/              block device interface, GPT partition parsing (partitions/efi.c)
-net/
-  core/             NIC abstraction, Ethernet, sockets
+net/                socket layer (socket.c)
+  core/             NIC abstraction, net bring-up
+  ethernet/         Ethernet framing (eth.c)
   ipv4/             ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
 drivers/            by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
                     nvme/host/ block/ (ramblk) usb/{host,storage}/ hid/usbhid/

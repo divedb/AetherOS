@@ -12,7 +12,7 @@ Every blocking operation in the kernel today is a polling loop:
 |---|---|
 | `pipe_file_read` (`fs/pipe.c`) | `SCHED_YIELD()` spin while the pipe is empty |
 | `pipe_file_write` | yield loop while the buffer is full |
-| `sock_file_read` (`net/core/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
+| `sock_file_read` (`net/socket.c`) | 1 ms sleeps, capped by an arbitrary 30 s `SOCK_RECV_TIMEOUT_MS` |
 | `console_file_read` (`drivers/tty/console.c`) | yield loop until a key arrives |
 | `sys_waitpid` Ctrl+C watch | wakes every 50 ms to peek the console |
 
