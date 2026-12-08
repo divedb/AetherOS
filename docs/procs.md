@@ -577,7 +577,7 @@ In recommended order:
 | `arch/x86/kernel/apic/apic.c`, `arch/x86/include/asm/apic.h` | monotonic time-since-boot helper or boot TSC epoch |
 | `init/main.c` | procfs mount ordering and failure logging |
 | `kernel/sys.c` | preserve VFS errno; later remove PS/MEMINFO handlers |
-| `include/os/errno.h` | shared symbolic errno values, if adopted by libc too |
+| `include/uapi/aether/errno.h` | shared symbolic errno values, used by kernel and libc |
 | `user/bin/ps.c`, `free.c` | procfs consumers tolerant of races/unknown fields |
 | image scripts | create the `/proc` mountpoint |
 | `fs/tests/procfs_ktest.c` | focused VFS/procfs/lifetime/concurrency tests |

@@ -6,6 +6,9 @@
 
 #include <aether/blkdev.h>
 #include <aether/cred.h>
+#include <uapi/aether/errno.h>
+#include <uapi/aether/fcntl.h>
+#include <uapi/aether/stat.h>
 
 /// \file include/aether/fs.h
 ///
@@ -63,37 +66,37 @@ struct vfs_dent;
 /// The values are Linux's errno numbers: the syscall layer passes them to
 /// userland unchanged, and userland compares them against the usual names.
 typedef enum {
-    VFS_EPERM        = 1,   ///< Operation not permitted.
-    VFS_ENOENT       = 2,   ///< No such file or directory.
-    VFS_EIO          = 5,   ///< Physical I/O error.
-    VFS_EBADF        = 9,   ///< Not an open file description.
-    VFS_EAGAIN       = 11,  ///< Timed out waiting for data.
-    VFS_ENOMEM       = 12,  ///< Kernel heap exhausted.
-    VFS_EACCES       = 13,  ///< Permission denied by the credential check.
-    VFS_EEXIST       = 17,  ///< Name already exists.
-    VFS_ENOTDIR      = 20,  ///< A path component is not a directory.
-    VFS_EISDIR       = 21,  ///< Target is a directory where a file is required.
-    VFS_EINVAL       = 22,  ///< Malformed arguments or path.
-    VFS_EMFILE       = 24,  ///< Descriptor/entry table is full.
-    VFS_EFBIG        = 27,  ///< File larger than the filesystem can map.
-    VFS_ENOSPC       = 28,  ///< No free blocks (or inodes) left on the device.
-    VFS_EPIPE        = 32,  ///< Writing to a pipe whose readers are all gone.
-    VFS_ENAMETOOLONG = 36,  ///< A path component exceeds the buffer bound.
-    VFS_ENOTEMPTY    = 39,  ///< Directory still has entries.
+    VFS_EPERM        = EPERM,        ///< Operation not permitted.
+    VFS_ENOENT       = ENOENT,       ///< No such file or directory.
+    VFS_EIO          = EIO,          ///< Physical I/O error.
+    VFS_EBADF        = EBADF,        ///< Not an open file description.
+    VFS_EAGAIN       = EAGAIN,       ///< Timed out waiting for data.
+    VFS_ENOMEM       = ENOMEM,       ///< Kernel heap exhausted.
+    VFS_EACCES       = EACCES,       ///< Permission denied by the credential check.
+    VFS_EEXIST       = EEXIST,       ///< Name already exists.
+    VFS_ENOTDIR      = ENOTDIR,      ///< A path component is not a directory.
+    VFS_EISDIR       = EISDIR,       ///< Target is a directory where a file is required.
+    VFS_EINVAL       = EINVAL,       ///< Malformed arguments or path.
+    VFS_EMFILE       = EMFILE,       ///< Descriptor/entry table is full.
+    VFS_EFBIG        = EFBIG,        ///< File larger than the filesystem can map.
+    VFS_ENOSPC       = ENOSPC,       ///< No free blocks (or inodes) left on the device.
+    VFS_EPIPE        = EPIPE,        ///< Writing to a pipe whose readers are all gone.
+    VFS_ENAMETOOLONG = ENAMETOOLONG, ///< A path component exceeds the buffer bound.
+    VFS_ENOTEMPTY    = ENOTEMPTY,    ///< Directory still has entries.
 } vfs_errno_t;
 
 /// \brief Inode type bits (ext2 layout, which is what the on-disk formats use).
-#define VFS_S_IFMT  0xf000u
-#define VFS_S_IFDIR 0x4000u  ///< Directory.
-#define VFS_S_IFREG 0x8000u  ///< Regular file.
+#define VFS_S_IFMT  S_IFMT
+#define VFS_S_IFDIR S_IFDIR  ///< Directory.
+#define VFS_S_IFREG S_IFREG  ///< Regular file.
 
-/// \brief Open flags. Values match the userland `O_*` ABI (user/libc fcntl.h).
-#define VFS_O_RDONLY 0x0000  ///< Read-only access.
-#define VFS_O_WRONLY 0x0001  ///< Write-only access.
-#define VFS_O_RDWR   0x0002  ///< Read/write access.
-#define VFS_O_CREAT  0x0040  ///< Create the file if it does not exist.
-#define VFS_O_TRUNC  0x0200  ///< Truncate an existing regular file to zero.
-#define VFS_O_APPEND 0x0400  ///< Position every write at end of file.
+/// \brief Open flags. Values match the userland `O_*` ABI (uapi/aether/fcntl.h).
+#define VFS_O_RDONLY O_RDONLY  ///< Read-only access.
+#define VFS_O_WRONLY O_WRONLY  ///< Write-only access.
+#define VFS_O_RDWR   O_RDWR    ///< Read/write access.
+#define VFS_O_CREAT  O_CREAT   ///< Create the file if it does not exist.
+#define VFS_O_TRUNC  O_TRUNC   ///< Truncate an existing regular file to zero.
+#define VFS_O_APPEND O_APPEND  ///< Position every write at end of file.
 
 /// \brief Seek whence values for vfs_file_seek().
 #define VFS_SEEK_SET 0  ///< Offset is absolute.
@@ -112,6 +115,9 @@ typedef struct {
     uint32_t size;   ///< Length in bytes.
     uint32_t mtime;  ///< Last modification time (seconds).
 } vfs_stat_t;
+
+_Static_assert(sizeof(vfs_stat_t) == sizeof(struct stat),
+               "vfs_stat_t and uapi struct stat size mismatch");
 
 /// \brief A mounted filesystem instance (superblock-level state).
 typedef struct vfs_sb vfs_sb_t;

@@ -24,7 +24,14 @@
 #include <aether/sched.h>
 #include <aether/spinlock.h>
 #include <asm/process.h>
+#include <uapi/aether/errno.h>
+#include <uapi/aether/in.h>
+#include <uapi/aether/mman.h>
+#include <uapi/aether/reboot.h>
 #include <uapi/aether/socket.h>
+#include <uapi/aether/stat.h>
+#include <uapi/aether/wait.h>
+#include <uapi/asm/unistd.h>
 #include <aether/cred.h>
 
 #define IA32_EFER  0xc0000080U
@@ -72,57 +79,6 @@ void syscall_init(void)
 }
 
 /// \brief Syscall handlers
-
-#define SYS_READ      0U
-#define SYS_WRITE     1U
-#define SYS_OPEN      2U
-#define SYS_CLOSE     3U
-/* Linux x86_64 numbers for the memory syscalls, matching the standard
-   numbers above (read/write/open/...). */
-#define SYS_MMAP      9U    ///< addr, len, prot, flags, fd, off
-#define SYS_MPROTECT  10U   ///< addr, len, prot
-#define SYS_MUNMAP    11U   ///< addr, len
-#define SYS_BRK       12U   ///< addr (0 = query)
-#define SYS_GETPID   39U
-#define SYS_EXIT     60U
-#define SYS_WAITPID  61U
-#define SYS_GETUID  102U
-#define SYS_GETGID  104U
-#define SYS_GETEUID 107U
-#define SYS_GETEGID 108U
-#define SYS_STAT      4U
-#define SYS_GETCWD   79U
-#define SYS_CHDIR    80U
-#define SYS_MKDIR    83U
-#define SYS_UNLINK   87U
-#define SYS_RMDIR    84U
-#define SYS_SOCKET   41U
-#define SYS_CONNECT  42U
-#define SYS_SEND     44U
-#define SYS_RECV     45U
-#define SYS_PIPE      22U
-#define SYS_CHOWN     92U
-#define SYS_SETUID   105U
-#define SYS_SETGID   106U
-#define SYS_SLEEP     35U
-#define SYS_KILL      62U
-#define SYS_CHMOD     90U
-#define SYS_RENAME    82U
-#define SYS_FORK      57U   ///< \brief Linux x86_64 number
-#define SYS_EXECVE    59U   ///< \brief Linux x86_64 number
-#define SYS_SPAWN    500U
-#define SYS_SPAWN_AS 501U
-#define SYS_SETEUID  502U
-#define SYS_SETEGID  503U
-#define SYS_LISTDIR  600U
-#define SYS_CREAT    601U
-#define SYS_DNS      602U
-#define SYS_PS       603U
-#define SYS_MEMINFO  604U
-#define SYS_DISKINFO 605U
-
-/// \brief waitpid options (Linux value).
-#define WNOHANG 1U
 
 /// \brief How often a blocked waitpid wakes to look for Ctrl+C on the console.
 #define CTRLC_POLL_MS 50U
@@ -195,7 +151,7 @@ static int64_t sys_err(int r)
 static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
 {
     if (!fd_in_range(fd)) return -9;                 ///< \brief -EBADF
-    if (!user_range_ok(buf_virt, count)) return -14; ///< \brief -EFAULT
+    if (!user_range_ok(buf_virt, count)) return -EFAULT; ///< \brief -EFAULT
 
     fd_table_t *fds = current_fds();
     vfs_file_t *f = fds ? fd_get(fds, (int)fd) : NULL;
@@ -211,7 +167,7 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
             uint64_t chunk = count - done;
             if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
             if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk))
-                return done ? (int64_t)done : -14;
+                return done ? (int64_t)done : -EFAULT;
             for (uint64_t i = 0; i < chunk; ++i) serial_write_char(kbuf[i]);
             done += chunk;
         }
@@ -231,7 +187,7 @@ static int64_t sys_write(uint64_t fd, uint64_t buf_virt, uint64_t count)
         if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
         if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk)) {
             vfs_file_put(f);
-            return done ? (int64_t)done : -14;
+            return done ? (int64_t)done : -EFAULT;
         }
         int64_t n = vfs_file_write(f, kbuf, (uint32_t)chunk);
         if (n < 0) {
@@ -256,7 +212,7 @@ static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
     (void)mode;
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14; ///< \brief EFAULT
+        return -EFAULT; ///< \brief EFAULT
 
     /// \brief The VFS core checks traversal and read/write access against the
     /// caller's credentials during the walk and open.
@@ -293,7 +249,7 @@ static int64_t sys_open(uint64_t path_virt, uint64_t flags, uint64_t mode)
 static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
 {
     if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
-    if (!user_range_ok(buf_virt, count)) return -14;
+    if (!user_range_ok(buf_virt, count)) return -EFAULT;
     if (count == 0) return 0;
 
     fd_table_t *fds = current_fds();
@@ -310,7 +266,7 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
         if (fd != 0) return -9;
         int64_t n = vfs_file_read(console_file(), kbuf, chunk);
         if (n <= 0) return n;
-        if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
+        if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -EFAULT;
         return n;
     }
 
@@ -321,7 +277,7 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
         int64_t n = vfs_file_read(f, kbuf, chunk);
         vfs_file_put(f);
         if (n <= 0) return n;   ///< \brief 0 = EOF; -11 = socket timeout; -1 = error
-        if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
+        if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -EFAULT;
         return n;
     }
 
@@ -334,7 +290,7 @@ static int64_t sys_read(uint64_t fd, uint64_t buf_virt, uint64_t count)
         if (!copy_to_user((void *)(uintptr_t)buf_virt + done, kbuf, (uint64_t)n)) {
             /// \brief Same discipline as sys_write: the fd_get reference goes back.
             vfs_file_put(f);
-            return done ? (int64_t)done : -14;
+            return done ? (int64_t)done : -EFAULT;
         }
         done += (uint64_t)n;
         if ((uint32_t)n < part) break; ///< \brief EOF / short read
@@ -624,7 +580,7 @@ static int64_t spawn_process(uint64_t path_virt, uint64_t argv_virt,
     char kern_path[512];
     if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
                           sizeof(kern_path)) < 0)
-        return -14;
+        return -EFAULT;
     const char *path = kern_path;
 
     vfs_file_t *img = NULL;
@@ -770,7 +726,7 @@ static int64_t sys_execve(uint64_t path_virt, uint64_t argv_virt)
     char kern_path[512];
     if (strncpy_from_user(kern_path, (const void *)(uintptr_t)path_virt,
                           sizeof(kern_path)) < 0)
-        return -14;
+        return -EFAULT;
 
     vfs_file_t *img = NULL;
     uint16_t fmode;
@@ -836,7 +792,7 @@ static int64_t sys_chown(uint64_t path_virt, uint64_t uid, uint64_t gid)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     struct task_struct *p = task_current_process();
     if (!p || p->cred.euid != 0) return -1; ///< \brief EPERM
     return sys_err(vfs_chown(path, (uint32_t)uid, (uint32_t)gid, NULL));
@@ -899,7 +855,7 @@ static int64_t sys_spawn_as(uint64_t path_virt, uint64_t argv_virt,
 
 static int64_t sys_pipe(uint64_t pipefd_virt)
 {
-    if (!user_range_ok(pipefd_virt, 2 * sizeof(int32_t))) return -14;
+    if (!user_range_ok(pipefd_virt, 2 * sizeof(int32_t))) return -EFAULT;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
     vfs_file_t *r = NULL, *w = NULL;
@@ -911,7 +867,7 @@ static int64_t sys_pipe(uint64_t pipefd_virt)
     int32_t pipefd[2] = { rfd, wfd };
     if (!copy_to_user((void *)(uintptr_t)pipefd_virt, pipefd, sizeof(pipefd))) {
         fd_close(fds, rfd); fd_close(fds, wfd);
-        return -14;
+        return -EFAULT;
     }
     return 0;
 }
@@ -921,8 +877,8 @@ static int64_t sys_listdir(uint64_t path_virt, uint64_t buf_virt,
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
-    if (!user_range_ok(buf_virt, bufsz)) return -14;
+        return -EFAULT;
+    if (!user_range_ok(buf_virt, bufsz)) return -EFAULT;
     if (bufsz == 0) return 0;
     if (bufsz > SYS_BUF_MAX) bufsz = SYS_BUF_MAX;
     char *kbuf = (char *)kmalloc((uint32_t)bufsz);
@@ -930,36 +886,28 @@ static int64_t sys_listdir(uint64_t path_virt, uint64_t buf_virt,
     uint32_t n = vfs_listdir(path, vfs_cred_current(), kbuf, (uint32_t)bufsz, (uint32_t)flags);
     bool ok = copy_to_user((void *)(uintptr_t)buf_virt, kbuf, n);
     kfree(kbuf);
-    return ok ? (int64_t)n : -14;
+    return ok ? (int64_t)n : -EFAULT;
 }
 
 static int64_t sys_stat(uint64_t path_virt, uint64_t buf_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
-    /// \brief Layout must match user-space struct stat in sys/stat.h
-    struct stat_buf {
-        uint16_t mode;
-        uint16_t nlink;
-        uint32_t uid;
-        uint32_t gid;
-        uint32_t size;
-        uint32_t mtime;
-    } __attribute__((packed)) kbuf;
+        return -EFAULT;
+    struct stat kbuf;
     vfs_stat_t st;
     /// \brief Whatever went wrong is what is reported.  Every failure used to come
     /// back as ENOENT, hiding a permission denial or a device fault behind
     /// "no such file".
     int r = vfs_stat(path, &st, vfs_cred_current());
     if (r) return sys_err(r);
-    kbuf.mode  = st.mode;
-    kbuf.nlink = st.nlink;
-    kbuf.uid   = st.uid;
-    kbuf.gid   = st.gid;
-    kbuf.size  = st.size;
-    kbuf.mtime = st.mtime;
-    if (!copy_to_user((void *)(uintptr_t)buf_virt, &kbuf, sizeof(kbuf))) return -14;
+    kbuf.st_mode  = st.mode;
+    kbuf.st_nlink = st.nlink;
+    kbuf.st_uid   = st.uid;
+    kbuf.st_gid   = st.gid;
+    kbuf.st_size  = st.size;
+    kbuf.st_mtime = st.mtime;
+    if (!copy_to_user((void *)(uintptr_t)buf_virt, &kbuf, sizeof(kbuf))) return -EFAULT;
     return 0;
 }
 
@@ -967,7 +915,7 @@ static int64_t sys_creat(uint64_t path_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     return sys_err(vfs_create(path, vfs_cred_current()));
 }
 
@@ -975,7 +923,7 @@ static int64_t sys_mkdir(uint64_t path_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     return sys_err(vfs_mkdir(path, vfs_cred_current()));
 }
 
@@ -983,7 +931,7 @@ static int64_t sys_unlink(uint64_t path_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     return sys_err(vfs_unlink(path, vfs_cred_current()));
 }
 
@@ -991,7 +939,7 @@ static int64_t sys_rmdir(uint64_t path_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     return sys_err(vfs_rmdir(path, vfs_cred_current()));
 }
 
@@ -999,7 +947,7 @@ static int64_t sys_chdir(uint64_t path_virt)
 {
     char path[512];
     if (strncpy_from_user(path, (const void *)(uintptr_t)path_virt, sizeof(path)) < 0)
-        return -14;
+        return -EFAULT;
     return sys_err(vfs_chdir(path, vfs_cred_current()));
 }
 
@@ -1010,8 +958,8 @@ static int64_t sys_getcwd(uint64_t buf_virt, uint64_t size)
     if (vfs_getcwd(kbuf, sizeof(kbuf)) != 0) return -1;
     uint32_t len = (uint32_t)strlen(kbuf) + 1U; ///< \brief include NUL
     /// \brief Don't silently truncate: report ERANGE if the full path doesn't fit.
-    if ((uint64_t)len > size) return -34; ///< \brief -ERANGE
-    if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, len)) return -14;
+    if ((uint64_t)len > size) return -ERANGE;
+    if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, len)) return -EFAULT;
     return (int64_t)(len - 1U);
 }
 
@@ -1038,7 +986,7 @@ static int64_t sys_connect(uint64_t fd, uint64_t addr_virt, uint64_t addrlen)
 {
     if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)addrlen;
-    if (addr_virt >= 0x800000000000ULL) return -14;
+    if (addr_virt >= 0x800000000000ULL) return -EFAULT;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
     vfs_file_t *f = fd_get(fds, (int)fd);
@@ -1047,7 +995,7 @@ static int64_t sys_connect(uint64_t fd, uint64_t addr_virt, uint64_t addrlen)
     vfs_file_put(f);
 
     struct sockaddr_in sa;
-    if (!copy_from_user(&sa, (const void *)(uintptr_t)addr_virt, sizeof(sa))) return -14;
+    if (!copy_from_user(&sa, (const void *)(uintptr_t)addr_virt, sizeof(sa))) return -EFAULT;
     uint16_t port = (uint16_t)((sa.sin_port >> 8) | (sa.sin_port << 8)); ///< \brief ntohs
     return (int64_t)sock_connect(idx, sa.sin_addr, port);
 }
@@ -1056,7 +1004,7 @@ static int64_t sys_send(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
 {
     if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)flags;
-    if (!user_range_ok(buf_virt, len)) return -14;
+    if (!user_range_ok(buf_virt, len)) return -EFAULT;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
     vfs_file_t *f = fd_get(fds, (int)fd);
@@ -1069,7 +1017,7 @@ static int64_t sys_send(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
                                                      : (uint32_t)(len - done);
         if (!copy_from_user(kbuf, (const char *)(uintptr_t)buf_virt + done, chunk)) {
             vfs_file_put(f);
-            return done ? (int64_t)done : -14;
+            return done ? (int64_t)done : -EFAULT;
         }
         int64_t n = vfs_file_write(f, kbuf, chunk);
         if (n < 0) {
@@ -1087,7 +1035,7 @@ static int64_t sys_recv(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
 {
     if (!fd_in_range(fd)) return -9;   ///< \brief -EBADF
     (void)flags;
-    if (!user_range_ok(buf_virt, len)) return -14;
+    if (!user_range_ok(buf_virt, len)) return -EFAULT;
     if (len == 0) return 0;
     fd_table_t *fds = current_fds();
     if (!fds) return -9;
@@ -1102,7 +1050,7 @@ static int64_t sys_recv(uint64_t fd, uint64_t buf_virt, uint64_t len, uint64_t f
     vfs_file_put(f);
     if (n < 0) return n;          ///< \brief -11 EAGAIN on timeout
     if (n == 0) return 0;         ///< \brief EOF
-    if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -14;
+    if (!copy_to_user((void *)(uintptr_t)buf_virt, kbuf, (uint64_t)n)) return -EFAULT;
     return n;
 }
 
@@ -1110,23 +1058,15 @@ static int64_t sys_dns(uint64_t host_virt, uint64_t ip_out_virt)
 {
     char host[256];
     if (strncpy_from_user(host, (const void *)(uintptr_t)host_virt, sizeof(host)) < 0)
-        return -14;
+        return -EFAULT;
     uint32_t ip = 0;
     if (!dns_resolve(host, &ip)) return -1;
-    if (!copy_to_user((void *)(uintptr_t)ip_out_virt, &ip, sizeof(ip))) return -14;
+    if (!copy_to_user((void *)(uintptr_t)ip_out_virt, &ip, sizeof(ip))) return -EFAULT;
     return 0;
 }
 
 /* ---- Memory syscalls (Phase 3: anonymous mmap/munmap/mprotect/brk) ---- */
 
-/* Linux ABI values, kept identical so userland headers need no translation. */
-#define PROT_READ    0x1U
-#define PROT_WRITE   0x2U
-#define PROT_EXEC    0x4U
-#define MAP_SHARED   0x01U
-#define MAP_PRIVATE  0x02U
-#define MAP_FIXED    0x10U
-#define MAP_ANON_MSK 0x20U
 #define MMAP_MAX_LEN (1ULL << 30)  /* guard against eager-map DoS loops */
 
 /// \brief prot bits to VMA flags; 0 is PROT_NONE (a VMA no access can fault on).
@@ -1152,7 +1092,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot,
     uint32_t vm = prot_to_vm(prot);
     uint64_t base;
 
-    if (flags & MAP_ANON_MSK) {
+    if (flags & MAP_ANONYMOUS) {
         /* Private anonymous mappings. */
         if ((flags & MAP_SHARED) != 0)
             return -VFS_EINVAL; /* needs a shared-memory object: later phase */
@@ -1251,9 +1191,6 @@ static int64_t sys_brk(uint64_t addr)
     return (int64_t)mm_brk(p->mm, addr);
 }
 
-#define SYS_MSYNC 26U ///< addr, len, flags (MS_SYNC semantics only)
-#define SYS_MINCORE 27U ///< addr, len, vec
-
 /// \brief Write back the dirty pages of shared file mappings in the range.
 /// Only synchronous behaviour exists: MS_ASYNC/MS_INVALIDATE are accepted
 /// and ignored.
@@ -1276,14 +1213,14 @@ static int64_t sys_mincore(uint64_t addr, uint64_t len, uint64_t vec_virt)
         return -VFS_EINVAL;
     uint64_t pages = ((len + 0xfffULL) & ~0xfffULL) / OS_PAGE_SIZE;
     if (!user_range_ok(vec_virt, pages))
-        return -14;
+        return -EFAULT;
     for (uint64_t i = 0; i < pages; ++i) {
         uint64_t raw = 0;
         uint8_t r = vmm_space_pte_peek(p->mm->pgd,
             addr + i * OS_PAGE_SIZE, &raw) &&
             (raw & 0x001ULL) != 0 ? 1U : 0U;
         if (!copy_to_user((void *)(uintptr_t)(vec_virt + i), &r, 1))
-            return -14;
+            return -EFAULT;
     }
     return 0;
 }
@@ -1303,63 +1240,63 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
 {
     (void)a4;
     switch (nr) {
-    case SYS_READ:    return sys_read(a0, a1, a2);
-    case SYS_WRITE:   return sys_write(a0, a1, a2);
-    case SYS_OPEN:    return sys_open(a0, a1, a2);
-    case SYS_CLOSE:   return sys_close(a0);
-    case SYS_MMAP:    return sys_mmap(a0, a1, a2, a3, a4);
-    case SYS_MPROTECT: return sys_mprotect(a0, a1, a2);
-    case SYS_MUNMAP:  return sys_munmap(a0, a1);
-    case SYS_BRK:     return sys_brk(a0);
-    case SYS_MSYNC:   return sys_msync(a0, a1, a2);
-    case SYS_MINCORE: return sys_mincore(a0, a1, a2);
-    case SYS_GETPID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->tgid : 0; }
-    case SYS_EXIT:    return sys_exit(a0);
-    case SYS_WAITPID: return sys_waitpid(a0, a1, a2);
-    case SYS_GETUID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.uid  : 0; }
-    case SYS_GETGID:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.gid  : 0; }
-    case SYS_GETEUID: { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.euid : 0; }
-    case SYS_GETEGID: { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.egid : 0; }
-    case SYS_CHOWN:     return sys_chown(a0, a1, a2);
-    case SYS_SETUID:    return sys_setuid(a0);
-    case SYS_SETGID:    return sys_setgid(a0);
-    case SYS_SETEUID:   return sys_seteuid(a0);
-    case SYS_SETEGID:   return sys_setegid(a0);
-    case SYS_PIPE:      return sys_pipe(a0);
-    case SYS_FORK:      return sys_fork();
-    case SYS_EXECVE:    return sys_execve(a0, a1);
-    case SYS_SPAWN:     return sys_spawn(a0, a1, (int64_t)a2, (int64_t)a3);
-    case SYS_SPAWN_AS:  return sys_spawn_as(a0, a1, a2, a3);
-    case SYS_STAT:    return sys_stat(a0, a1);
-    case SYS_LISTDIR: return sys_listdir(a0, a1, a2, a3);
-    case SYS_CREAT:   return sys_creat(a0);
-    case SYS_MKDIR:   return sys_mkdir(a0);
-    case SYS_UNLINK:  return sys_unlink(a0);
-    case SYS_RMDIR:   return sys_rmdir(a0);
-    case SYS_RENAME: {
+    case __NR_read:     return sys_read(a0, a1, a2);
+    case __NR_write:    return sys_write(a0, a1, a2);
+    case __NR_open:     return sys_open(a0, a1, a2);
+    case __NR_close:    return sys_close(a0);
+    case __NR_mmap:     return sys_mmap(a0, a1, a2, a3, a4);
+    case __NR_mprotect: return sys_mprotect(a0, a1, a2);
+    case __NR_munmap:   return sys_munmap(a0, a1);
+    case __NR_brk:      return sys_brk(a0);
+    case __NR_msync:    return sys_msync(a0, a1, a2);
+    case __NR_mincore:  return sys_mincore(a0, a1, a2);
+    case __NR_getpid:   { struct task_struct *p = task_current_process(); return p ? (int64_t)p->tgid : 0; }
+    case __NR_exit:     return sys_exit(a0);
+    case __NR_waitpid:  return sys_waitpid(a0, a1, a2);
+    case __NR_getuid:   { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.uid  : 0; }
+    case __NR_getgid:   { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.gid  : 0; }
+    case __NR_geteuid:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.euid : 0; }
+    case __NR_getegid:  { struct task_struct *p = task_current_process(); return p ? (int64_t)p->cred.egid : 0; }
+    case __NR_chown:    return sys_chown(a0, a1, a2);
+    case __NR_setuid:   return sys_setuid(a0);
+    case __NR_setgid:   return sys_setgid(a0);
+    case __NR_seteuid:  return sys_seteuid(a0);
+    case __NR_setegid:  return sys_setegid(a0);
+    case __NR_pipe:     return sys_pipe(a0);
+    case __NR_fork:     return sys_fork();
+    case __NR_execve:   return sys_execve(a0, a1);
+    case __NR_spawn:    return sys_spawn(a0, a1, (int64_t)a2, (int64_t)a3);
+    case __NR_spawn_as: return sys_spawn_as(a0, a1, a2, a3);
+    case __NR_stat:     return sys_stat(a0, a1);
+    case __NR_listdir:  return sys_listdir(a0, a1, a2, a3);
+    case __NR_creat:    return sys_creat(a0);
+    case __NR_mkdir:    return sys_mkdir(a0);
+    case __NR_unlink:   return sys_unlink(a0);
+    case __NR_rmdir:    return sys_rmdir(a0);
+    case __NR_rename: {
         char oldp[512], newp[512];
         if (strncpy_from_user(oldp, (const void *)(uintptr_t)a0, sizeof(oldp)) < 0 ||
             strncpy_from_user(newp, (const void *)(uintptr_t)a1, sizeof(newp)) < 0)
-            return -14;
+            return -EFAULT;
         return sys_err(vfs_rename(oldp, newp, vfs_cred_current()));
     }
-    case SYS_CHDIR:   return sys_chdir(a0);
-    case SYS_GETCWD:  return sys_getcwd(a0, a1);
-    case SYS_SOCKET:  return sys_socket(a0, a1, a2);
-    case SYS_CONNECT: return sys_connect(a0, a1, a2);
-    case SYS_SEND:    return sys_send(a0, a1, a2, a3);
-    case SYS_RECV:    return sys_recv(a0, a1, a2, a3);
-    case SYS_DNS:     return sys_dns(a0, a1);
-    case SYS_CHMOD: {
+    case __NR_chdir:    return sys_chdir(a0);
+    case __NR_getcwd:   return sys_getcwd(a0, a1);
+    case __NR_socket:   return sys_socket(a0, a1, a2);
+    case __NR_connect:  return sys_connect(a0, a1, a2);
+    case __NR_send:     return sys_send(a0, a1, a2, a3);
+    case __NR_recv:     return sys_recv(a0, a1, a2, a3);
+    case __NR_dns:      return sys_dns(a0, a1);
+    case __NR_chmod: {
         char path[512];
         if (strncpy_from_user(path, (const void *)(uintptr_t)a0, sizeof(path)) < 0)
-            return -14;
+            return -EFAULT;
         struct task_struct *p = task_current_process();
-        if (!p) return -1;
+        if (!p) return -EPERM;
         vfs_stat_t st;
         int r = vfs_stat(path, &st, vfs_cred_current());
         if (r) return sys_err(r);      ///< \brief not every failure is ENOENT
-        if (p->cred.euid != 0 && p->cred.euid != st.uid) return -1; ///< \brief EPERM
+        if (p->cred.euid != 0 && p->cred.euid != st.uid) return -EPERM;
         uint16_t newmode = (uint16_t)(a1 & 0xfffU);
         /// \brief An unprivileged chmod may not leave setgid on a file whose group the
         /// caller is not a member of, or it would grant that group's identity to
@@ -1369,61 +1306,61 @@ static int64_t syscall_do(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
             newmode &= (uint16_t)~02000u;
         return sys_err(vfs_chmod(path, newmode, NULL));
     }
-    case SYS_SLEEP:   sched_sleep_ms(a0); return 0;
-    case SYS_KILL: {
+    case __NR_sleep:    sched_sleep_ms(a0); return 0;
+    case __NR_kill: {
         struct task_struct *caller = task_current_process();
-        if (!caller) return -1;
+        if (!caller) return -EPERM;
         /// \brief Hold a reference across the permission check and the kill: the
         /// victim's parent could otherwise waitpid-reap and free the struct
         /// between the lookup and either dereference.
         struct task_struct *victim = process_find_ref((uint32_t)a0);
-        if (!victim) return -3; ///< \brief ESRCH
+        if (!victim) return -ESRCH;
         if (caller->cred.euid != 0 && caller->cred.uid != victim->cred.uid) {
             process_put(victim);
-            return -1;
+            return -EPERM;
         }
         process_kill(victim);
         process_put(victim);
         return 0;
     }
-    case SYS_PS: {
-        if (!user_range_ok(a0, a1)) return -14;
+    case __NR_ps: {
+        if (!user_range_ok(a0, a1)) return -EFAULT;
         if (a1 == 0) return 0;
         if (a1 > SYS_BUF_MAX) a1 = SYS_BUF_MAX;
         char *kbuf = (char *)kmalloc((uint32_t)a1);
-        if (!kbuf) return -12;
+        if (!kbuf) return -ENOMEM;
         /// \brief Copy only the bytes process_ps actually wrote (incl. NUL); copying
         /// the full allocation would leak uninitialized kernel heap memory.
         uint32_t n = process_ps(kbuf, (uint32_t)a1);
         bool ok = copy_to_user((void *)(uintptr_t)a0, kbuf, n);
         kfree(kbuf);
-        return ok ? 0 : -14;
+        return ok ? 0 : -EFAULT;
     }
-    case SYS_MEMINFO: {
+    case __NR_meminfo: {
         uint64_t out[2];
         out[0] = pmm_total_pages() * 4096ULL;
         out[1] = pmm_free_pages()  * 4096ULL;
-        if (!copy_to_user((void *)(uintptr_t)a0, out, sizeof(out))) return -14;
+        if (!copy_to_user((void *)(uintptr_t)a0, out, sizeof(out))) return -EFAULT;
         return 0;
     }
-    case SYS_DISKINFO: {
+    case __NR_diskinfo: {
         uint64_t out[2];
         vfs_disk_stats(&out[0], &out[1]);
-        if (!copy_to_user((void *)(uintptr_t)a0, out, sizeof(out))) return -14;
+        if (!copy_to_user((void *)(uintptr_t)a0, out, sizeof(out))) return -EFAULT;
         return 0;
     }
-    case 169: {   ///< \brief sys_reboot — root-only (effective uid)
+    case __NR_reboot: {   ///< \brief sys_reboot — root-only (effective uid)
         struct task_struct *p = task_current_process();
-        if (!p || p->cred.euid != 0) return -1;
-        if (a0 == 0) acpi_poweroff();
-        else         acpi_reboot();
+        if (!p || p->cred.euid != 0) return -EPERM;
+        if (a0 == REBOOT_CMD_POWEROFF) acpi_poweroff();
+        else                           acpi_reboot();
         return 0;
     }
     default:
         serial_write("syscall: unknown nr=");
         serial_write_dec(nr);
         serial_write("\n");
-        return -38;   ///< \brief -ENOSYS
+        return -ENOSYS;
     }
 }
 

@@ -154,7 +154,8 @@ LIBC_A    := $(BUILD_DIR)/libc.a
 # Remove it only once the scheduler actually saves FPU state.
 USER_CFLAGS := -std=c11 -ffreestanding -fno-builtin -fno-stack-protector \
                -fno-stack-check -m64 -mno-red-zone -mgeneral-regs-only -O2 \
-               -Wall -Wextra -Werror -Wno-unused-parameter -I$(LIBC_DIR)/include
+               -Wall -Wextra -Werror -Wno-unused-parameter -I$(LIBC_DIR)/include \
+               -Iinclude/uapi -Iarch/x86/include/uapi
 
 USER_BIN_NAMES := ls cat wc uname pwd mkdir rm rmdir cp mv wget grep touch head tail sort find login whoami id passwd useradd userdel sudo poweroff reboot sleep kill ps chmod chown stat free df
 USER_ELFS := $(USER_BIN_NAMES:%=$(BUILD_DIR)/bin/%.elf)
@@ -271,7 +272,7 @@ $(STDIO_SELFTEST): tools/testing/selftests/libc/stdio-selftest.c $(LIBC_DIR)/src
 	@# angled path too, and we *want* its stdio.h to shadow the host's.
 	@# -fno-builtin stops gcc substituting __builtin_snprintf and checking this
 	@# against the host contract — the whole point is to test tinylibc's own.
-	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -fno-builtin -I $(LIBC_DIR)/include -o $@ $^
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -fno-builtin -I $(LIBC_DIR)/include -I include/uapi -I arch/x86/include/uapi -o $@ $^
 	@$@
 
 stdio-selftest: $(STDIO_SELFTEST)

@@ -121,9 +121,9 @@ Pre-built USB images are attached to every [GitHub release](https://github.com/5
 
 ```
 arch/x86/           x86-64 architecture code: boot/ (UEFI loader efi/, mkiso.sh),
-                    entry/, include/asm/, kernel/ (head_64, GDT, IDT, APIC, SMP,
-                    TSS, vmlinux.lds), lib/ (usercopy_64), mm/ (vmm, tlb),
-                    realmode/ (AP trampoline)
+                    entry/, include/{asm,uapi/asm}/, kernel/ (head_64, GDT, IDT,
+                    APIC, SMP, TSS, vmlinux.lds), lib/ (usercopy_64), mm/ (vmm,
+                    tlb), realmode/ (AP trampoline)
 init/               kernel main and the boot sequence
 kernel/             core kernel: fork.c, exit.c, pid.c, cred.c, panic.c, sys.c
   dma/              DMA allocation (direct.c)
@@ -160,7 +160,8 @@ usr/                kernel objects embedding user ELFs (hello_blob, shell_blob)
 include/
   aether/           shared kernel headers (arch-independent internal APIs,
                     plus gui/, ktest/, net/, sched/, usb/)
-  uapi/aether/      kernel–user-space ABI headers (socket)
+  uapi/aether/      kernel–user-space ABI headers (errno, fcntl, in, mman,
+                    reboot, socket, stat, wait)
 scripts/            build helpers (QEMU, disk/USB images, dep check, mkpasswd)
 tools/              host-side self-tests (testing/selftests/libc/stdio-selftest.c)
 ```

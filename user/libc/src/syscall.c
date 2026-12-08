@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <asm/unistd.h>
 
 static inline long __sc1(long nr, long a0)
 {
@@ -44,27 +45,27 @@ static inline long __sc4(long nr, long a0, long a1, long a2, long a3)
 
 ssize_t read(int fd, void *buf, size_t n)
 {
-    return (ssize_t)__sc3(0, (long)fd, (long)buf, (long)n);
+    return (ssize_t)__sc3(__NR_read, (long)fd, (long)buf, (long)n);
 }
 
 ssize_t write(int fd, const void *buf, size_t n)
 {
-    return (ssize_t)__sc3(1, (long)fd, (long)buf, (long)n);
+    return (ssize_t)__sc3(__NR_write, (long)fd, (long)buf, (long)n);
 }
 
 int open(const char *path, int flags, int mode)
 {
-    return (int)__sc3(2, (long)path, (long)flags, (long)mode);
+    return (int)__sc3(__NR_open, (long)path, (long)flags, (long)mode);
 }
 
 int close(int fd)
 {
-    return (int)__sc1(3, (long)fd);
+    return (int)__sc1(__NR_close, (long)fd);
 }
 
 void _exit(int status)
 {
-    __sc1(60, (long)status);
+    __sc1(__NR_exit, (long)status);
     __builtin_unreachable();
 }
 
@@ -75,166 +76,166 @@ void exit(int status)
 
 pid_t getpid(void)
 {
-    return (pid_t)__sc1(39, 0);
+    return (pid_t)__sc1(__NR_getpid, 0);
 }
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    return (pid_t)__sc3(61, (long)pid, (long)status, (long)options);
+    return (pid_t)__sc3(__NR_waitpid, (long)pid, (long)status, (long)options);
 }
 
-uid_t getuid(void)  { return (uid_t)__sc1(102, 0); }
-gid_t getgid(void)  { return (gid_t)__sc1(104, 0); }
-uid_t geteuid(void) { return (uid_t)__sc1(107, 0); }
-gid_t getegid(void) { return (gid_t)__sc1(108, 0); }
-int   setuid(uid_t uid) { return (int)__sc1(105, (long)uid); }
-int   setgid(gid_t gid) { return (int)__sc1(106, (long)gid); }
-int   seteuid(uid_t uid) { return (int)__sc1(502, (long)uid); }
-int   setegid(gid_t gid) { return (int)__sc1(503, (long)gid); }
-int   chown(const char *path, uid_t uid, gid_t gid) { return (int)__sc3(92, (long)path, (long)uid, (long)gid); }
+uid_t getuid(void)  { return (uid_t)__sc1(__NR_getuid, 0); }
+gid_t getgid(void)  { return (gid_t)__sc1(__NR_getgid, 0); }
+uid_t geteuid(void) { return (uid_t)__sc1(__NR_geteuid, 0); }
+gid_t getegid(void) { return (gid_t)__sc1(__NR_getegid, 0); }
+int   setuid(uid_t uid) { return (int)__sc1(__NR_setuid, (long)uid); }
+int   setgid(gid_t gid) { return (int)__sc1(__NR_setgid, (long)gid); }
+int   seteuid(uid_t uid) { return (int)__sc1(__NR_seteuid, (long)uid); }
+int   setegid(gid_t gid) { return (int)__sc1(__NR_setegid, (long)gid); }
+int   chown(const char *path, uid_t uid, gid_t gid) { return (int)__sc3(__NR_chown, (long)path, (long)uid, (long)gid); }
 
 pid_t spawn(const char *path, char **argv)
 {
     /* Pass -1 for stdin/stdout override args so no fd inheritance occurs. */
-    return (pid_t)__sc4(500, (long)path, (long)argv, -1L, -1L);
+    return (pid_t)__sc4(__NR_spawn, (long)path, (long)argv, -1L, -1L);
 }
 
 pid_t spawn_io(const char *path, char **argv, int in_fd, int out_fd)
 {
     /* Like spawn(), but the child inherits in_fd as stdin and out_fd as stdout
        (used to wire pipeline stages). Pass -1 to keep the default tty. */
-    return (pid_t)__sc4(500, (long)path, (long)argv, (long)in_fd, (long)out_fd);
+    return (pid_t)__sc4(__NR_spawn, (long)path, (long)argv, (long)in_fd, (long)out_fd);
 }
 
 pid_t spawn_as(const char *path, char **argv, uid_t uid, gid_t gid)
 {
-    return (pid_t)__sc4(501, (long)path, (long)argv, (long)uid, (long)gid);
+    return (pid_t)__sc4(__NR_spawn_as, (long)path, (long)argv, (long)uid, (long)gid);
 }
 
 pid_t fork(void)
 {
     /* The kernel clones the address space (copy-on-write), credentials and
        descriptor table; the child resumes here with 0. */
-    return (pid_t)__sc1(57, 0);
+    return (pid_t)__sc1(__NR_fork, 0);
 }
 
 int execve(const char *path, char **argv)
 {
     /* On success this never returns — the kernel sysrets into the new image. */
-    return (int)__sc2(59, (long)path, (long)argv);
+    return (int)__sc2(__NR_execve, (long)path, (long)argv);
 }
 
 int pipe(int pipefd[2])
 {
-    return (int)__sc1(22, (long)pipefd);
+    return (int)__sc1(__NR_pipe, (long)pipefd);
 }
 
 long listdir(const char *path, char *buf, long bufsz)
 {
-    return __sc3(600, (long)path, (long)buf, bufsz);
+    return __sc3(__NR_listdir, (long)path, (long)buf, bufsz);
 }
 
 long listdir_all(const char *path, char *buf, long bufsz)
 {
-    return __sc4(600, (long)path, (long)buf, bufsz, 1L);
+    return __sc4(__NR_listdir, (long)path, (long)buf, bufsz, 1L);
 }
 
 int stat(const char *path, struct stat *buf)
 {
-    return (int)__sc2(4, (long)path, (long)buf);
+    return (int)__sc2(__NR_stat, (long)path, (long)buf);
 }
 
 int creat(const char *path)
 {
-    return (int)__sc1(601, (long)path);
+    return (int)__sc1(__NR_creat, (long)path);
 }
 
 int mkdir(const char *path, int mode)
 {
     (void)mode;
-    return (int)__sc1(83, (long)path);
+    return (int)__sc1(__NR_mkdir, (long)path);
 }
 
 int unlink(const char *path)
 {
-    return (int)__sc1(87, (long)path);
+    return (int)__sc1(__NR_unlink, (long)path);
 }
 
 int rmdir(const char *path)
 {
-    return (int)__sc1(84, (long)path);
+    return (int)__sc1(__NR_rmdir, (long)path);
 }
 
 int rename(const char *old_path, const char *new_path)
 {
-    return (int)__sc2(82, (long)old_path, (long)new_path);
+    return (int)__sc2(__NR_rename, (long)old_path, (long)new_path);
 }
 
 int chdir(const char *path)
 {
-    return (int)__sc1(80, (long)path);
+    return (int)__sc1(__NR_chdir, (long)path);
 }
 
 char *getcwd(char *buf, long size)
 {
-    long r = __sc2(79, (long)buf, size);
+    long r = __sc2(__NR_getcwd, (long)buf, size);
     return (r >= 0) ? buf : (char *)0;
 }
 
 int socket(int domain, int type, int proto)
 {
-    return (int)__sc3(41, (long)domain, (long)type, (long)proto);
+    return (int)__sc3(__NR_socket, (long)domain, (long)type, (long)proto);
 }
 
 int connect(int fd, const struct sockaddr_in *addr, int addrlen)
 {
-    return (int)__sc3(42, (long)fd, (long)addr, (long)addrlen);
+    return (int)__sc3(__NR_connect, (long)fd, (long)addr, (long)addrlen);
 }
 
 long send(int fd, const void *buf, long len, int flags)
 {
-    return __sc4(44, (long)fd, (long)buf, len, (long)flags);
+    return __sc4(__NR_send, (long)fd, (long)buf, len, (long)flags);
 }
 
 long recv(int fd, void *buf, long len, int flags)
 {
-    return __sc4(45, (long)fd, (long)buf, len, (long)flags);
+    return __sc4(__NR_recv, (long)fd, (long)buf, len, (long)flags);
 }
 
 int dns_resolve(const char *hostname, uint32_t *ip_out)
 {
-    return (int)__sc2(602, (long)hostname, (long)ip_out);
+    return (int)__sc2(__NR_dns, (long)hostname, (long)ip_out);
 }
 
 int chmod(const char *path, int mode)
 {
-    return (int)__sc2(90, (long)path, (long)mode);
+    return (int)__sc2(__NR_chmod, (long)path, (long)mode);
 }
 
 int reboot(int cmd)
 {
-    return (int)__sc1(169, (long)cmd);
+    return (int)__sc1(__NR_reboot, (long)cmd);
 }
 
 int sleep_ms(long ms)
 {
-    return (int)__sc1(35, ms);
+    return (int)__sc1(__NR_sleep, ms);
 }
 
 int kill(int pid)
 {
-    return (int)__sc1(62, (long)pid);
+    return (int)__sc1(__NR_kill, (long)pid);
 }
 
 long ps_list(char *buf, long bufsz)
 {
-    return __sc2(603, (long)buf, bufsz);
+    return __sc2(__NR_ps, (long)buf, bufsz);
 }
 
 int meminfo(uint64_t *total, uint64_t *free)
 {
     uint64_t buf[2];
-    int r = (int)__sc1(604, (long)buf);
+    int r = (int)__sc1(__NR_meminfo, (long)buf);
     if (r == 0) { *total = buf[0]; *free = buf[1]; }
     return r;
 }
@@ -242,7 +243,7 @@ int meminfo(uint64_t *total, uint64_t *free)
 int diskinfo(uint64_t *total, uint64_t *free)
 {
     uint64_t buf[2];
-    int r = (int)__sc1(605, (long)buf);
+    int r = (int)__sc1(__NR_diskinfo, (long)buf);
     if (r == 0) { *total = buf[0]; *free = buf[1]; }
     return r;
 }

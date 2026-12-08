@@ -2,19 +2,8 @@
 #define _SYS_SOCKET_H
 
 #include <stdint.h>
-
-#define AF_INET      2
-#define SOCK_STREAM  1
-#define SOCK_DGRAM   2
-#define IPPROTO_TCP  6
-#define IPPROTO_UDP  17
-
-struct sockaddr_in {
-    uint16_t sin_family;
-    uint16_t sin_port;
-    uint32_t sin_addr;
-    uint8_t  sin_zero[8];
-};
+#include <aether/socket.h>
+#include <aether/in.h>
 
 static inline uint16_t htons(uint16_t x) { return (uint16_t)((x >> 8) | (x << 8)); }
 static inline uint16_t ntohs(uint16_t x) { return htons(x); }

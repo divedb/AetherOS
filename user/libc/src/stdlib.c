@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stddef.h>
+#include <asm/unistd.h>
 
 /* Free-list allocator over a heap that grows through brk(2) (SYS_BRK).
    Each block has a header: [size_t total_size | size_t in_use]
@@ -24,7 +25,7 @@ static long brk_syscall(long addr)
 {
     long r;
     __asm__ volatile("syscall"
-        : "=a"(r) : "0"(12L), "D"(addr)
+        : "=a"(r) : "0"((long)__NR_brk), "D"(addr)
         : "rcx", "r11", "memory");
     return r;
 }

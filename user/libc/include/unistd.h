@@ -2,6 +2,9 @@
 #define _UNISTD_H
 
 #include <sys/types.h>
+#include <aether/fcntl.h>
+#include <aether/reboot.h>
+#include <aether/wait.h>
 
 ssize_t  read(int fd, void *buf, size_t n);
 ssize_t  write(int fd, const void *buf, size_t n);
@@ -20,7 +23,6 @@ pid_t    spawn_as(const char *path, char **argv, uid_t uid, gid_t gid);
 pid_t    fork(void);
 /* execve replaces the caller's image; returns only on failure (< 0 errno). */
 int      execve(const char *path, char **argv);
-#define WNOHANG 1   /* waitpid: return 0 immediately if the child is running */
 pid_t    waitpid(pid_t pid, int *status, int options);
 long     listdir(const char *path, char *buf, long bufsz);
 long     listdir_all(const char *path, char *buf, long bufsz);
@@ -46,21 +48,11 @@ int      chdir(const char *path);
 char    *getcwd(char *buf, long size);
 
 int      reboot(int cmd);
-#define REBOOT_CMD_POWEROFF  0
-#define REBOOT_CMD_RESTART   1
 
 int      sleep_ms(long ms);
 int      kill(int pid);
 long     ps_list(char *buf, long bufsz);
 int      meminfo(uint64_t *total, uint64_t *free);
 int      diskinfo(uint64_t *total, uint64_t *free);
-
-/* O_CREAT flag */
-#define O_RDONLY  0
-#define O_WRONLY  1
-#define O_RDWR    2
-#define O_CREAT   0x40
-#define O_TRUNC   0x200
-#define O_APPEND  0x400
 
 #endif
