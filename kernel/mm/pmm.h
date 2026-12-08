@@ -34,6 +34,7 @@ struct pmm_zone_stats {
 };
 
 void pmm_init(const struct os_boot_info *boot_info);
+
 /// \brief Boot-only: hand off after page_init; enable per-CPU caches after LAPIC init.
 ///
 /// \return No value.

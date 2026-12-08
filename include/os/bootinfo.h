@@ -32,29 +32,74 @@ struct os_framebuffer_info {
 	uint32_t reserved_mask;
 };
 
+/// \brief Boot information passed from the bootloader to the kernel. The kernel
+///        should not modify this structure, and it is only valid during early boot.
 struct os_boot_info {
+	/// Magic number to identify the structure. Should be OS_BOOTINFO_MAGIC.
 	uint64_t magic;
+
+	/// Version of the boot information structure. Should be OS_BOOTINFO_VERSION.
 	uint32_t version;
+
+	/// Size of the structure in bytes. Should be sizeof(struct os_boot_info).
 	uint32_t size;
+
+	/// Flags indicating various boot options and features. The meaning of the flags
+	/// is defined by the bootloader and may vary between implementations.
 	uint64_t flags;
 
+	/// Physical address of the RSDP (Root System Description Pointer) for ACPI.
 	uint64_t rsdp;
 
+	/// Physical address of the memory map provided by the bootloader. The memory map
+	/// describes the available and reserved memory regions in the system.
 	uint64_t memory_map;
+
+	/// Size of the memory map in bytes. This indicates how much memory is described
+	/// by the memory map.
 	uint64_t memory_map_size;
+
+	/// Version of the memory map structure. The meaning of the version is defined by the
+	/// bootloader and may vary between implementations.
 	uint64_t memory_descriptor_size;
+
+	/// Number of entries in the memory map. This indicates how many memory regions are
+	/// described by the memory map.
 	uint32_t memory_descriptor_version;
+
+	/// Reserved for future use. Should be set to 0.
 	uint32_t reserved0;
 
+	/// Physical address of the framebuffer provided by the bootloader. The framebuffer is
+	/// used for graphical output during early boot.
 	struct os_framebuffer_info framebuffer;
-
+	
+	/// Physical address of the kernel's start and end in physical memory. These values are used
+	/// to determine the kernel's memory footprint and for memory management purposes.
 	uint64_t kernel_phys_start;
+
+	/// Physical address of the kernel's end in physical memory. This value is used to determine
+	/// the kernel's memory footprint and for memory management purposes.
 	uint64_t kernel_phys_end;
+
+	/// Virtual address of the kernel's start and end in virtual memory. These values are used
+	/// to determine the kernel's virtual memory layout and for memory management purposes.
 	uint64_t kernel_virt_start;
+
+	/// Virtual address of the kernel's end in virtual memory. This value is used to determine
+	/// the kernel's virtual memory layout and for memory management purposes.
 	uint64_t kernel_virt_end;
 
+	/// Physical address of the kernel's page table root. This value is used to set up the kernel's
+	/// virtual memory mapping and for memory management purposes.
 	uint64_t direct_map_base;
+
+	/// Size of the direct map region in bytes. This value is used to determine the size of the
+	/// direct map region and for memory management purposes.
 	uint64_t direct_map_size;
+
+	/// Physical address of the kernel's page table root. This value is used to set up the kernel's
+	/// virtual memory mapping and for memory management purposes.
 	uint64_t page_table_root;
 };
 
