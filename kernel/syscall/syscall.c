@@ -8,7 +8,7 @@
 #include "drivers/input/input.h"
 #include "drivers/tty/serial/serial.h"
 #include "fs/exec.h"
-#include "fs/pagecache/pagecache.h"
+#include "mm/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"

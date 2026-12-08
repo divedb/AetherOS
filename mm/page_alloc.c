@@ -6,7 +6,7 @@
 #include "core/spinlock.h"
 #include "drivers/tty/serial/serial.h"
 #include "mm/page.h"
-#include "mm/pmm_internal.h"
+#include "internal.h"
 
 struct free_area {
   struct page *head;

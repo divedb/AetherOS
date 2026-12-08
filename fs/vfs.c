@@ -9,7 +9,7 @@
 #include "drivers/ata/ahci.h"
 #include "drivers/nvme/host/nvme.h"
 #include "drivers/usb/storage/usb_msc.h"
-#include "fs/pagecache/pagecache.h"
+#include "mm/pagecache.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "task/task.h"

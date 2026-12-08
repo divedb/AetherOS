@@ -7,7 +7,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "core/spinlock.h"
 #include "mm/page.h"
-#include "mm/pmm_internal.h"
+#include "internal.h"
 
 /// \brief IRQ-safe: reached from the heap's expand() which can run in the timer ISR.
 static spinlock_t pmm_lock = SPINLOCK_INIT;

@@ -125,15 +125,16 @@ init/               kernel main and the boot sequence
 kernel/
   arch/x86_64/      GDT, IDT, APIC, SMP, entry (C + NASM)
   core/             credentials, locks, panic
+  dma/              DMA allocation (direct.c)
   sched/            preemptive scheduler
   task/             task lifecycle (fork, exit, pid)
   syscall/          syscall dispatch
   test/             in-kernel test suites
-fs/                 VFS, fd table, fs context, pipes, ELF loading
-  pagecache/        the per-inode page cache
+fs/                 VFS, fd table, fs context, pipes, ELF loading (binfmt_elf.c)
   ext2/             ext2 (read+write)
-mm/                 PMM, buddy, VMM, heap, vmalloc, DMA, user-memory access
-block/              block device interface, GPT partition parsing
+mm/                 PMM, buddy (page_alloc.c), page cache (filemap.c), VMM,
+                    heap, vmalloc, user-memory access
+block/              block device interface, GPT partition parsing (partitions/efi.c)
 net/
   core/             NIC abstraction, Ethernet, sockets
   ipv4/             ARP, DHCP, ICMP, IPv4, UDP, TCP, DNS
@@ -141,8 +142,8 @@ drivers/            by class, as Linux groups them: acpi/ pci/ ata/ (AHCI)
                     nvme/host/ block/ (ramblk) usb/{host,storage}/ hid/usbhid/
                     input/{,keyboard}/ tty/{,serial}/ video/fbdev/ (efifb)
                     net/ethernet/intel/e1000/
-gui/                framebuffer drawing, font, windows, desktop
-lib/                string, checksum
+gui/                framebuffer drawing, windows, desktop
+lib/                string, checksum, fonts/ (font_8x16.c)
 user/
   libc/             tinylibc (crt0, printf, free-list malloc, syscall wrappers)
   bin/              34 programs (C source): coreutils (ls, cat, cp, mv, rm, rmdir,

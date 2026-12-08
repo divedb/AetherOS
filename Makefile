@@ -34,7 +34,7 @@ KERNEL_C_SRCS := \
 	kernel/arch/x86_64/tss.c \
 	kernel/arch/x86_64/tlb.c \
 	kernel/arch/x86_64/process.c \
-	block/gpt.c \
+	block/partitions/efi.c \
 	drivers/block/ramblk.c \
 	drivers/tty/console.c \
 	drivers/video/fbdev/efifb.c \
@@ -49,22 +49,22 @@ KERNEL_C_SRCS := \
 	drivers/net/ethernet/intel/e1000/e1000.c \
 	drivers/pci/pci.c \
 	drivers/input/keyboard/ps2kbd.c \
-	fs/exec.c \
+	fs/binfmt_elf.c \
 	fs/ext2/ext2.c \
-	fs/pagecache/pagecache.c \
+	mm/filemap.c \
 	fs/vfs.c \
 	gui/desktop.c \
 	gui/fb_draw.c \
-	gui/font8x16.c \
+	lib/fonts/font_8x16.c \
 	gui/window.c \
 	lib/string.c \
 	mm/heap.c \
 	mm/mm.c \
 	mm/vmalloc.c \
-	mm/dma.c \
+	kernel/dma/direct.c \
 	mm/page.c \
 	mm/pmm.c \
-	mm/buddy.c \
+	mm/page_alloc.c \
 	mm/uaccess.c \
 	mm/vmm.c \
 	net/ipv4/arp.c \

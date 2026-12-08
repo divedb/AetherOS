@@ -304,7 +304,7 @@ work rather than implicit features of a larger struct.
 
 ### Phase 1 — Buddy, zones, per-CPU pages (implemented)
 
-The runtime allocator lives in `kernel/mm/buddy.c`. `pmm.c` retains the
+The runtime allocator lives in `mm/page_alloc.c`. `pmm.c` retains the
 boot bitmap, firmware ranges and compatibility entry points. Boot ordering:
 
 ```text
@@ -435,7 +435,7 @@ No real-hardware or >64 GiB validation was performed.
   DMA32 vs NORMAL, unifying the per-driver `pmm_alloc_page` +
   direct-map patterns (e1000.c:266-305, nvme.c:265-398, ahci.c:193-205).
 
-Implemented shape (kernel/mm/heap.c, vmalloc.c, dma.c):
+Implemented shape (mm/heap.c, mm/vmalloc.c, kernel/dma/direct.c):
 
 - `heap.c` is the slab: `kmem_cache_create/alloc/free/shrink/destroy/
   get_stats` with per-cache magazines (`MAX_CPUS` slots of 16 objects,
@@ -497,7 +497,7 @@ dedup/cache-type PTE bits including the WC path when PAT is enabled.
 - Per-mm RSS feeds ps; the uaccess/`USER_ADDR_LIMIT` machinery is already
   correct for LA48 and stays.
 
-Implemented shape (kernel/mm/mm.{c,h}, fs/exec.c, syscall.c,
+Implemented shape (mm/mm.{c,h}, fs/binfmt_elf.c, syscall.c,
 arch/x86_64/idt.c, user/libc/src/stdlib.c):
 
 - `struct mm` { pgd, sorted doubly-linked VMA list, users refcount,
@@ -578,7 +578,7 @@ Verification: faults actually materialize pages (meminfo deltas), zero
 page shared across processes (RSS counts differ from page counts), stack
 growth + guard kill, spawn touches fewer pages than the eager loader did.
 
-Implemented shape (kernel/mm/mm.c, fs/exec.c, syscall.c,
+Implemented shape (mm/mm.c, fs/binfmt_elf.c, syscall.c,
 arch/x86_64/idt.c):
 
 - `mm_map_anon_range` now records policy only — no pages, no PTEs.
@@ -654,8 +654,8 @@ Verification: mmap-read equals read(), MAP_SHARED writes visible to
 read() and a second mapper, MAP_PRIVATE isolation after write,
 truncate-during-mmap unmaps cleanly, readahead hit counter.
 
-Implemented shape (kernel/mm/mm.{c,h}, fs/exec.c, syscall.c,
-fs/pagecache/pagecache.c, fs/vfs.h):
+Implemented shape (mm/mm.{c,h}, fs/binfmt_elf.c, syscall.c,
+mm/filemap.c, fs/vfs.h):
 
 - `struct vma` carries `node` + `pgoff`; file VMAs never merge.  The
   fault path's file branch fills through `filecache_page_get` (cache
