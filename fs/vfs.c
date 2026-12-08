@@ -12,10 +12,10 @@
 #include "mm/pagecache.h"
 #include "lib/string.h"
 #include "mm/heap.h"
-#include "task/task.h"
-#include "sched/sched.h"
-#include "core/mutex.h"
-#include "core/spinlock.h"
+#include <aether/sched/task.h>
+#include <aether/sched.h>
+#include <aether/mutex.h>
+#include <aether/spinlock.h>
 
 /// \brief block-device plumbing (unchanged by the vnode refactor)
 

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/// \file kernel/test/ktrace.h
+/// \file include/aether/ktrace.h
 ///
 /// \brief Lock-free event ring recording scheduler and mutex transitions,
 /// dumped over serial only when a test detects a failure.

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "fs/vfs.h"
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 #define MAX_FDS 32
 

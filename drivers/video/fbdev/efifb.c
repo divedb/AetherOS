@@ -1,6 +1,6 @@
 #include "mm/vmalloc.h"
 #include <asm/cpu.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/video/fbdev/fb.h"
 
 #include <stdint.h>

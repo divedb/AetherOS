@@ -1,7 +1,7 @@
 #include "test/ktest.h"
 #include "test/tests.h"
 
-#include "core/cred.h"
+#include <aether/cred.h>
 
 void test_cred_run(void)
 {

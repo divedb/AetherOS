@@ -9,7 +9,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief USB Bulk-Only Transport (BOT) + SCSI, exposed as a 512-byte block device.
 /// Sits on top of the single device enumerated by xhci.c.

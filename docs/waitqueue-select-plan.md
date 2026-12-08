@@ -30,7 +30,7 @@ waitable object owns a wait queue; `poll()`/`select()` register one entry per
 watched object and sleep once; producers call `wake_up()`. This plan ports
 that architecture:
 
-1. a generic, IRQ-safe wait-queue primitive in `kernel/core/`,
+1. a generic, IRQ-safe wait-queue primitive in `kernel/sched/`,
 2. a `poll` file op so pipes, sockets, and the console report readiness and
    take waiters,
 3. a Linux-ABI `select(2)` for userland, then
@@ -38,7 +38,7 @@ that architecture:
 
 ## Design
 
-### 1. The wait-queue primitive — `kernel/core/waitq.{c,h}`
+### 1. The wait-queue primitive — `kernel/sched/wait.c` + `include/aether/wait.h`
 
 Linux's `wait_queue_head_t` is a spinlock plus a list of entries, each holding
 a thread (and a callback, which we do not need). The entry — not the thread —
@@ -120,7 +120,7 @@ software ports cleanly) and `struct timeval { long tv_sec; tv_usec; }`.
 `nfds` above `MAX_FDS` (32) returns `-EINVAL`; that is the whole per-process
 table, so nothing larger can name a descriptor.
 
-Kernel flow (`sys_select` in syscall.c, helper `do_select` in a new
+Kernel flow (`sys_select` in kernel/sys.c, helper `do_select` in a new
 `fs/select.c`):
 
 1. Copy the three sets in (`copy_from_user`, NULL sets skipped). Allocate
@@ -207,7 +207,7 @@ see the comment there). Remaining-time reporting subtracts from the deadline.
 
 Each lands buildable with tests green, in this order:
 
-1. **`kernel/core/waitq.{c,h}` + `test_waitq.c`** — add/wake/remove; two
+1. **`kernel/sched/wait.c` + `include/aether/wait.h` + `test_waitq.c`** — add/wake/remove; two
    threads blocked, both woken; wake of a READY thread is a no-op; wake from
    a kernel thread context. Acceptance: ktests pass, boot test unchanged.
 2. **`poll` op + pipe/socket/console implementations** — readiness bits only,

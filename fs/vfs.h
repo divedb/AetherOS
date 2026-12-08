@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "block/blkdev.h"
-#include "core/cred.h"
+#include <aether/cred.h>
 
 /// \file fs/vfs.h
 ///

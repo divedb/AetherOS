@@ -1,4 +1,4 @@
-#include "task/task.h"
+#include <aether/sched/task.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -11,10 +11,10 @@
 #include "mm/heap.h"
 #include "mm/mm.h"
 #include "mm/vmalloc.h"
-#include "core/panic.h"
-#include "sched/sched.h"
+#include <aether/panic.h>
+#include <aether/sched.h>
 
-/// \file kernel/task/fork.c
+/// \file kernel/fork.c
 ///
 /// \brief Task creation: the slab-cached task struct, kernel and user
 /// stack-frame setup (through the arch/x86/kernel/process.c builders), the
@@ -25,7 +25,7 @@
 #define THREAD_KSTACK_SIZE 65536ULL
 
 /// \brief Kernel tasks get pids from a separate high-based counter so they
-/// can never collide with a process-table pid (task/pid.c's
+/// can never collide with a process-table pid (kernel/pid.c's
 /// alloc_pid_locked, which stays below this base) — a shared space would
 /// let kill(2) hit a user task that happened to reuse a kernel task's
 /// number.

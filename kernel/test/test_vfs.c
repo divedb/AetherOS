@@ -7,11 +7,11 @@
 #include <asm/apic.h>
 #include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
-#include "sched/sched.h"
+#include <aether/sched.h>
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "task/task.h"
-#include "test/ktrace.h"
+#include <aether/sched/task.h>
+#include <aether/ktrace.h>
 
 /// \brief Concurrent VFS access
 

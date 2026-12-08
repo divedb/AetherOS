@@ -24,12 +24,12 @@
 #include "gui/desktop.h"
 #include "gui/fb_draw.h"
 #include "net/core/net.h"
-#include "task/task.h"
-#include "sched/sched.h"
-#include "task/task.h"
-#include "syscall/syscall.h"
+#include <aether/sched/task.h>
+#include <aether/sched.h>
+#include <aether/sched/task.h>
+#include <asm/syscall.h>
 #include "drivers/video/fbdev/fb.h"
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include "mm/mm.h"

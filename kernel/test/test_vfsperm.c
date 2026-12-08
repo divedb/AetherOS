@@ -8,7 +8,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "core/cred.h"
+#include <aether/cred.h>
 
 #define O_CREAT_FLAG VFS_O_CREAT
 

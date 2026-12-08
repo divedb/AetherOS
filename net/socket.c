@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "sched/sched.h"
-#include "core/spinlock.h"
+#include <aether/sched.h>
+#include <aether/spinlock.h>
 
 static tcp_conn_t *s_socks[MAX_SOCKETS];
 /// \brief Reservation flags: a slot is busy from sock_alloc() until sock_free()/close,

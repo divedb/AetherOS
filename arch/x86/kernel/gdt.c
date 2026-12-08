@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include <asm/cpu.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 
 struct gdtr {
 	uint16_t limit;

@@ -6,9 +6,9 @@
 #include "drivers/input/input.h"
 #include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
-#include "task/task.h"
-#include "sched/sched.h"
-#include "core/spinlock.h"
+#include <aether/sched/task.h>
+#include <aether/sched.h>
+#include <aether/spinlock.h>
 
 /// \brief The console as an open file description.  Reading it is the tty input path
 /// (keyboard + serial, line buffered, Ctrl+D for EOF); writing it is the

@@ -1,12 +1,12 @@
-#include "core/mutex.h"
+#include <aether/mutex.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "sched/sched.h"
-#include "task/task.h"
-#include "core/spinlock.h"
-#include "test/ktrace.h"
+#include <aether/sched.h>
+#include <aether/sched/task.h>
+#include <aether/spinlock.h>
+#include <aether/ktrace.h>
 
 void mutex_lock(mutex_t *m)
 {

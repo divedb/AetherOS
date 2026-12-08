@@ -1,10 +1,10 @@
-#include "task/task.h"
+#include <aether/sched/task.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "mm/heap.h"
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief Final free of a user task's struct: drops any resource objects
 /// that were still referenced (a task that exited normally already NULL'd
@@ -17,7 +17,7 @@ static void task_free(struct task_struct *t)
     kfree(t);
 }
 
-/// \file kernel/task/pid.c
+/// \file kernel/pid.c
 ///
 /// \brief The pid space and process table: allocation, lookup-by-pid,
 /// slot release (reap), and reparenting — kernel/pid.c's analog in the

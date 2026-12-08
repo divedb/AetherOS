@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 
 #define IA32_KERNEL_GS_BASE 0xc0000102U

@@ -4,8 +4,8 @@
 
 #include <asm/apic.h>
 #include <asm/tlbflush.h>
-#include "core/panic.h"
-#include "core/spinlock.h"
+#include <aether/panic.h>
+#include <aether/spinlock.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/pagecache.h"
 #include "fs/vfs.h"

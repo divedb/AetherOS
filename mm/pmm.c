@@ -3,9 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 #include "mm/page.h"
 #include "internal.h"
 

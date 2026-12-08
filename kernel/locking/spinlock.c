@@ -1,4 +1,4 @@
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 #include <stdbool.h>
 #include <stdint.h>

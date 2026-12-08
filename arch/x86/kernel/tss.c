@@ -7,7 +7,7 @@
 #include <asm/apic.h>
 #include <asm/cpu.h>
 #include <asm/gdt.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 
 extern char kernel_stack_top[];

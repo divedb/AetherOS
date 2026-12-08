@@ -12,7 +12,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief e1000 register offsets
 #define E1000_CTRL    0x0000U

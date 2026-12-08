@@ -15,10 +15,10 @@
 #include "mm/pmm.h"
 #include <asm/vmm.h>
 #include "fs/file.h"
-#include "task/task.h"
-#include "task/task.h"
+#include <aether/sched/task.h>
+#include <aether/sched/task.h>
 
-/// \brief Must match MAX_PROCS in task/pid.c, which does not export it.
+/// \brief Must match MAX_PROCS in kernel/pid.c, which does not export it.
 #define MAX_PROCS_TEST 64
 
 extern const uint8_t hello_elf_start[];

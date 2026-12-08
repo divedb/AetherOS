@@ -9,8 +9,8 @@
 #include <asm/apic.h>
 #include "drivers/input/input.h"
 #include "drivers/tty/serial/serial.h"
-#include "sched/sched.h"
-#include "task/task.h"
+#include <aether/sched.h>
+#include <aether/sched/task.h>
 
 #define KBD_DATA_PORT  0x60U
 #define KBD_STATUS_PORT 0x64U

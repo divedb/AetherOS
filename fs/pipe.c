@@ -3,8 +3,8 @@
 #include <stddef.h>
 
 #include "lib/string.h"
-#include "sched/sched.h"
-#include "core/spinlock.h"
+#include <aether/sched.h>
+#include <aether/spinlock.h>
 
 #define PIPE_BUF  4096
 #define MAX_PIPES 8

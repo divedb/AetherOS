@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 struct vfs_node;
 

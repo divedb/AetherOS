@@ -12,11 +12,11 @@
 #include "mm/page.h"
 #include "mm/pmm.h"
 #include <asm/nmi_probe.h>
-#include "sched/sched.h"
-#include "task/task.h"
-#include "core/mutex.h"
-#include "core/spinlock.h"
-#include "test/ktrace.h"
+#include <aether/sched.h>
+#include <aether/sched/task.h>
+#include <aether/mutex.h>
+#include <aether/spinlock.h>
+#include <aether/ktrace.h>
 
 /// \brief Each worker owns a reference supplied before publication to the scheduler.
 /// Temporary gets/puts contend on one descriptor while that owner stays live.

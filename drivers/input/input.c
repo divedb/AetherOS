@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief SPSC-ish ring shared by keyboard drivers (producers) and the tty read path
 /// (consumer). Guarded by an IRQ-safe lock since ps2kbd pushes from an ISR.

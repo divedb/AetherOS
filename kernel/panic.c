@@ -1,4 +1,4 @@
-#include "core/panic.h"
+#include <aether/panic.h>
 
 #include <asm/io.h>
 #include "drivers/tty/serial/serial.h"

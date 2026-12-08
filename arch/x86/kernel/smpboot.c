@@ -9,12 +9,12 @@
 #include <asm/gdt.h>
 #include <asm/idt.h>
 #include <asm/tss.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include <asm/vmm.h>
-#include "sched/sched.h"
-#include "syscall/syscall.h"
+#include <aether/sched.h>
+#include <asm/syscall.h>
 
 /// \brief Physical address of the AP startup trampoline.
 #define TRAMPOLINE_PHYS 0x8000ULL

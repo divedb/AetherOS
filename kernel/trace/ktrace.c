@@ -1,4 +1,4 @@
-#include "test/ktrace.h"
+#include <aether/ktrace.h>
 
 #include <stddef.h>
 

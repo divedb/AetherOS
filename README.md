@@ -125,12 +125,11 @@ arch/x86/           x86-64 architecture code: boot/ (UEFI loader efi/, mkiso.sh)
                     TSS, vmlinux.lds), lib/ (usercopy_64), mm/ (vmm, tlb),
                     realmode/ (AP trampoline)
 init/               kernel main and the boot sequence
-kernel/
-  core/             credentials, locks, panic
+kernel/             core kernel: fork.c, exit.c, pid.c, cred.c, panic.c, sys.c
   dma/              DMA allocation (direct.c)
-  sched/            preemptive scheduler
-  task/             task lifecycle (fork, exit, pid)
-  syscall/          syscall dispatch
+  locking/          spinlock.c, mutex.c
+  sched/            preemptive scheduler (core.c)
+  trace/            ktrace event ring (ktrace.c)
   test/             in-kernel test suites
 fs/                 VFS, fd table, fs context, pipes, ELF loading (binfmt_elf.c)
   ext2/             ext2 (read+write)
@@ -157,7 +156,9 @@ user/
   shell/            interactive shell (C, tinylibc)
   hello/            minimal hello-world program (C, tinylibc)
 usr/                kernel objects embedding user ELFs (hello_blob, shell_blob)
-include/os/         headers shared by bootloader, kernel and libc (bootinfo,
+include/
+  aether/           shared kernel headers (cred, locks, panic, sched, task, ktrace)
+  os/               headers shared by bootloader, kernel and libc (bootinfo,
                     ELF64, socket)
 scripts/            build helpers (QEMU, disk/USB images, dep check, mkpasswd)
 tools/              host-side self-tests (testing/selftests/libc/stdio-selftest.c)

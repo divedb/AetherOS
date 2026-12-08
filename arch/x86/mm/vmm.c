@@ -4,11 +4,11 @@
 #include <stdint.h>
 
 #include <asm/tlbflush.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief Serializes every mutation of a page table, in any address space.
 /// There was no lock here at all.  Two CPUs mapping addresses that share a PDPT

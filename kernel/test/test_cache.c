@@ -9,7 +9,7 @@
 #include "mm/pagecache.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "sched/sched.h"
+#include <aether/sched.h>
 
 /// \brief Guards the two caches the VFS layering added: the per-superblock inode
 /// cache (one node per inode, coherent attributes, retired on delete) and the

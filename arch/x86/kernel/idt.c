@@ -3,14 +3,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/mm.h"
 #include "mm/uaccess.h"
 #include <asm/vmm.h>
-#include "task/task.h"
-#include "sched/sched.h"
-#include "task/task.h"
+#include <aether/sched/task.h>
+#include <aether/sched.h>
+#include <aether/sched/task.h>
 
 #define IDT_INTERRUPT_GATE 0x8eU
 #define KERNEL_CODE_SELECTOR 0x08U

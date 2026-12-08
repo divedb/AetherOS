@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 struct task_struct;
 

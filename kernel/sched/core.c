@@ -1,5 +1,5 @@
 #include "mm/vmalloc.h"
-#include "sched/sched.h"
+#include <aether/sched.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -7,18 +7,18 @@
 #include <asm/apic.h>
 #include <asm/nmi_probe.h>
 #include <asm/smp.h>
-#include "task/task.h"
+#include <aether/sched/task.h>
 #include <asm/cpu.h>
 #include <asm/idt.h>
 #include <asm/tss.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/heap.h"
 #include "mm/mm.h"
 #include <asm/vmm.h>
-#include "task/task.h"
-#include "core/spinlock.h"
-#include "test/ktrace.h"
+#include <aether/sched/task.h>
+#include <aether/spinlock.h>
+#include <aether/ktrace.h>
 
 #define MAX_CPUS 64
 

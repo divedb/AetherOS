@@ -11,7 +11,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \brief xHCI host-controller driver (polling, multi-device).
 /// Enumerates every device on a connected root-hub port and configures each

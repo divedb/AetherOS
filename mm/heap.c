@@ -4,8 +4,8 @@
 
 #include <asm/apic.h>
 #include <asm/cpu.h>
-#include "core/panic.h"
-#include "core/spinlock.h"
+#include <aether/panic.h>
+#include <aether/spinlock.h>
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>

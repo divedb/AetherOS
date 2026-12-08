@@ -1,15 +1,15 @@
-#include "task/task.h"
+#include <aether/sched/task.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "sched/sched.h"
-#include "core/spinlock.h"
+#include <aether/sched.h>
+#include <aether/spinlock.h>
 #include "fs/file.h"
-#include "test/ktrace.h"
+#include <aether/ktrace.h>
 
-/// \file kernel/task/exit.c
+/// \file kernel/exit.c
 ///
 /// \brief Task teardown: fd cleanup, exit notification, the wait-queue
 /// protocol waitpid blocks on, kill, reparent-on-exit helpers, and the

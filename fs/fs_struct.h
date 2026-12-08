@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#include "core/spinlock.h"
+#include <aether/spinlock.h>
 
 /// \file fs/fs_struct.h
 ///

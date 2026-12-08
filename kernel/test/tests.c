@@ -1,6 +1,6 @@
 #include "test/tests.h"
 
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "test/ktest.h"
 
 void ktest_run_all(void)

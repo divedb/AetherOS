@@ -7,8 +7,8 @@
 #include <asm/apic.h>
 #include <asm/idt.h>
 #include "drivers/tty/serial/serial.h"
-#include "core/spinlock.h"
-#include "core/panic.h"
+#include <aether/spinlock.h>
+#include <aether/panic.h>
 
 /// \brief Cross-CPU TLB invalidation.
 /// vmm_unmap and vmm_protect used to issue invlpg on the local CPU only, and

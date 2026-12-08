@@ -10,7 +10,7 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include <asm/vmm.h>
-#include "task/task.h"
+#include <aether/sched/task.h>
 
 /// \brief USB HID boot-protocol keyboard. Polls the interrupt-IN endpoint for 8-byte
 /// boot reports [modifiers, reserved, key0..key5] and feeds decoded ASCII into

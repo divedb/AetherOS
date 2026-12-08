@@ -1,4 +1,4 @@
-#include "syscall/syscall.h"
+#include <asm/syscall.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -20,12 +20,12 @@
 #include "net/core/socket.h"
 #include "fs/file.h"
 #include "fs/pipe.h"
-#include "task/task.h"
-#include "sched/sched.h"
-#include "core/spinlock.h"
+#include <aether/sched/task.h>
+#include <aether/sched.h>
+#include <aether/spinlock.h>
 #include <asm/process.h>
 #include "os/socket.h"
-#include "core/cred.h"
+#include <aether/cred.h>
 
 #define IA32_EFER  0xc0000080U
 #define IA32_STAR  0xc0000081U

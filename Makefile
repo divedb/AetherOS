@@ -38,7 +38,7 @@ KERNEL_C_SRCS := \
 	drivers/block/ramblk.c \
 	drivers/tty/console.c \
 	drivers/video/fbdev/efifb.c \
-	kernel/core/panic.c \
+	kernel/panic.c \
 	drivers/tty/serial/serial.c \
 	drivers/input/input.c \
 	drivers/ata/ahci.c \
@@ -82,16 +82,16 @@ KERNEL_C_SRCS := \
 	fs/file.c \
 	fs/fs_struct.c \
 	fs/pipe.c \
-	kernel/task/pid.c \
-	kernel/task/exit.c \
-	kernel/task/fork.c \
+	kernel/pid.c \
+	kernel/exit.c \
+	kernel/fork.c \
 	kernel/sched/core.c \
-	kernel/core/cred.c \
-	kernel/core/mutex.c \
-	kernel/core/spinlock.c \
-	kernel/syscall/syscall.c \
+	kernel/cred.c \
+	kernel/locking/mutex.c \
+	kernel/locking/spinlock.c \
+	kernel/sys.c \
 	kernel/test/ktest.c \
-	kernel/test/ktrace.c \
+	kernel/trace/ktrace.c \
 	kernel/test/test_pmm.c \
 	kernel/test/test_buddy.c \
 	kernel/test/test_vmm.c \
@@ -334,7 +334,7 @@ test: boot-test
 # lines past the 80-column limit.  Assembly files are untouched: the
 # finder is restricted to .c/.h on purpose.
 format:
-	clang-format -i $$(find arch block drivers fs gui init kernel lib mm net user -name '*.c' -o -name '*.h')
+	clang-format -i $$(find arch block drivers fs gui include init kernel lib mm net user -name '*.c' -o -name '*.h')
 
 clean:
 	rm -rf $(BUILD_DIR)

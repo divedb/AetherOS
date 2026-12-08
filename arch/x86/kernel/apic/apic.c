@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #include <asm/io.h>
-#include "core/panic.h"
+#include <aether/panic.h>
 #include "drivers/tty/serial/serial.h"
 #include <asm/vmm.h>
 

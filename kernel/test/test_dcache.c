@@ -7,7 +7,7 @@
 #include "drivers/tty/serial/serial.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
-#include "core/cred.h"
+#include <aether/cred.h>
 #include "test/ktest.h"
 
 /// \brief Guards the name cache (docs/fs.md, storage phase 2) and the resolution it

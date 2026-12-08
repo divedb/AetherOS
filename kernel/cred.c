@@ -1,4 +1,4 @@
-#include "core/cred.h"
+#include <aether/cred.h>
 #include <stdbool.h>
 
 void cred_init(cred_t *c, uint32_t uid, uint32_t gid)

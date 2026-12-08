@@ -9,8 +9,8 @@
 
 #include "drivers/tty/serial/serial.h"
 #include "drivers/net/ethernet/intel/e1000/e1000.h"
-#include "sched/sched.h"
-#include "task/task.h"
+#include <aether/sched.h>
+#include <aether/sched/task.h>
 
 static uint8_t s_rx_frame[1536];
 

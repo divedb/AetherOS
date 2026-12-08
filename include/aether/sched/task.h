@@ -7,9 +7,9 @@
 #include "fs/exec.h"
 #include "fs/file.h"
 #include "fs/fs_struct.h"
-#include "core/cred.h"
+#include <aether/cred.h>
 
-/// \file kernel/task/task.h
+/// \file include/aether/sched/task.h
 ///
 /// \brief struct task_struct — the merged schedulable entity and
 /// user-facing process object (Stage 1 of docs/task-struct-design.md).
@@ -46,7 +46,7 @@ struct task_struct {
 	thread_state_t state;
 	/// \brief pid of the task.  User tasks get their pid from the process
 	/// table's alloc_pid_locked; kernel tasks get one from a separate
-	/// high-based counter (KTHREAD_PID_BASE in task/fork.c) so the two
+	/// high-based counter (KTHREAD_PID_BASE in kernel/fork.c) so the two
 	/// spaces can never collide in traces or lookups.
 	uint32_t       pid;
 	/// \brief Thread-group id — what getpid(2) reports.  Equals pid while
@@ -126,7 +126,7 @@ struct task_struct {
 	/// TASK_F_STACK_FREED — runs last, under proc_table_lock.  After the
 	/// process/thread merge the zombie task must outlive its own kernel stack:
 	/// the reaper frees kstack + drops mm first, and only then may the struct
-	/// be freed (see task_release_stack in task/pid.c).
+	/// be freed (see task_release_stack in kernel/pid.c).
 	uint32_t         refs;
 	bool             reaped;
 	struct task_struct *wait_queue;  ///< \brief tasks blocked in sys_waitpid on us
@@ -141,7 +141,7 @@ struct task_struct {
 	char             name[32];    ///< \brief basename of spawned ELF path
 };
 
-/* ---- task creation (task/fork.c) ---- */
+/* ---- task creation (kernel/fork.c) ---- */
 
 /// \brief Create a new kernel task. Added to run queue automatically.
 ///
@@ -192,7 +192,7 @@ struct task_struct *process_create_from_result(const elf_load_result_t *r);
 
 /// \brief fork()'s half of the clone: a parked child task sharing `parent`'s
 /// credentials, cwd, name and descriptor table (fresh references on each
-/* ---- task_clone flag surface (task/fork.c) ----
+/* ---- task_clone flag surface (kernel/fork.c) ----
  * Linux's kernel_clone takes a clone_flags word deciding which resource
  * objects the child shares vs copies.  The consumers for sharing don't
  * exist yet (single-threaded processes), but the flag-driven shape is the
@@ -245,7 +245,7 @@ struct task_struct *process_create_from_elf(const void *elf_data, uint64_t size)
 /// \return No value.
 void process_start(struct task_struct *proc);
 
-/* ---- exit and reap (task/exit.c) ---- */
+/* ---- exit and reap (kernel/exit.c) ---- */
 
 /// \brief The Linux do_exit analog — the ONLY way a task dies voluntarily:
 /// drops files, then fs, reparents children, records `status` and wakes
@@ -298,7 +298,7 @@ void process_reap_if_orphaned(struct task_struct *proc);
 
 void thread_yield(void);
 
-/* ---- pid table (task/pid.c) ---- */
+/* ---- pid table (kernel/pid.c) ---- */
 
 /// \brief Claim a pid and a process-table slot for a fully built process.
 /// Used by the create paths: a process without a slot could never be

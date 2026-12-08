@@ -2,8 +2,8 @@
 
 #include <asm/apic.h>
 #include <asm/cpu.h>
-#include "core/panic.h"
-#include "core/spinlock.h"
+#include <aether/panic.h>
+#include <aether/spinlock.h>
 #include "drivers/tty/serial/serial.h"
 #include "mm/page.h"
 #include "internal.h"
