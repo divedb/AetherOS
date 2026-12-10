@@ -58,65 +58,167 @@ struct efi_configuration_table {
   void* vendor_table;
 };
 
+/// \brief EFI Boot Services Table (UEFI 2.11, sec. 4.4 "EFI Boot Services
+///        Table"). Entries appear in spec order; unused function pointers
+///        are `void*` placeholders so offsets stay correct.
 struct efi_boot_services {
+  /// Table header; signature is "BOOTSERV" (0x56524553544f4f42).
   struct efi_table_header hdr;
+
+  /// RaiseTPL: raise a task's priority level (TPL).
   void* raise_tpl;
+
+  /// RestoreTPL: restore a task's TPL.
   void* restore_tpl;
+
+  /// AllocatePages: allocate whole 4 KiB pages. `type` selects the policy:
+  /// AllocateAnyPages, AllocateMaxAddress (top-bounded, used for structures
+  /// inside the early direct map), or AllocateAddress (fixed paddr, used
+  /// for kernel PT_LOAD segments).
   efi_status_t(EFIAPI* allocate_pages)(uint32_t type, uint32_t memory_type,
                                        efi_uintn_t pages,
                                        efi_physical_address_t* memory);
+
+  /// FreePages: release pages allocated by AllocatePages.
   efi_status_t(EFIAPI* free_pages)(efi_physical_address_t memory,
                                    efi_uintn_t pages);
+
+  /// GetMemoryMap: return the UEFI memory map plus the map_key that
+  /// ExitBootServices consumes. Any allocation between the two calls can
+  /// invalidate the key.
   efi_status_t(EFIAPI* get_memory_map)(efi_uintn_t* memory_map_size,
                                        void* memory_map, efi_uintn_t* map_key,
                                        efi_uintn_t* descriptor_size,
                                        uint32_t* descriptor_version);
+
+  /// AllocatePool: allocate byte-granular pool memory.
   efi_status_t(EFIAPI* allocate_pool)(uint32_t pool_type, efi_uintn_t size,
                                       void** buffer);
+
+  /// FreePool: release pool memory.
   efi_status_t(EFIAPI* free_pool)(void* buffer);
+
+  /// CreateEvent: create an event.
   void* create_event;
+
+  /// SetTimer: arm a timer event.
   void* set_timer;
+
+  /// WaitForEvent: sleep until an event is signaled.
   void* wait_for_event;
+
+  /// SignalEvent: signal an event.
   void* signal_event;
+
+  /// CloseEvent: destroy an event.
   void* close_event;
+
+  /// CheckEvent: test whether an event is signaled.
   void* check_event;
+
+  /// InstallProtocolInterface.
   void* install_protocol_interface;
+
+  /// ReinstallProtocolInterface.
   void* reinstall_protocol_interface;
+
+  /// UninstallProtocolInterface.
   void* uninstall_protocol_interface;
+
+  /// HandleProtocol: query whether a handle supports a protocol and, if so,
+  /// return its interface. Used to get the loaded image.
   efi_status_t(EFIAPI* handle_protocol)(efi_handle_t handle,
                                         const struct efi_guid* protocol,
                                         void** interface);
+
+  /// Reserved; must not be invoked.
   void* reserved;
+
+  /// RegisterProtocolNotify.
   void* register_protocol_notify;
+
+  /// LocateHandle: find handles by protocol.
   void* locate_handle;
+
+  /// LocateDevicePath.
   void* locate_device_path;
+
+  /// InstallConfigurationTable.
   void* install_configuration_table;
+
+  /// LoadImage: load a PE/COFF image into memory.
   void* load_image;
+
+  /// StartImage: transfer control to a loaded image.
   void* start_image;
+
+  /// Exit: return control from a loaded image.
   void* exit;
+
+  /// UnloadImage: release a loaded image.
   void* unload_image;
+
+  /// ExitBootServices: end all boot services. Succeeds only with the current
+  /// map_key from GetMemoryMap; on failure the map must be re-fetched and
+  /// the call retried.
   efi_status_t(EFIAPI* exit_boot_services)(efi_handle_t image_handle,
                                            efi_uintn_t map_key);
+
+  /// GetNextMonotonicCount.
   void* get_next_monotonic_count;
+
+  /// Stall: busy-wait in microseconds.
   void* stall;
+
+  /// SetWatchdogTimer: arm the platform watchdog (a 5-minute boot deadline
+  /// by default); passing timeout 0 disables it.
   efi_status_t(EFIAPI* set_watchdog_timer)(efi_uintn_t timeout,
                                            uint64_t watchdog_code,
                                            efi_uintn_t data_size,
                                            efi_char16_t* watchdog_data);
+
+  /// ConnectController: bind drivers.
   void* connect_controller;
+
+  /// DisconnectController: unbind drivers.
   void* disconnect_controller;
+
+  /// OpenProtocol: acquire an interface.
   void* open_protocol;
+
+  /// CloseProtocol.
   void* close_protocol;
+
+  /// OpenProtocolInformation.
   void* open_protocol_information;
+
+  /// ProtocolsPerHandle.
   void* protocols_per_handle;
+
+  /// LocateHandleBuffer.
   void* locate_handle_buffer;
+
+  /// LocateProtocol: return the first protocol instance matching a GUID.
+  /// Used to find the Graphics Output Protocol.
   efi_status_t(EFIAPI* locate_protocol)(const struct efi_guid* protocol,
                                         void* registration, void** interface);
+
+  /// InstallMultipleProtocolInterfaces.
   void* install_multiple_protocol_interfaces;
+
+  /// UninstallMultipleProtocolInterfaces.
   void* uninstall_multiple_protocol_interfaces;
+
+  /// CalculateCrc32: CRC-32 over a buffer.
   void* calculate_crc32;
+
+  /// CopyMem: copy bytes between buffers.
   void* copy_mem;
+
+  /// SetMem: fill a buffer with a byte value.
   void* set_mem;
+
+  /// CreateEventEx: create an event in a group.
   void* create_event_ex;
 };
 

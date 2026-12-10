@@ -1,7 +1,7 @@
+#include <aether/align.h>
 #include <stdbool.h>
 
 #include "loader.h"
-#include <aether/align.h>
 #include "string.h"
 
 static const struct efi_guid loaded_image_protocol_guid = {
@@ -105,10 +105,13 @@ void* alloc_low_pages(struct efi_system_table* st, uint64_t pages) {
   efi_physical_address_t address = OS_EARLY_DIRECT_MAP_SIZE - OS_PAGE_SIZE;
   efi_status_t status = st->boot_services->allocate_pages(
       EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, &address);
+
   if (EFI_ERROR(status)) {
     die(st, "AllocatePages below early direct-map limit failed");
   }
+
   mem_set((void*)(uintptr_t)address, 0, pages * OS_PAGE_SIZE);
+
   return (void*)(uintptr_t)address;
 }
 
