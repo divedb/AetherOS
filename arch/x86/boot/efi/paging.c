@@ -1,5 +1,6 @@
-#include "loader.h"
 #include <aether/align.h>
+
+#include "loader.h"
 
 #define PAGE_LARGE 0x080ULL
 
@@ -17,6 +18,7 @@ static uint64_t* page_table_next(struct efi_system_table* st, uint64_t* table,
     table[index] =
         ((uint64_t)(uintptr_t)next & PAGE_MASK) | PAGE_PRESENT | PAGE_WRITABLE;
   }
+
   return (uint64_t*)(uintptr_t)(table[index] & PAGE_MASK);
 }
 

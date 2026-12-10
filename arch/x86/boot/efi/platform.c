@@ -124,6 +124,7 @@ static struct efi_file_protocol* open_kernel_file(struct efi_system_table* st,
 
   efi_status_t status = st->boot_services->handle_protocol(
       image_handle, &loaded_image_protocol_guid, (void**)&loaded_image);
+
   if (EFI_ERROR(status)) {
     die(st, "LoadedImage protocol unavailable");
   }
@@ -136,16 +137,19 @@ static struct efi_file_protocol* open_kernel_file(struct efi_system_table* st,
   }
 
   status = file_system->open_volume(file_system, &root);
+
   if (EFI_ERROR(status)) {
     die(st, "cannot open EFI volume");
   }
 
   status = root->open(root, &kernel, kernel_path, EFI_FILE_MODE_READ, 0);
+
   if (EFI_ERROR(status)) {
     die(st, "cannot open EFI\\OS\\KERNEL.ELF");
   }
 
   (void)root->close(root);
+
   return kernel;
 }
 
@@ -268,8 +272,8 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
   }
 
   map_size += descriptor_size * 32U;
-  void* memory_map =
-      alloc_early_mapped_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
+  void* memory_map = alloc_early_mapped_pages(
+      st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
 
   for (;;) {
     efi_uintn_t current_size = map_size;
@@ -278,8 +282,8 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
                                                &descriptor_version);
     if (status == EFI_BUFFER_TOO_SMALL) {
       map_size += descriptor_size * 32U;
-      memory_map =
-          alloc_early_mapped_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
+      memory_map = alloc_early_mapped_pages(
+          st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
       continue;
     }
 
@@ -309,5 +313,6 @@ uint8_t* read_kernel_file(struct efi_system_table* st,
   struct efi_file_protocol* file = open_kernel_file(st, image_handle);
   uint8_t* buffer = read_entire_kernel_file(st, file, file_size);
   (void)file->close(file);
+
   return buffer;
 }

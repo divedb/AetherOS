@@ -1,5 +1,6 @@
-#include "loader.h"
 #include <aether/align.h>
+
+#include "loader.h"
 #include "string.h"
 
 void validate_kernel_elf(struct efi_system_table* st,
@@ -7,26 +8,33 @@ void validate_kernel_elf(struct efi_system_table* st,
   if (file_size < sizeof(*ehdr)) {
     die(st, "kernel ELF is too small");
   }
+
   if (ehdr->e_ident[0] != ELFMAG0 || ehdr->e_ident[1] != ELFMAG1 ||
       ehdr->e_ident[2] != ELFMAG2 || ehdr->e_ident[3] != ELFMAG3) {
     die(st, "kernel file is not ELF");
   }
+
   if (ehdr->e_ident[4] != ELFCLASS64 || ehdr->e_ident[5] != ELFDATA2LSB ||
       ehdr->e_ident[6] != EV_CURRENT) {
     die(st, "kernel ELF class/data/version invalid");
   }
+
   if (ehdr->e_type != ET_EXEC || ehdr->e_machine != EM_X86_64 ||
       ehdr->e_version != EV_CURRENT) {
     die(st, "kernel ELF target invalid");
   }
+
   if (ehdr->e_phentsize != sizeof(struct elf64_phdr) || ehdr->e_phnum == 0) {
     die(st, "kernel ELF program headers invalid");
   }
+
   uint64_t ph_end =
       ehdr->e_phoff + (uint64_t)ehdr->e_phnum * sizeof(struct elf64_phdr);
+
   if (ehdr->e_phoff >= file_size || ph_end > file_size) {
     die(st, "kernel ELF program headers out of range");
   }
+
   if (ehdr->e_entry < OS_KERNEL_VMA_BASE) {
     die(st, "kernel entry is not higher-half");
   }

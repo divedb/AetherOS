@@ -90,7 +90,7 @@ void load_kernel_segments(struct efi_system_table* st,
 /// \brief Allocate a zeroed page table below the early direct-map limit.
 ///
 /// \param st UEFI system table with active boot services.
-/// \return Pointer to the page table; halts on allocation failure.
+/// \return   Pointer to the page table; halts on allocation failure.
 uint64_t* alloc_page_table(struct efi_system_table* st);
 
 /// \brief Map an address range using 4 KiB pages.
