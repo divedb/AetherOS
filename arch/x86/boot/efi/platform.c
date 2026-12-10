@@ -101,7 +101,7 @@ void die(struct efi_system_table* st, const char* message) {
   }
 }
 
-void* alloc_low_pages(struct efi_system_table* st, uint64_t pages) {
+void* alloc_early_mapped_pages(struct efi_system_table* st, uint64_t pages) {
   efi_physical_address_t address = OS_EARLY_DIRECT_MAP_SIZE - OS_PAGE_SIZE;
   efi_status_t status = st->boot_services->allocate_pages(
       EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, &address);
@@ -269,7 +269,7 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
 
   map_size += descriptor_size * 32U;
   void* memory_map =
-      alloc_low_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
+      alloc_early_mapped_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
 
   for (;;) {
     efi_uintn_t current_size = map_size;
@@ -279,7 +279,7 @@ void get_final_memory_map_and_exit(struct efi_system_table* st,
     if (status == EFI_BUFFER_TOO_SMALL) {
       map_size += descriptor_size * 32U;
       memory_map =
-          alloc_low_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
+          alloc_early_mapped_pages(st, align_up(map_size, OS_PAGE_SIZE) / OS_PAGE_SIZE);
       continue;
     }
 

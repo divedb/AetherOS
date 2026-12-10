@@ -21,7 +21,7 @@ efi_status_t EFIAPI efi_main(efi_handle_t image_handle,
   const struct elf64_ehdr* ehdr = (const struct elf64_ehdr*)kernel_buffer;
   validate_kernel_elf(st, ehdr, kernel_file_size);
 
-  struct os_boot_info* boot_info = alloc_low_pages(st, 1);
+  struct os_boot_info* boot_info = alloc_early_mapped_pages(st, 1);
   boot_info->magic = OS_BOOTINFO_MAGIC;
   boot_info->version = OS_BOOTINFO_VERSION;
   boot_info->size = sizeof(*boot_info);

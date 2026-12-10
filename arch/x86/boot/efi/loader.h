@@ -1,11 +1,11 @@
 #ifndef AETHER_BOOT_LOADER_H
 #define AETHER_BOOT_LOADER_H
 
+#include <aether/elf.h>
+#include <asm/bootinfo.h>
 #include <stddef.h>
 
 #include "efi.h"
-#include <asm/bootinfo.h>
-#include <aether/elf.h>
 
 #define PAGE_PRESENT 0x001ULL
 #define PAGE_WRITABLE 0x002ULL
@@ -26,10 +26,10 @@ void die(struct efi_system_table* st, const char* message);
 
 /// \brief Allocate zeroed pages below the early direct-map limit.
 ///
-/// \param st UEFI system table with active boot services.
+/// \param st    UEFI system table with active boot services.
 /// \param pages Number of 4 KiB pages to allocate.
-/// \return Pointer to the allocated pages; halts on allocation failure.
-void* alloc_low_pages(struct efi_system_table* st, uint64_t pages);
+/// \return      Pointer to the allocated pages; halts on allocation failure.
+void* alloc_early_mapped_pages(struct efi_system_table* st, uint64_t pages);
 
 /// \brief Read EFI\OS\KERNEL.ELF from the loader volume.
 ///

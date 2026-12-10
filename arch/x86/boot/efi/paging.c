@@ -7,7 +7,7 @@
 #define TWO_MIB (2ULL * 1024ULL * 1024ULL)
 
 uint64_t* alloc_page_table(struct efi_system_table* st) {
-  return alloc_low_pages(st, 1);
+  return alloc_early_mapped_pages(st, 1);
 }
 
 static uint64_t* page_table_next(struct efi_system_table* st, uint64_t* table,
