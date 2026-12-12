@@ -1,0 +1,6 @@
+{
+    // Recommended so the clang-format driver used on save is available.
+    "recommendations": [
+        "ms-vscode.cpptools"
+    ]
+}
