@@ -1,0 +1,145 @@
+1. 内核刚被加载时的样子
+
+ 启动链是 UEFI loader（PE/COFF 应用， arch/x86/boot/efi/ ）→  EFI\OS\KERNEL.EL
+ F 。链接脚本定义了双地址 vmlinux.lds (file:///home/gc/AetherOS/arch/x86/kernel/
+ vmlinux.lds)：
+
+ 
+   KERNEL_VMA = 0xffffffff80000000   ← 虚拟地址（PML4 slot 511，-2GiB 处）
+   KERNEL_LMA = 0x0000000000200000   ← 物理加载地址：2 MiB
+ 
+
+ loader 的  load_kernel_segments  用  EFI_ALLOCATE_ADDRESS  按 ELF program
+ header 的  p_paddr  在物理 2MiB 处分配页、拷贝段、清零 BSS，并把这些段用 4KiB 
+ 页映射到高半虚拟地址，按 segment 权限设置 writable elf.c:66-84 (file:///home/
+ gc/AetherOS/arch/x86/boot/efi/elf.c#L66-L84)。所以物理布局是：
+
+ 
+   物理内存
+   0x000000 ─┬─ 低 1MiB：显式保留，永不分配（实模式 trampoline 也在这）
+   0x100000  │
+   0x200000 ─┼─ 内核镜像本体 (.text/.rodata/.data/.bss)
+    ~x MiB   │
+      ...    ├─ EFI LOADER_DATA：boot PML4/PDPT/PD/PT、boot_info、
+             │   UEFI memory map —— 故意不回收（见下文）
+             └─ 其余常规内存 → 全部交给 PMM
+ 
+
+ 2. 分页是怎么"无缝"开启的
+
+ 关键：UEFI 本身已经在 64-bit long mode 下运行，不存在实模式→长模式的切换，只是
+ 一次 CR3 替换。loader 事先建好整套页表（ main.c ）main.c:33-47 (file:///home/
+ gc/AetherOS/arch/x86/boot/efi/main.c#L33-L47)：
+
+ 
+   boot PML4 建了三块映射（都是 2MiB 大页，除了内核段用 4K）：
+ 
+   虚拟 0x0000000000000000 ──恒等映射──→ 物理 0 ~ 64GiB   （slot 0）
+   虚拟 0xffff800000000000 ──直接映射──→ 物理 0 ~ 64GiB   （slot 256）
+   虚拟 0xffffffff80000000 ──内核映射──→ 物理 0x200000+   （slot 511，按段权
+   限）
+ 
+
+ 然后：
+
+ 
+   get_final_memory_map_and_exit(...);   // ExitBootServices —— 之后再也不能找
+   EFI 要页了
+   switch_page_table(pml4);              // mov cr3
+   entry(boot_info);                     // 跳到 0xffffffff8xxxxxxx
+ 
+
+ 为什么不会出问题：
+
+   • 恒等映射是救命桥： mov cr3  执行完的下一条指令、loader 的栈、 entry  函数的
+     返回地址都在低地址，靠 slot 0 的恒等映射继续取指，然后  call  跳进高半就再
+     也不回来了。
+   • 所有页表和 boot_info 都分配在 64GiB 以下（ alloc_early_mapped_pages  用  EF
+     I_ALLOCATE_MAX_ADDRESS ）platform.c:104-116 (file:///home/gc/AetherOS/arch/
+     x86/boot/efi/platform.c#L104-L116)，所以它们在恒等映射和直接映射下都能访问
+     ——CR3 切换前后都摸得着。
+   • 页表在 ExitBootServices 之前全部建好： map_4k_page  缺表时会调  alloc_page_
+     table  找 EFI 要页，退 boot services 后这条路就断了，所以顺序必须是先建表再
+     退出。
+   •  kernel_entry  第一条指令就是  mov rsp, kernel_stack_top ，换到内核自
+     己 .bss 里 64KiB 的高半栈（还带一个未映射的 guard page）head_64.asm 
+     (file:///home/gc/AetherOS/arch/x86/kernel/head_64.asm)。
+
+ 内核接管后  vmm_init  验证  cr3 == boot_info->page_table_root  完成交接，并把
+ PML4 高半的 256–511 槽位全部预填上空 PDPT——这样以后每个进程地址空间 copy 高半
+ 256 项时，天然共享同一份内核映射 vmm.c:74-116 (file:///home/gc/AetherOS/arch/
+ x86/mm/vmm.c#L74-L116)。
+
+ 3. 内存管理：不是"顶端 1M-4096 做 page map"
+
+ 你猜的机制不存在。实际是三层结构，metadata 全在高半虚拟空间或 .bss 里：
+
+ 第一层：启动 bitmap（ mm/pmm.c ）。一个静态数组  pmm_bitmap[262144] （2MiB，
+ 在 .bss），覆盖 64GiB/4KiB = 16M 个 PFN。 pmm_init  先全置"已用"，再按 UEFI
+ memory map 把  CONVENTIONAL / LOADER_CODE / BOOT_SERVICES_*  标空闲，最后重新占
+ 住  0~1MiB 、内核镜像、boot PML4 pmm.c:89-162 (file:///home/gc/AetherOS/mm/
+ pmm.c#L89-L162)。注意  EFI_LOADER_DATA  故意不回收——boot 页表、boot_info、UEFI
+ memmap 都在里面，回收了等于把自己的页表送人。
+
+ 第二层：memmap /  struct page[] （ mm/page.c ）——这才是真正的 "page map"，但它
+ 是虚拟出来的，不占任何固定物理位置：
+
+ 
+   MEMMAP_VIRT_BASE = 0xffff880000000000   (PML4 slot 272)
+ 
+   struct page { refcount, flags, zone_id, usage, order, owner }  = 32 字节/PF
+   N
+ 
+   page_for_pfn(pfn) = MEMMAP_VIRT_BASE + pfn * 32
+ 
+
+  page_init  从 PMM 逐页  pmm_alloc_page()  +  vmm_map()  把这段虚拟区撑起来
+ （4GiB PFN 跨度约需 32MiB backing），然后按 bitmap 推导每个页的状态：
+ used→refcount 1，free→0，洞→RESERVED page.c:196-270 (file:///home/gc/AetherOS/
+ mm/page.c#L196-L270)。这跟 Linux 的  vmemmap  是同一个设计——空闲物理页本身不存
+ 任何元数据，元数据集中在一张数组里。
+
+ 第三层：buddy + PCP + slab。 pmm_finish_init  后切换成伙伴系统（zone DMA32/
+ NORMAL，order 0–10，挂在  struct page  的  owner.free  链表上），LAPICS 就绪后
+ 启用 per-CPU page cache page_alloc.c (file:///home/gc/AetherOS/mm/
+ page_alloc.c)。再往上  heap_init  是 slab 分配器，它分配物理页后通过  vmm_direc
+ t_map_base() + phys  直接访问 heap.c:95-105 (file:///home/gc/AetherOS/mm/
+ heap.c#L95-L105)。
+
+ 4. 总图
+
+ 
+   虚拟地址空间 (boot PML4)
+   0xffffffff80000000 ┌──────────────────┐ slot 511
+                      │ 内核 text/data    │──→ phys 0x200000
+   0xffff900000000000 ├──────────────────┤ slot 288
+                      │ vmalloc 区        │
+   0xffff880000000000 ├──────────────────┤ slot 272
+                      │ memmap            │──→ PMM 分配的物理页
+                      │ struct page[]     │    (每个 PFN 32B 描述符)
+   0xffff800000000000 ├──────────────────┤ slot 256
+                      │ direct map        │──→ phys 0 ~ 64GiB
+                      │ phys+i 在 virt+i  │    vmm_harden 后整段 NX
+   0x0000000000000000 ├──────────────────┤ slot 0
+                      │ identity map      │──→ phys 0 ~ 64GiB
+                      │ (loader 切换 CR3  │    保留给 AP 启动 trampoline
+                      │  的过渡桥)        │
+                      └──────────────────┘
+ 
+   物理内存
+   64GiB ─────────────┐
+                      │ PMM bitmap 覆盖范围（早期）
+   1M+内核end ~       │ 可分配：buddy 管理，slab/用户/页表从这里出
+   0x200000 ──────────┤ 内核镜像（reserved）
+   0x100000 ──────────┤
+   0        ──────────┘ 低 1MiB：永远 reserved
+ 
+
+ 页描述符的取址也正好说明设计： pfn → struct page*  是  MEMMAP_VIRT_BASE + pfn*3
+ 2 ， struct page* → pfn  反向算偏移 page.c:22-53 (file:///home/gc/AetherOS/mm/
+ page.c#L22-L53)——物理页和它的描述符在物理上毫无位置关系，全靠这张高半数组索引。
+
+ 还有一个值得知道的安全细节：恒等映射（slot 0）保留可执行是因为 AP 核启动时的
+ real→long mode trampoline 要在低地址跑；而 direct map 整段被  vmm_harden_direct
+ _map  打成 NX，防止可写的 DMA/堆页被当成代码跳进去 vmm.c:118-132 (file:///home/
+ gc/AetherOS/arch/x86/mm/vmm.c#L118-L132)。
